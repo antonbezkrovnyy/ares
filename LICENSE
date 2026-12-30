@@ -46,24 +46,33 @@ rules or independently developed materials.
 
 3.3. Commercial use
 A commercial license to operate the source onboarding system independently
-requires a separate written agreement. Licensing is per Ares installation
-for a limited term. The first paid pilot term is 90 days. The agreement
-identifies the installations, licensed components, start and end dates, fees
-and support. Each installation verifies a signed license file locally without
-an online activation service.
+requires a separate written agreement. Licensing is per logical Ares
+deployment for a limited term. A cluster and its standby nodes within the
+same deployment count as one installation. Independent deployments count
+separately, even when managed through the same console.
+
+The agreement identifies the installations, licensed components, dates, fees
+and support. The first paid pilot runs for 90 days from the agreed start date
+recorded in the signed license file. Each installation verifies the file
+locally without an online activation service.
 
 3.4. Expiration of the commercial term
-A grace period follows expiration. Its length and the operations available
-during that period are specified in the agreement. After the grace period
-ends, a customer who has not renewed may use Ares only to read and export
-existing data and rules within the customer's access rights.
+A 14-day grace period immediately follows the commercial term. All licensed
+functions remain available during that period. Ares notifies the customer
+of expiration and the end of the grace period. After the grace period ends,
+a customer who has not renewed may use Ares only to read and export existing
+data and rules within the customer's access rights.
 
 3.5. Continued internal use of rules
-After expiration, the customer retains the perpetual right to use previously
-generated rules covered by the commercial license within its own organization
-without running Ares. This right does not extend the term for operating Ares
-or grant rights to redistribute rules or provide services to third parties.
-The evaluation permission alone does not confer this commercial right.
+The customer retains the perpetual right to use rules generated under the
+commercial license, including during the grace period, within its own
+organization without running Ares. This also applies to previously generated
+rules covered by that commercial license. Rules are exportable in the
+documented Ares format together with test inputs and expected outputs.
+
+This right does not extend the term for operating Ares or grant rights to
+redistribute rules or provide services to third parties. The evaluation
+permission alone does not confer this commercial right.
 
 3.6. Other uses
 Other uses of Ares, including production deployment, redistribution, integration
