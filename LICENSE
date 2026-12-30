@@ -52,6 +52,11 @@ deployment for a limited term. A cluster and its standby nodes within the
 same deployment count as one installation. Independent deployments count
 separately, even when managed through the same console.
 
+The base Commercial license includes generation of normalization rules for
+MP SIEM and KUMA without requiring submission to Knowledge Exchange. The
+first paid pilot has separate acceptance criteria. Acceptance of that pilot
+does not require generation of SIEM rules or participation in the exchange.
+
 The agreement identifies the installations, licensed components, dates, fees
 and support. The first paid pilot runs for 90 days from the agreed start date
 recorded in the signed license file. Each installation verifies the file
@@ -95,12 +100,36 @@ for its own operations, including internal commercial use. Providing paid
 services to third parties using Community or its results requires a
 commercial license that covers those services.
 
+The participant may distribute the resulting Community SIEM rule free of
+charge. Commercial distribution requires a commercial license covering that
+use. Giving the rule away as part of a paid service does not waive the
+licensing requirement for that service. This permission covers only the
+Community SIEM rule. It does not cover Ares software or catalog packages.
+
 The participant grants the Ares copyright holder a perpetual, non-exclusive
 right to use, modify and distribute the Ares rules submitted through Community,
 including in commercial Ares products. This grant covers the submitted Ares
 rules only. It does not extend to input logs or the SIEM rule delivered to
 the participant. It does not apply to local evaluation or to rules kept
 private in a commercial installation.
+
+3.8. Integrator services
+The fee for the right to serve third-party clients depends on the number
+of clients served by the integrator. Deployment counting under section 3.3
+remains unchanged.
+
+A client of a licensed integrator retains a perpetual right to use the rules
+already delivered under that service within the client's organization
+without running Ares, including after the service relationship ends. The
+client needs no separate Ares license for that continued use. This right
+does not include operating Ares or receiving future updates.
+
+3.9. Access to the global catalog
+Commercial customers and Community participants who have contributed to
+Knowledge Exchange may obtain published Ares rules from the global catalog.
+Commercial customers need not contribute. Registration alone does not
+qualify a Community participant. Eligibility to obtain catalog rules does
+not by itself authorize their redistribution or grant a license to run Ares.
 
 4. Third-party materials
 Third-party software and materials remain subject to their own applicable
