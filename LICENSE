@@ -45,13 +45,28 @@ Ares. This license does not claim ownership of your input data, pre-existing
 rules or independently developed materials.
 
 3.3. Commercial use
-A time-limited commercial license allows a customer to operate the source
-onboarding system independently within the scope and term of a separate
-written agreement. The agreement specifies the licensed components, permitted
-deployments, fees, dates and rights to use generated rules, including any
-rights after expiration. No commercial rights are granted by this notice.
+A commercial license to operate the source onboarding system independently
+requires a separate written agreement. Licensing is per Ares installation
+for a limited term. The first paid pilot term is 90 days. The agreement
+identifies the installations, licensed components, start and end dates, fees
+and support. Each installation verifies a signed license file locally without
+an online activation service.
 
-Other uses, including production deployment, redistribution, integration
+3.4. Expiration of the commercial term
+A grace period follows expiration. Its length and the operations available
+during that period are specified in the agreement. After the grace period
+ends, a customer who has not renewed may use Ares only to read and export
+existing data and rules within the customer's access rights.
+
+3.5. Continued internal use of rules
+After expiration, the customer retains the perpetual right to use previously
+generated rules covered by the commercial license within its own organization
+without running Ares. This right does not extend the term for operating Ares
+or grant rights to redistribute rules or provide services to third parties.
+The evaluation permission alone does not confer this commercial right.
+
+3.6. Other uses
+Other uses of Ares, including production deployment, redistribution, integration
 into a commercial offering and service-provider use, require separate written
 permission unless otherwise permitted by applicable law or an express license.
 Contact https://github.com/antonbezkrovnyy for licensing.
