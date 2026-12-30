@@ -21,7 +21,7 @@ execute, reproduce, modify, create derivative works, distribute, sublicense,
 sell, rent, host or otherwise exploit the Materials, commercially or
 non-commercially, without prior written permission from the copyright holder.
 
-3. Evaluation and commercial licensing
+3. Evaluation, commercial licensing and Community
 
 3.1. Evaluation package
 The copyright holder may designate specific source code and Docker images
@@ -33,7 +33,8 @@ or the rest of the Ares platform.
 Any individual or organization, including a commercial company, may download,
 copy, build, install and run the designated package free of charge solely to
 explore and test its functionality. This permission includes generating and
-testing rules for that purpose. It does not include production use, operating
+testing rules for that purpose. Local evaluation requires no submission to
+Knowledge Exchange. This permission does not include production use, operating
 a service for others or redistribution of the package.
 
 3.2. Generated rules
@@ -79,6 +80,27 @@ Other uses of Ares, including production deployment, redistribution, integration
 into a commercial offering and service-provider use, require separate written
 permission unless otherwise permitted by applicable law or an express license.
 Contact https://github.com/antonbezkrovnyy for licensing.
+
+3.7. Community releases
+Community is separate from the evaluation package in section 3.1. The
+following terms apply only to an expressly designated Community release
+under its separate Community terms. Publication of project documentation
+alone does not designate a release or grant Community rights.
+
+The participant may obtain a generated SIEM rule only after Knowledge
+Exchange confirms receipt of the corresponding package of validated Ares
+rules for Parser, Normalization and Taxonomy. Publication in the catalog is
+not required for delivery. The participant may use the resulting SIEM rule
+for its own operations, including internal commercial use. Providing paid
+services to third parties using Community or its results requires a
+commercial license that covers those services.
+
+The participant grants the Ares copyright holder a perpetual, non-exclusive
+right to use, modify and distribute the Ares rules submitted through Community,
+including in commercial Ares products. This grant covers the submitted Ares
+rules only. It does not extend to input logs or the SIEM rule delivered to
+the participant. It does not apply to local evaluation or to rules kept
+private in a commercial installation.
 
 4. Third-party materials
 Third-party software and materials remain subject to their own applicable
