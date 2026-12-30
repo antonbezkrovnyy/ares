@@ -1,0 +1,41 @@
+ARES PROPRIETARY SOFTWARE LICENSE
+
+Copyright (c) 2026 Anton Bezkrovnyy (https://github.com/antonbezkrovnyy)
+All rights reserved.
+
+1. Scope
+This notice applies to the Ares source code, documentation, examples and other
+original project materials made available in this repository (the "Materials"),
+to the extent the copyright holder owns the relevant rights.
+
+2. Public access; no general license
+Public visibility is intended to allow inspection of the Materials. It does not
+constitute an open-source license or grant a general right to use the Materials.
+Rights granted by applicable law, including non-waivable exceptions, and rights
+granted under GitHub's applicable terms (including viewing and forking public
+repositories through GitHub) are not restricted by this notice.
+
+Except to the extent expressly permitted above, no permission is granted to use,
+execute, reproduce, modify, create derivative works, distribute, sublicense,
+sell, rent, host or otherwise exploit the Materials, commercially or
+non-commercially, without prior written permission from the copyright holder.
+
+3. Commercial licenses
+Evaluation, pilot deployment, production use, redistribution, integration and
+service-provider use require an applicable separate written agreement unless
+otherwise permitted by law or by an express license. Fees, permitted scope,
+duration, deployment rights, support and warranties, if any, are to be agreed
+in that agreement. Contact https://github.com/antonbezkrovnyy for licensing.
+
+4. Third-party materials
+Third-party software and materials remain subject to their own applicable
+licenses and notices. This notice does not claim ownership of, or override the
+license terms governing, third-party materials.
+
+5. Disclaimer
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE MATERIALS ARE PROVIDED
+"AS IS", WITHOUT WARRANTIES, EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE OR NON-INFRINGEMENT. TO THE MAXIMUM EXTENT
+PERMITTED BY APPLICABLE LAW, THE COPYRIGHT HOLDER SHALL NOT BE LIABLE FOR
+DAMAGES ARISING FROM THE MATERIALS OR THEIR USE. A SEPARATE WRITTEN AGREEMENT
+MAY PROVIDE DIFFERENT TERMS FOR THE PARTIES TO THAT AGREEMENT.

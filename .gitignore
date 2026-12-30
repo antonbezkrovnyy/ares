@@ -1,0 +1,39 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.codex/
+**/secrets/
+
+# Python / JS / build
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+build/
+.coverage
+htmlcov/
+
+# Databases, raw data and local runtime output
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.parquet
+*.pcap
+*.pcapng
+data/raw/
+data/private/
+traces/
+artifacts/
+tmp/
+uploads/
+upload/
