@@ -9,6 +9,8 @@ research engine or generic autonomous publisher**.
 ## Default: collect actual unknowns, no network dispatch
 
 The default worker polls RuntimeStand.collect on the exact configured source,
+including that existing owner-local TTL retention sweep (not a read-only
+operation),
 in bounded pages (1–128 receipts per poll), commits the existing K06 cursor and
 feedback identities, then releases the stand lock. Unknown events without owner
 plans remain awaiting_plan; no fake runnable task, known format or model call.
@@ -107,14 +109,24 @@ python -m ares_core.stand_worker --root PRIVATE_STAND_ROOT run --enable-loopback
 Claim at most one eligible approved job per poll and only the explicit process
 maximum; original F04 per-job/provider budget remains authoritative. After
 reaching the bound it still collects, but will not start another model run.
-Default network-none Docker service does not use this flag. No provider
+The daemon shares one in-memory sliding RPM window for all approved jobs at
+each exact loopback provider origin (host/port); changed paths/models or a
+later looser plan do not reset that window. The strictest seen approved RPM
+is retained within the daemon. It is deliberately process-local, not a
+restart-persistent or account-wide rate limit; every case still has its own
+admitted deadline and F04 budget. Default network-none Docker service does
+not use this flag. No provider
 provisioning or external route. A supervisor of explicit loopback mode must
 allow the admitted bounded case duration for graceful termination.
 
 ## Recovery and owner gates
 
 The worker commits its scoped claim/lease and increments durable run job count
-before invoking the actual StandResearch run. StandResearch records one-shot
+before invoking the actual StandResearch run. It refreshes wall time after
+preflight and after claim; if the full approved case window no longer fits,
+the job expires without a run or model intent. The original absolute owner
+approval deadline also bounds K05's case clock and actual HTTP handoff, in
+addition to the monotonic case duration. StandResearch records one-shot
 durable intent before any possible provider request. Failed or uncertain calls
 remain real F02/F04 states. An expired claim returns to queue only if no durable
 run intent, exact F02 task never started an attempt, no ledger calls and no

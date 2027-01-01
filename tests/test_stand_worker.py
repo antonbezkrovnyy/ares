@@ -11,6 +11,8 @@ import subprocess
 import sys
 import time
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 from unittest import TestCase,skipUnless
 from uuid import uuid4
 
@@ -20,7 +22,7 @@ from ares_core.f07_pilot import runtime_binary
 from ares_core.runtime_stand import RuntimeStand
 from ares_core.stand_research import StandResearch
 from ares_core.stand_worker import (StandWorker,WorkerJournal,WorkerLimits,WorkerError,status,
-                                   _daemon_lock)
+                                   _daemon_lock,_execute)
 from test_runtime_stand import provision
 from test_stand_research import peer,prepare,route,wire,descendants,KEY
 
@@ -28,10 +30,12 @@ from test_stand_research import peer,prepare,route,wire,descendants,KEY
 def uid():return str(uuid4())
 
 
-def route_body(server,*,external=False):
+def route_body(server,*,external=False,rpm=None):
     r=route(server);cfg=asdict(r.config)
     if external:cfg.update(endpoint="https://no-send.invalid/chat/completions",route_kind="customer_provider",allow_loopback_http=False)
-    return wire({"config":cfg,"admission":asdict(r.admission),"max_cost":r.max_cost,"max_call_cost":r.max_call_cost,
+    admission=asdict(r.admission)
+    if rpm is not None:admission["plan"]["requests_per_minute"]=rpm
+    return wire({"config":cfg,"admission":admission,"max_cost":r.max_cost,"max_call_cost":r.max_call_cost,
                  "max_input_total":r.max_input_total,"max_output_total":r.max_output_total,"customer_authorized":True})
 
 
@@ -51,12 +55,12 @@ class StandWorkerTests(TestCase):
             self.assertNotIn(private,p.stdout);self.assertNotIn(private,p.stderr)
         return json.loads(p.stdout)
 
-    def fixture(self,server,*,approve=True,classification="synthetic_fixture"):
+    def fixture(self,server,*,approve=True,classification="synthetic_fixture",rpm=None):
         with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
-            initial,unknown,raw,old,_=prepare(stand,svc,ingress_class=classification,model_material=True)
+            initial,unknown,raw,old,self.owner_plan=prepare(stand,svc,ingress_class=classification,model_material=True)
             self.initial,self.unknown,self.raw,self.old=initial,unknown,raw,old
             self.cid=initial["case_id"]
-            self.body,self.sha=route_body(server);self.op=uid()
+            self.body,self.sha=route_body(server,rpm=rpm);self.op=uid()
             if approve:
                 self.approval=WorkerJournal(stand).approve(svc,self.cid,self.body,self.sha,self.deadline,self.op,
                     authorize_loopback=True,now=int(time.time()))
@@ -213,6 +217,98 @@ class StandWorkerTests(TestCase):
                 svc._save(c)
             self.cli("run","--cycles","1","--enable-loopback-provider","--max-approved-jobs","1")
             self.assertEqual(self.queued()["state"],"needs_reconcile");self.assertEqual(server.calls,[])
+
+    def test_expiry_after_slow_preflight_before_claim(self):
+        with peer() as server:
+            self.fixture(server)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                j=WorkerJournal(stand);rid=uid();now=int(time.time())
+                j.start_run(rid,WorkerLimits(max_approved_jobs=1,enable_loopback_provider=True),now)
+                job=j.candidates(1)[0]
+                # A valid time captured before slow preflight must not authorize
+                # a claim after the required window has expired.
+                with patch("ares_core.stand_worker._now",return_value=self.deadline):
+                    self.assertFalse(_execute(j,svc,job,rid,now,Event()))
+                self.assertEqual(svc.status(self.cid)["task_state"],"REQUESTED")
+                self.assertIsNone(svc.status(self.cid)["run"]);self.assertEqual(svc.status(self.cid)["calls"],[])
+                with stand.session.atomic() as db:self.assertEqual(j._job(db,self.cid)["state"],"expired")
+            self.assertEqual(server.calls,[])
+
+    def test_expiry_after_durable_claim_before_run(self):
+        with peer() as server:
+            self.fixture(server)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                j=WorkerJournal(stand);rid=uid();now=int(time.time())
+                j.start_run(rid,WorkerLimits(max_approved_jobs=1,enable_loopback_provider=True),now)
+                job=j.candidates(1)[0]
+                with patch("ares_core.stand_worker._now",side_effect=[now,self.deadline]):
+                    self.assertTrue(_execute(j,svc,job,rid,now,Event()))
+                self.assertEqual(svc.status(self.cid)["task_state"],"REQUESTED")
+                self.assertIsNone(svc.status(self.cid)["run"]);self.assertEqual(svc.status(self.cid)["calls"],[])
+                with stand.session.atomic() as db:
+                    current=j._job(db,self.cid);self.assertEqual(current["state"],"expired")
+                    self.assertIsNotNone(current["claim"])
+            self.assertEqual(server.calls,[])
+
+    def test_absolute_worker_approval_clock_fences_model_intent(self):
+        from ares_core.stand_research import _WorkerApprovalClock, StandResearchError
+        with peer() as server:
+            self.fixture(server)
+            r=route(server);clock=_WorkerApprovalClock(r.admission,int(time.time())-1)
+            self.assertEqual(clock.remaining(),0)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                with self.assertRaisesRegex(StandResearchError,"worker_approval_deadline"):
+                    asyncio.run(svc.run(self.cid,r,authorize_route=True,worker_approval_deadline_epoch=int(time.time())-1))
+                self.assertIsNone(svc.status(self.cid)["run"])
+                # Explicit fault injection of expiry after durable run intent,
+                # before the real K05/F04 admission boundary.
+                with patch.object(_WorkerApprovalClock,"remaining",return_value=0):
+                    result=asyncio.run(svc.run(self.cid,r,authorize_route=True,worker_approval_deadline_epoch=self.deadline))
+                self.assertEqual(result["calls"],[])
+                self.assertEqual(result["run"]["worker_approval_deadline_epoch"],self.deadline)
+            self.assertEqual(server.calls,[])
+
+    def test_two_approved_jobs_share_one_actual_local_provider_window(self):
+        from ares_core.fixture_ingress import FixtureIngress,FixtureApproval
+        from ares_core.study_live import SuiteRateGate
+        from ares_core.stand_worker import _WorkerRateGates
+        with peer() as server:
+            self.fixture(server,rpm=4)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                inp=self.root.parent/"input";second_raw=canonical_json({**json.loads(self.raw),"bytes":"712"}).decode();raw=second_raw.encode()+b"\n"
+                (inp/"second.txt").write_bytes(raw)
+                ingress=FixtureIngress(stand.root/"fixture-uploads.db",inp,stand.flow,
+                    scope=stand.scope,source=stand.source,operator_id=stand.operator_id)
+                ap=FixtureApproval(stand.scope,stand.source,uid(),stand.operator_id,hashlib.sha256(raw).hexdigest(),
+                    "synthetic_fixture",True,4096,1)
+                receipt=ingress.ingest_file(ap,"second.txt")
+                second=stand.observation(receipt["rows"][0]["observation_id"])
+                f=stand.collect()[0]
+                doc=json.loads(self.owner_plan[0]);doc["observation_id"]=second["observation_id"];doc["feedback_ref"]=f["feedback_ref"]
+                doc["input_sha256"]=hashlib.sha256(second_raw.encode()).hexdigest();doc["training"][0]["raw"]=second_raw
+                approved=svc.prepare(*wire(doc),*self.owner_plan[2:],model_material_authorized=True)
+                self.assertNotEqual(approved["case_id"],self.cid)
+                WorkerJournal(stand).approve(svc,approved["case_id"],self.body,self.sha,self.deadline,uid(),
+                    authorize_loopback=True,now=int(time.time()))
+            # Deterministic rate clock: no artificial minute in the test, but
+            # both real HTTP jobs genuinely pass the same shared rate check.
+            tick=[0.0];waits=[];gates=[]
+            def wait(seconds):
+                waits.append(seconds);tick[0]+=seconds
+            def gate(rpm,seconds,max_calls):
+                g=SuiteRateGate(rpm,seconds,max_calls,now=lambda:tick[0],wait=wait);gates.append(g);return g
+            def execute():
+                from ares_core.stand_worker import StandWorker
+                with patch("ares_core.stand_worker.SuiteRateGate",side_effect=gate),patch.dict(os.environ,{"ARES_STAND_KEY":KEY}):
+                    return StandWorker(self.root,runtime_binary=self.binary).run(
+                        WorkerLimits(poll_seconds=1,cycles=2,enable_loopback_provider=True,max_approved_jobs=2))
+            result=execute()
+            self.assertEqual(result["jobs_started_observed"],2)
+            self.assertEqual(server.errors,[]);self.assertEqual(len(server.calls),8)
+            self.assertEqual(len(gates),1);self.assertEqual(gates[0].handoffs,8)
+            self.assertGreaterEqual(sum(waits),60)
+            self.assertEqual([x["state"] for x in status(self.root)["recent_jobs"]],
+                ["awaiting_owner_publication","awaiting_owner_publication"])
 
     def test_exclusive_daemon_graceful_stop_and_observed_lock(self):
         with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary):pass

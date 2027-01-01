@@ -10,7 +10,7 @@ import argparse
 import asyncio
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -26,6 +26,8 @@ from .contracts_schema import TASK_STATES
 from .runtime_stand import RuntimeStand, StandError, CONFIG, _private_dir, _owned_file, _lock, _read_json, _decode_config
 from .stand_observability import _readonly, ObservationError
 from .stand_research import StandResearch, StandResearchError, _route, _route_digest
+from .study_live import SuiteRateGate
+from .study_trace import STUDY_V1_TASK_MODELS
 
 FORMAT = "ares.local.stand.worker/1.0.0"
 APPROVAL = "ares.local.stand.worker.approval/1.0.0"
@@ -409,7 +411,29 @@ def _recover(journal,svc,j,now):
     return j
 
 
-def _execute(journal,svc,j,run_id,now,stop):
+class _WorkerRateGates:
+    """One in-memory sliding window per local provider origin for this daemon.
+
+    Different models, paths or later looser plans at the same origin cannot
+    reset the window. Each approved case retains its independent limits.
+    Across daemon restarts and other processes this is NOT account-wide.
+    """
+    def __init__(self,max_jobs):
+        self.max_calls=max_jobs*STUDY_V1_TASK_MODELS
+        self.windows={}
+
+    def bind(self,route):
+        u=urlsplit(route.config.endpoint)
+        key=(u.hostname,u.port or 80)
+        rpm=route.admission.plan.requests_per_minute
+        if key not in self.windows:
+            self.windows[key]=SuiteRateGate(rpm,float("inf"),self.max_calls)
+        else:
+            self.windows[key].rpm=min(self.windows[key].rpm,rpm)
+        return replace(route,run_rate_gate=self.windows[key])
+
+
+def _execute(journal,svc,j,run_id,now,stop,rate_gates=None):
     a=j["approval"]
     try:
         c,status,facts=_case_facts(svc,j)
@@ -422,19 +446,32 @@ def _execute(journal,svc,j,run_id,now,stop):
               svc.stand.observation(c["feedback"]["observation_id"])["availability"]=="retained","case_not_eligible")
         raw=_read_route_file(_route_path(svc,j["case_id"]));route=_approved_route(raw,a["route_sha256"])
         _need(_route_digest(route)==a["route_digest"],"route_hash")
+        if rate_gates is not None:route=rate_gates.bind(route)
     except Exception:
         journal.change(j,"blocked",result={"reason":"preflight_denied","observed_at_epoch":now})
         return False
     if stop.is_set():return False
+    # Slow owner/material/route reads may consume the approval window. Use
+    # fresh wall time at both sides of the durable claim. A whole-second
+    # margin also avoids treating a truncated epoch as a full case window.
+    now=_now()
+    if a["approval_expires_at_epoch"]-now<=a["case_timeout_seconds"]:
+        journal.change(j,"expired",result={"reason":"approval_deadline","observed_at_epoch":now})
+        return False
     claimed=journal.claim(j,run_id,now)
     if claimed is None:return False
+    now=_now()
+    if a["approval_expires_at_epoch"]-now<=a["case_timeout_seconds"]:
+        journal.change(claimed,"expired",claim=claimed["claim"],result={"reason":"approval_deadline","observed_at_epoch":now})
+        return True
     if stop.is_set():
         journal.change(claimed,"queued",result={"reason":"stop_before_run","observed_at_epoch":_now()})
         return True
     # The durable worker claim is committed before touching the original
     # one-shot StandResearch intent. No other business engine is installed.
     try:
-        asyncio.run(svc.run(j["case_id"],route,authorize_route=True,authorize_external_model=False))
+        asyncio.run(svc.run(j["case_id"],route,authorize_route=True,authorize_external_model=False,
+                            worker_approval_deadline_epoch=a["approval_expires_at_epoch"]))
     except Exception:
         # Observe the exact underlying durable effects below. No exception body
         # and no automatic retry, even on a known local setup failure.
@@ -443,7 +480,8 @@ def _execute(journal,svc,j,run_id,now,stop):
         _,_,facts=_case_facts(svc,claimed)
         ended=_now()
         if facts["run_state"] is None and facts["ledger_calls"]==0 and facts["pending_effect_count"]==0 and facts["task_epoch"]==0:
-            state,result="blocked",{"reason":"run_preflight_denied","observed_at_epoch":ended,**facts}
+            expired=a["approval_expires_at_epoch"]-ended<=a["case_timeout_seconds"]
+            state,result=("expired" if expired else "blocked"),{"reason":"approval_deadline" if expired else "run_preflight_denied","observed_at_epoch":ended,**facts}
         else:state,result=_terminal_disposition(facts,ended)
     except Exception:
         state,result="needs_reconcile",{"reason":"case_readback_unavailable","observed_at_epoch":_now()}
@@ -468,6 +506,7 @@ class StandWorker:
         stop=stop if stop is not None else Event()
         _need(isinstance(stop,Event),"invalid_stop")
         rid=str(uuid4());started=False;attempted=0;collected=0;jobs=0;outcome="stopped"
+        rate_gates=_WorkerRateGates(limits.max_approved_jobs)
         with _daemon_lock(self.root):
             try:
                 while not stop.is_set() and (limits.cycles is None or attempted<limits.cycles):
@@ -490,7 +529,7 @@ class StandWorker:
                                         if j["state"]=="queued":ready.append(j)
                                     if (limits.enable_loopback_provider and jobs<limits.max_approved_jobs
                                         and ready and not stop.is_set()):
-                                        if _execute(journal,svc,ready[0],rid,_now(),stop):jobs+=1
+                                        if _execute(journal,svc,ready[0],rid,_now(),stop,rate_gates):jobs+=1
                             journal.tick_receipt(rid,collected=len(receipts),now=_now(),outcome="polled")
                     except StandError as exc:
                         if str(exc)!="stand.busy":raise

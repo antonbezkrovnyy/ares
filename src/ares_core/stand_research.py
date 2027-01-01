@@ -16,6 +16,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import time
 from urllib.parse import urlsplit
 from uuid import uuid4, UUID, uuid5
 
@@ -392,7 +393,7 @@ class StandResearch:
     def _synthetic_origin(self,c):
         return self._fixture_origin(self._load_plan(c))
 
-    async def run(self,cid,route,*,authorize_route,authorize_external_model=False,temporal_client=None):
+    async def run(self,cid,route,*,authorize_route,authorize_external_model=False,temporal_client=None,worker_approval_deadline_epoch=None):
         """One explicit run. A later invocation observes, never reissues effects."""
         c = self._case(cid)
         if c["run"] is not None:
@@ -417,17 +418,24 @@ class StandResearch:
         _need(self.stand.observation(oid)["availability"]=="retained" and self.stand.active_pin()==c["previous_pin"],
               "observation_no_longer_pending")
         route_digest = _route_digest(route)
+        if worker_approval_deadline_epoch is not None:
+            _need(type(worker_approval_deadline_epoch) is int and loopback and
+                  not authorize_external_model and temporal_client is None and
+                  worker_approval_deadline_epoch-time.time()>=route.admission.case_timeout_seconds,
+                  "worker_approval_deadline")
         # Durable one-shot intent before *any* possible HTTP request. If the
         # host dies before a result, explicit observation/reconciliation only.
         c["run"]={"route_digest":route_digest,"state":"started","engine":"temporal" if temporal_client else "local",
                   "external_model_authorized":bool(external and authorize_external_model),
                   "synthetic_origin_manifest_digest":origin_digest}
+        if worker_approval_deadline_epoch is not None:
+            c["run"]["worker_approval_deadline_epoch"]=worker_approval_deadline_epoch
         self._save(c)
         with self._domain(c) as domain, ResearchMaterial(self.root/"turns.db",self.scope) as material:
             task=self.stand.ready_parser(c["task_id"],domain)
             task_ref={"scope":self.scope,"kind":"task","id":task["task_id"]}
             owner=self.stand.session
-            host=_LocalHost(route,owner,material,self.root,task_ref)
+            host=_LocalHost(route,owner,material,self.root,task_ref,worker_approval_deadline_epoch=worker_approval_deadline_epoch)
             worker_id=_id()
             worker=self.stand.store.session(self.scope,worker_id,roles=("worker","domain"),domain="parser")
             policy=_Policy(task_ref,worker_id,self.stand.operator_id,host.route_ref,domain)
@@ -750,6 +758,16 @@ class StandResearch:
                 "feedback":self.stand.feedback(feedback["observation_id"],feedback["attempt"])}
 
 
+class _WorkerApprovalClock(CaseClock):
+    """The monotonic case limit AND the independently approved wall deadline."""
+    def __init__(self,admission,deadline):
+        super().__init__(admission)
+        self.approval_deadline=deadline
+
+    def remaining(self):
+        return min(super().remaining(),max(0.0,self.approval_deadline-time.time()))
+
+
 class _LocalHost:
     """Reuse K05 StudyRoute's explicit deadline/budget/actual HTTP adapters.
 
@@ -757,9 +775,9 @@ class _LocalHost:
     K05 private material journal and F02/F04 receipts retain exact actions and
     usage; this additional private journal retains only call latency counters.
     """
-    def __init__(self,route,owner,material,directory,task_ref):
+    def __init__(self,route,owner,material,directory,task_ref,*,worker_approval_deadline_epoch=None):
         self.route,self.owner,self.material=route,owner,material
-        self.clock=CaseClock(route.admission)
+        self.clock=CaseClock(route.admission) if worker_approval_deadline_epoch is None else _WorkerApprovalClock(route.admission,worker_approval_deadline_epoch)
         self.trace=self
         self.scheduler=Scheduler(owner,{"research":1})
         self.provider=_StudyHTTPProvider(route,material,self.clock,self)
