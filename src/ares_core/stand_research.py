@@ -84,6 +84,17 @@ def _read(path):
     return body
 
 
+def _read_private(path):
+    """New semantic owner documents must be owner-private before import."""
+    fd=_owned_file(path,writable=False)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        _need(0<st.st_size<=2*1024*1024,"input_file")
+        body=f.read(2*1024*1024+1)
+    _need(len(body)==st.st_size,"input_file")
+    return body
+
+
 def _keys(doc, fields):
     _need(type(doc) is dict and set(doc) == set(fields.split()), "document_shape")
 
@@ -173,6 +184,9 @@ class StandResearch:
             from .parser_component_controls import component_publication_gate
             return component_publication_gate(ctx,trusted_controls=self._trusted("owner_controls"),
                                               trusted_teaching=self._trusted("owner_parser_teaching"))
+        from .stand_class_catalog import gate_asset
+        semantic = gate_asset(self,ctx)
+        if semantic is not None:return semantic
         if rec["content"].get("format") == "ares.taxonomy.module/1.0.0":
             from .downstream_module_catalog import verify_module_definition
             return verify_module_definition(ctx,trusted_controls=self._trusted("owner_module_controls"))
@@ -595,6 +609,16 @@ class StandResearch:
         pub.publish(r,expected_head=None,operation_id="publish-module."+r["digest"])
         return {"published":r,"validation":"independent_module_controls","model_calls":0}
 
+    def publish_semantic_class(self,body,digest):
+        """Explicit source-neutral class definition with independent controls."""
+        from .stand_class_catalog import publish_semantic_class
+        return publish_semantic_class(self,body,digest)
+
+    def verify_xp_class(self,body,digest):
+        """Read exact approved XP candidate class metadata; no publication."""
+        from .stand_class_catalog import verify_xp_class
+        return verify_xp_class(self,body,digest)
+
     def _publish_class_catalog(self,doc,digest):
         """Separate explicit semantic class/source mapping over exact modules."""
         _keys(doc,"scope source operator_id owner class module_refs")
@@ -624,6 +648,10 @@ class StandResearch:
         """Explicit owner-approved semantic assets; legacy or exact v1.1 class."""
         doc=_document(body,digest)
         if type(doc) is dict and "class" in doc:
+            from .semantic_class import SOURCE_FORMAT
+            if type(doc["class"]) is dict and doc["class"].get("format")==SOURCE_FORMAT:
+                from .stand_class_catalog import publish_semantic_source
+                return publish_semantic_source(self,doc,digest)
             return self._publish_class_catalog(doc,digest)
         _keys(doc,"scope source operator_id owner catalog")
         owner=doc["owner"]
@@ -811,6 +839,8 @@ def main(argv=None):
     q.add_argument("--allow-synthetic-model-material",action="store_true")
     q=subs.add_parser("publish-catalog");approve(q,"catalog")
     q=subs.add_parser("publish-module");approve(q,"module")
+    q=subs.add_parser("publish-semantic-class");approve(q,"semantic-class")
+    q=subs.add_parser("verify-xp-class");approve(q,"metadata")
     for command in ("publish-parser-component","publish-parser-graph"):
         q=subs.add_parser(command);approve(q,"asset")
     for command in ("status","run","publish-parser","publish-descendant","assemble","activate","replay"):
@@ -831,8 +861,16 @@ def main(argv=None):
             if cmd=="prepare":
                 result=svc.prepare(_read(a.plan),a.plan_sha256,_read(a.suite),a.suite_sha256,
                                    model_material_authorized=a.allow_synthetic_model_material)
-            elif cmd=="publish-catalog":result=svc.publish_catalog(_read(a.catalog),a.catalog_sha256)
+            elif cmd=="publish-catalog":
+                body=_read(a.catalog)
+                doc=_document(body,a.catalog_sha256)
+                from .semantic_class import SOURCE_FORMAT
+                if type(doc) is dict and type(doc.get("class")) is dict and doc["class"].get("format")==SOURCE_FORMAT:
+                    _need(_read_private(a.catalog)==body,"input_file")
+                result=svc.publish_catalog(body,a.catalog_sha256)
             elif cmd=="publish-module":result=svc.publish_module(_read(a.module),a.module_sha256)
+            elif cmd=="publish-semantic-class":result=svc.publish_semantic_class(_read_private(a.semantic_class),a.semantic_class_sha256)
+            elif cmd=="verify-xp-class":result=svc.verify_xp_class(_read_private(a.metadata),a.metadata_sha256)
             elif cmd in {"publish-parser-component","publish-parser-graph"}:
                 # The owner asset document contains protected teaching/control
                 # examples: same explicit private-file policy as the stand.
