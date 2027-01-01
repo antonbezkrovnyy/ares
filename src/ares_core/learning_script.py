@@ -43,7 +43,7 @@ def parser(view):
     elif codec=="ordered-kv":
         chunks=raw.split(" ");first=owner.get("first_capture");need(first and all("=" in x for x in chunks[1:]))
         keys=[first,*[x.split("=",1)[0] for x in chunks[1:]]];disc=[]
-    else:return {"action":"defer","reason":"unsupported_codec"}
+    else:return {"action":"defer","reason":"unsupported_format"}
     wire={"codec":codec,"max_bytes":4096,"discriminators":disc,
           "captures":[{"name":k,"key":k,"required":k not in owner.get("optional",[])} for k in keys]}
     if obs(view,p,"draft",slot=0) is None:return propose(p,wire)

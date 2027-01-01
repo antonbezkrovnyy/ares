@@ -27,6 +27,13 @@ MEANINGS=("Canonical UTC timestamp","Identity of acting person","Canonical docum
           "Identity of accessed object","Size measured in bytes")
 SLOTS=[{"name":"operation","type":"string","unit":None},
        {"name":"size","type":"integer","unit":"bytes"}]
+SEMANTIC_CHOICES=[{"type":"string","unit":None},{"type":"timestamp","unit":None},{"type":"integer","unit":"bytes"}]
+SEMANTIC_TEACHING={"timestamp":"2018-06-21T00:00:07Z","string":"teaching-identity","integer":128}
+VOCAB=[{"value":"read","meaning":"read access"},{"value":"list","meaning":"listing"}]
+TRANSFORM_MEANINGS={"utc-timestamp":"Canonical UTC timestamp","nonempty-string":"Nonempty identity text",
+                    "enum":"Owner-defined action vocabulary","uint-bytes":"Unsigned measurement in bytes"}
+TRANSFORM_TEACHING={"utc-timestamp":"2024-04-15T12:22:43+02:00","nonempty-string":"teaching-identity",
+                    "uint-bytes":"128","enum":"read"}
 
 def _id(n):return str(UUID(int=n,version=4))
 def present(v):return {"state":"present","value":v}
@@ -62,6 +69,8 @@ class Source:
     @property
     def teaching(self):
         return self.values(),self.values(actor="actor-teach2",action="list",obj="object-teach2",size="73")
+    @property
+    def repeat(self):return self.values(actor="actor-repeat",obj="object-repeat",size="819")
     @property
     def blind(self):
         return (self.values(actor="actor-blind",obj="object-blind",size="306"),
@@ -209,7 +218,7 @@ def preregister(scope):
     fixtures=[]
     for s in SOURCES:
         _,base=sentinel(s,scope)
-        fixtures.append({"source":s.source,"codec":s.codec,"contract":s.contract,"teaching":[list(v) for v in s.teaching],"blind":[list(v) for v in s.blind],
+        fixtures.append({"source":s.source,"codec":s.codec,"contract":s.contract,"teaching":[list(v) for v in s.teaching],"blind":[list(v) for v in s.blind],"repeat":list(s.repeat),
                          "parser":s.parser_controls(),"sentinel":base,
                          "normalized": [s.normalization_expected(v) for v in s.blind],
                          "class_goal":CLASS_ID,"module_goal":MODULE_ID})
@@ -217,5 +226,9 @@ def preregister(scope):
             "semantic_fields":[dict(zip(("name","type","unit","meaning"),x)) for x in zip(SEMANTICS,TYPES,UNITS,MEANINGS)],
             "scalar_controls":{t:scalar_controls(t) for t in sorted(set(TYPES))},
             "transforms":{op:transform_controls(op) for op in sorted(set(OPERATIONS))},
+            "semantic_choices":SEMANTIC_CHOICES,"semantic_teaching":SEMANTIC_TEACHING,"lookup_vocabulary":VOCAB,
+            "transform_meanings":TRANSFORM_MEANINGS,"transform_teaching":TRANSFORM_TEACHING,
             "module_controls":module_controls(scope),"class_goal":{"id":CLASS_ID,"alias":ALIAS,"action":"read","module_id":MODULE_ID,
-            "required":True},"blind_runtime_expected":"positive+zero complete; missing actor/bad integer/unknown enum/list/near miss fail closed"}
+            "required":True,"controls":[{"alias":CLASS_ID,"action":"read","status":"matched"},
+               {"alias":ALIAS,"action":"read","status":"matched"},{"alias":CLASS_ID,"action":"list","status":"not_match"},
+               {"alias":"unrelated","action":"read","status":"not_match"}]},"blind_runtime_expected":"positive+zero complete; missing actor/bad integer/unknown enum/list/near miss fail closed"}

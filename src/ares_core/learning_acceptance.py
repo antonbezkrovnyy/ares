@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 import argparse,os
+from dataclasses import asdict
 
 from ._f04 import timestamp
 from .contracts import canonical_json,content_digest,digest_bytes
@@ -44,17 +45,24 @@ from .state import SQLiteStateStore
 from .temporal_adapter import ActivityBackend,Binding
 from .coordinated_research import ResearchCoordinator,CoordinationJournal,StageLimits,DOMAINS
 from .knowledge_pilot import _Policy
-from .llm_provider import RULE_FORMATS
+from .llm_provider import LEGACY_RULE_FORMATS,TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT
+from .normalization_asset_wire import ASSET_FORMATS
 from . import learning_fixture as f
 from .learning_script import decide
 
 SCHEMA="ares.synthetic.learning.report/1"
+# Explicit finite profile, never automatically grant previously unsupported
+# formats merely because a new domain implementation is installed.
+FORMATS=(*LEGACY_RULE_FORMATS,TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS)
 MAX_CASES=2
 MAX_LEDGER_CALLS=256
 TASK_CALL_CAP=12
+AUX_CALL_CAP=11
+MAX_AUX_TASKS=16
 CASE_SECONDS=1800
 CASE_ROUTE=Limits(1,TASK_CALL_CAP,800_000,24_576,{"currency":"USD","amount":"0"})
 CASE_BUDGET=Limits(1,3*TASK_CALL_CAP,2_400_000,73_728,{"currency":"USD","amount":"0"})
+AUX_ROUTE=Limits(1,AUX_CALL_CAP,AUX_CALL_CAP*65536,AUX_CALL_CAP*2048,{"currency":"USD","amount":"0"})
 GLOBAL=Limits(1,MAX_LEDGER_CALLS,20_000_000,600_000,{"currency":"USD","amount":"0"})
 STAGE_LIMITS={n:StageLimits(TASK_CALL_CAP,16,65536,2048,16,1) for n in DOMAINS}
 class LearningError(ValueError):pass
@@ -85,7 +93,11 @@ class _Gate:
             checks=dict.fromkeys(("positive","negative","boundary","regression"),False)
             try:
                 planned,up,parser,proof=self.bindings[rec["ref"]["id"]]
-                checks["positive"]=body==planned and rec["evidence"]==[proof] and [v["ref"] for v in ctx["evidence"]]==[proof]
+                records=ctx["evidence"];data=records[0]["content"]
+                checks["positive"]=(body==planned and rec["evidence"]==[proof] and [v["ref"] for v in records]==[proof]
+                    and data["source"]==planned["source_id"] and data["plan_digest"]==content_digest(planned)
+                    and data["normalization"]["id"]==up["id"] and data["class"] in rec["dependencies"]
+                    and all(r in rec["dependencies"] for r in data["modules"]))
                 catalog=check_semantic_catalog([rec,*ctx["dependencies"]])
                 check_source_binding(catalog,up,parser)
                 bad={**up,"version":"9.9.9"}
@@ -93,7 +105,7 @@ class _Gate:
                 except ValueError:checks["negative"]=True
                 checks["boundary"]=catalog["source_contract"]["normalization_ref"]==ref(up) and catalog["source_contract"]["class_ref"]==planned["class_ref"]
                 checks["regression"]=ctx["previous"] is None and not ctx["impacted"]
-            except (ValueError,KeyError,TypeError):pass
+            except (ValueError,KeyError,IndexError,TypeError):pass
             return {"passed":all(checks.values()),"validator":"learning-source-binding/1","policy":"owner-exact-source-contract/1",
                     "checks":checks}
         if rec["ref"]["domain"]=="taxonomy" and rec["ref"]["kind"]=="rule":
@@ -118,6 +130,8 @@ class _Host:
         self.owners={d:k.session(self.scope,"owner."+d,roles=("owner",),domain=d) for d in DOMAINS}
         self.reader=k.session(self.scope,"auditor",roles=("auditor",))
         need(self.reader.snapshot()==0,"registry_not_empty")
+        self.report["initial_subject_registry_publications"]=0
+        _save(self.root/"report.json",self.report)
         self.runtime=RustRuntime(binary)
         self.bundles=BundleRegistry(root/"bundles.db",self.runtime.gate)
         def evaluate(pin,raw,scope,source,observation_id):
@@ -138,7 +152,7 @@ class _Host:
             self.peer_calls.append((view["task_id"],view["domain"]))
             # Only the authorized projection reaches this finite peer.
             return decide(view)
-        self.provider=ResearchScriptProvider(self.material,peer,supported_rule_formats=tuple(RULE_FORMATS))
+        self.provider=ResearchScriptProvider(self.material,peer,supported_rule_formats=FORMATS)
         self.gateway=ModelGateway(self.state,self.scheduler,providers={"learning-local":self.provider},
                                   context_access=self.provider.access,platform_admin=True)
         for dim,key in (("provider","learning-local"),("tenant",self.scope["tenant_id"]),("payer","ares")):
@@ -160,9 +174,10 @@ class _Host:
     def record(self):
         self.report["script_peer_calls"]=len(self.peer_calls)
         _save(self.root/"report.json",self.report)
-    def route(self,domain):
+    def route(self,domain,*,aux=False):
         p=self.provider.config
-        return self.gateway.install_route(RoutePolicy(uid(),domain,"learning-local",p.model,p.route_kind,p.payer,("synthetic",),CASE_ROUTE))
+        return self.gateway.install_route(RoutePolicy(uid(),domain,"learning-local",p.model,p.route_kind,p.payer,("synthetic",),
+                                                       AUX_ROUTE if aux else CASE_ROUTE))
     def domain(self,d):
         self.stack.callback(d.close)
         if getattr(d,"controls_ref",None) is not None:self.gate.trusted.append(d.controls_ref)
@@ -170,7 +185,14 @@ class _Host:
     def task_report(self,task_id,domain,kind):
         t=self.state.get_task(task_id);cp=self.state.get_checkpoint(task_id)
         calls=self.workflow.reconcile(task_id)["calls"];settled=sum(c["state"]=="settled" for c in calls)
+        usage=[self.gateway.get(x["call_id"]) for x in calls]
+        need(all(x is not None for x in usage),"accounting")
+        known=[x for x in usage if x["state"]=="settled"]
         result={"task_id":task_id,"domain":domain,"kind":kind,"state":t["state"],"ledger_rows":len(calls),"settled":settled,
+                "known_script_input_tokens":sum(x["actual_input_tokens"] for x in known),
+                "known_script_output_tokens":sum(x["actual_output_tokens"] for x in known),
+                "reservation_input_tokens":sum(x["reserved_input_tokens"] for x in usage),
+                "reservation_output_tokens":sum(x["reserved_output_tokens"] for x in usage),
                 "open_or_unknown":sum(c["state"] not in ("settled","released") for c in calls),
                 "tool_calls":cp["checkpoint"]["tool_calls"] if cp else None,"model_decisions":cp["checkpoint"]["model_calls"] if cp else None,
                 "pending_effects":len(self.state.list_pending_effects(task_id))}
@@ -180,21 +202,28 @@ class _Host:
         return t,result
     def aux(self,d,feedback,*,reuse=False):
         """Separately owner-approved prerequisite task; not a K06 member or a publication."""
-        self.aux_total+=1;need(self.aux_total<=16,"aux_budget")
-        n=d.descriptor.domain_id;plan=TaskPlan.for_domain(d);route=self.route(n)
+        self.aux_total+=1;need(self.aux_total<=MAX_AUX_TASKS and timestamp(self.gateway.clock())<self.case_deadline,"aux_budget")
+        n=d.descriptor.domain_id;plan=TaskPlan.for_domain(d);route=self.route(n,aux=True)
         task=self.state.create_task(uid(),owner_domain=n,kind=plan.kind,input_refs=list(plan.input_refs),
                  goal_criteria=plan.goal_criteria,trigger_ref=feedback,operation_id=uid())
         need(d._bound(task),"aux_binding");tid=task["task_id"];task=self.state.transition_task(tid,"READY",expected_revision=task["revision"],operation_id=uid())
         tref={"scope":self.scope,"kind":"task","id":tid};wid=uid();worker=self.store.session(self.scope,wid,roles=("worker","domain"),domain=n)
-        self.material.authorize_task(tref,route,n,synthetic_authorized=True,research_id=feedback["entity"]["id"])
-        policy=_Policy(tref,wid,self.state.principal_id,route,d)
+        self.material.authorize_task(tref,route,n,synthetic_authorized=True,research_id=feedback["entity"]["id"],
+                                    available_until=self.case_deadline)
+        host=self
+        class AuxPolicy(_Policy):
+            def authorize(self,**kwargs):
+                return super().authorize(**kwargs) if timestamp(host.gateway.clock())<host.case_deadline else None
+        policy=AuxPolicy(tref,wid,self.state.principal_id,route,d)
         def engine_for(t,admission):
             need(t["task_id"]==tid and d._bound(t),"aux_binding")
             bridge=ResearchBridge(self.workflow,self.material,d,admission,route,self.provider,policy=policy,max_input_tokens=65536,max_output_tokens=2048)
-            return AgentEngine(worker,d,bridge,policy=policy,limits=EngineLimits(max_model_calls=TASK_CALL_CAP,max_tool_calls=16,context_results=16))
+            return AgentEngine(worker,d,bridge,policy=policy,limits=EngineLimits(max_model_calls=AUX_CALL_CAP,max_tool_calls=16,context_results=16))
         @contextmanager
         def bind(r):
-            need(r==tref,"aux_scope");yield Binding(self.workflow,engine_for,wid,ttl_seconds=CASE_SECONDS)
+            from datetime import datetime
+            remaining=int((datetime.fromisoformat(self.case_deadline.replace("Z","+00:00"))-self.gateway.clock()).total_seconds())
+            need(r==tref and remaining>0,"aux_scope");yield Binding(self.workflow,engine_for,wid,ttl_seconds=remaining)
         backend=ActivityBackend(bind)
         for i in range(12):
             o=backend.observe(tref)
@@ -212,7 +241,7 @@ class _Host:
         w=self.w["normalization"];pin=w.resolve_version(t["result_refs"][0])
         need(w.head(pin["kind"],pin["id"]) is None,"asset_unexpected_head")
         actual=self.pub["normalization"].publish(pin,expected_head=None,operation_id=uid())
-        need(actual==pin and w.release_receipt(pin)["passed"],"asset_gate")
+        need(actual==pin and self.reader.release_receipt(pin)["passed"],"asset_gate")
         self.report["authored_assets"].append(pin);self.record();return pin
     def asset(self,fmt,asset_id,contract,controls,feedback,*,teaching=(),grants=()):
         d=self.domain(NormalizationAssetResearch(self.w["normalization"],rule_format=fmt,asset_id=asset_id,asset_version=f.VERSION,
@@ -222,22 +251,21 @@ class _Host:
     def author_normalization_assets(self,feedback):
         need(not self.sems and not self.transforms and self.lookup is None,"asset_already_authored")
         for field,typ,unit,meaning in zip(f.SEMANTICS,f.TYPES,f.UNITS,f.MEANINGS):
-            teaching={"timestamp":"2018-06-21T00:00:07Z","string":"teaching-identity","integer":128}[typ]
+            teaching=f.SEMANTIC_TEACHING[typ]
             # Choices and independent semantic controls are owner-provided. The
             # peer still has to choose and produce a checked reusable candidate.
-            choices=[{"type":"string","unit":None},{"type":"timestamp","unit":None},{"type":"integer","unit":"bytes"}]
+            choices=f.SEMANTIC_CHOICES
             self.sems.append(self.asset(SEMANTIC,"learning.semantic."+field,
                 {"field":field,"meaning":meaning,"choices":choices},f.scalar_controls(typ),feedback,teaching=[f.present(teaching)]))
-        vocab=[{"value":"read","meaning":"read access"},{"value":"list","meaning":"listing"}]
+        vocab=f.VOCAB
         self.lookup=self.asset(LOOKUP,"learning.lookup.action",{"meaning":"Owner-authorized action vocabulary",
                         "keys":vocab,"values":list(reversed(vocab))},f.transform_controls("enum"),feedback)
         for operation in dict.fromkeys(f.OPERATIONS):
-            meaning={"utc-timestamp":"Canonical UTC timestamp","nonempty-string":"Nonempty identity text",
-                     "enum":"Owner-defined action vocabulary","uint-bytes":"Unsigned measurement in bytes"}[operation]
+            meaning=f.TRANSFORM_MEANINGS[operation]
             # Broad finite choices; dictionary slot carries exact approved ref.
             ops=["nonempty-string","utc-timestamp","uint-bytes"]+(["enum"] if operation=="enum" else [])
             dic=[self.lookup] if operation=="enum" else []
-            teach={"utc-timestamp":"2024-04-15T12:22:43+02:00","nonempty-string":"teaching-identity","uint-bytes":"128","enum":"read"}[operation]
+            teach=f.TRANSFORM_TEACHING[operation]
             # For lookup/enum both allowed values are in controls, so do not
             # duplicate held-out scalar rows in the teaching collection.
             self.transforms.append(self.asset(TRANSFORM,"learning.transform."+operation,
@@ -276,7 +304,7 @@ class _Host:
         native=d.rule_for_candidate(t["task_id"],t["result_refs"][0]);w=self.w["parser"]
         cand=w.stage(kind="rule",id=native["id"],version=native["version"],title=native["id"],description="Independently tested source parser",
                      tags=["learning"],content=native,evidence=[proof],operation_id=uid())
-        pin=self.pub["parser"].publish(cand,expected_head=None,operation_id=uid());need(pin==cand and w.release_receipt(pin)["passed"],"parser_gate")
+        pin=self.pub["parser"].publish(cand,expected_head=None,operation_id=uid());need(pin==cand and self.reader.release_receipt(pin)["passed"],"parser_gate")
         return pin,native
     def author_taxonomy(self,source,p,n,nref,feedback):
         view=_View(p,n);training=[source.envelope(self.scope,nref,view.observe,v,400+i) for i,v in enumerate(source.teaching)]
@@ -321,10 +349,13 @@ class _Host:
         candidate=w.stage(kind="dictionary",id=doc["contract_id"],version=f.VERSION,title=doc["contract_id"],description="Owner-approved source binding",
                           tags=[],content=doc,dependencies=[self.cls,self.module],evidence=[proof],operation_id=uid())
         binding=self.pub["taxonomy"].publish(candidate,expected_head=None,operation_id=uid())
-        need(binding==candidate and w.release_receipt(binding)["passed"],"source_binding")
+        need(binding==candidate and self.reader.release_receipt(binding)["passed"],"source_binding")
         self.report["owner_source_contracts"].append(binding);self.record()
         return mod,binding,view
     def case(self,s):
+        case=next(c for c in self.report["cases"] if c["source"]==s.source)
+        need(case["status"]=="not_run","duplicate_case")
+        case["status"]="starting";self.record()
         rules,base=f.sentinel(s,self.scope);suite=self.bundles.freeze_examples(self.scope,s.source,base)
         initial_pin=self.bundles.admit(self.scope,s.source,rules,suite)
         self.bundles.activate(self.scope,s.source,initial_pin["bundle_id"],None,uid())
@@ -334,10 +365,10 @@ class _Host:
         sample=self.reconcile.read_input(first["observation_id"],1,authorize_material=lambda r:r["feedback_ref"]==feedback and r["source"]==s.source)
         need(sample==raw,"material_binding")
         need(all(self.reader.head("rule",s.rule_id(n),domain=n) is None for n in DOMAINS),"source_registry_not_empty")
-        case={"source":s.source,"codec":s.codec,"initial_source_rules_present":0,"initial_outcome":first["outcome"],"initial_registry_publications":self.reader.snapshot(),
-              "bootstrap_native_not_learned":initial_pin["bundle_id"],"status":"research_started","activated":False}
-        self.report["cases"].append(case);self.record()
-        routes={n:self.route(n) for n in DOMAINS};deadline=timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS))
+        case.update(initial_source_rules_present=0,initial_outcome=first["outcome"],initial_registry_publications=self.reader.snapshot(),
+                    bootstrap_native_not_learned=initial_pin["bundle_id"],status="research_started")
+        self.record()
+        routes={n:self.route(n) for n in DOMAINS};deadline=timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS));self.case_deadline=deadline
         self.case_grants[content_digest(feedback)]=content_digest({"scope":self.scope,"source":s.source,"routes":routes,"deadline":deadline})
         cid=self.co.create_case(feedback,case_limits=CASE_BUDGET,route_refs=routes,stage_limits=STAGE_LIMITS,deadline=deadline,synthetic_authorized=True)
         controls=s.parser_controls();proof=self.w["parser"].record_evidence("parser-controls."+s.name,kind="controls",
@@ -346,7 +377,7 @@ class _Host:
                  controls=controls,catalog=self.w["parser"],competing_rules=rules.to_dict()["parsers"],store_path=self.root/(s.name+".parser.db"),
                  synthetic_authorized=True,owner_contract=s.contract))
         pt=self.stage(cid,"parser",pdom);pref,p=self.publish_parser(pdom,pt,proof);self.accept(cid,"parser",pdom,pref)
-        case["parser_ref"]=pref;self.record()
+        case["parser_ref"]=pref;case["status"]="parser_released";self.record()
         if not self.sems:self.author_normalization_assets(feedback)
         else:self.report["reused_assets"] += [*self.sems,*self.transforms,self.lookup]
         nd,profile=self.profile(s,pref,p,feedback)
@@ -355,7 +386,7 @@ class _Host:
         nt=self.stage(cid,"normalization",nd,upstream=pref,required=caps,parent_recheck=check_p)
         nref=self.reconcile.publish_terminal(nt["task_id"],self.w["normalization"],self.pub["normalization"])
         self.accept(cid,"normalization",nd,nref);n=self.reader.read(nref)["content"]
-        case["normalization_ref"]=nref;case["profile_ref"]=profile;self.record()
+        case["normalization_ref"]=nref;case["profile_ref"]=profile;case["status"]="normalization_released";self.record()
         mod,binding,view=self.author_taxonomy(s,p,n,nref,feedback)
         training,frozen=s.taxonomy_controls(self.scope,nref,view.observe,mod)
         td=self.domain(DownstreamResearchDomain(self.w["taxonomy"],owner="taxonomy",rule_id=s.rule_id("taxonomy"),
@@ -364,14 +395,27 @@ class _Host:
         def check_n(_,criterion,record):
             seen=_View(p,record["content"]).observe(raw)
             expect=s.normalization_expected(s.teaching[0])
-            return seen["outcome"]=="normalized" and seen["values"]==expect["fields"]
+            projected={key:{"value":row["value"],"type":row["type"],"unit":row["unit"],
+                            "capture":row["lineage"]["capture"],"operation":row["lineage"]["operation"]}
+                       for key,row in seen["values"].items()}
+            return seen["outcome"]=="normalized" and projected==expect["fields"] and all(
+                row["lineage"]["path"]==s.captures(s.teaching[0])[row["lineage"]["capture"]]["path"] for row in seen["values"].values())
         required=[{"kind":"semantic.field","field":name,"type":typ,"unit":unit,"required":req,"canonical":"read" if name=="action" else None}
                   for name,typ,unit,req in zip(f.SEMANTICS,f.TYPES,f.UNITS,f.REQUIRED)]
         tt=self.stage(cid,"taxonomy",td,upstream=nref,required=required,parent_recheck=check_n)
         tref=self.reconcile.publish_terminal(tt["task_id"],self.w["taxonomy"],self.pub["taxonomy"])
         accepted=self.accept(cid,"taxonomy",td,tref)
         need(accepted["status"]=="owner_releases_bound","coordination_incomplete")
-        case["taxonomy_ref"]=tref;case["coordination_state"]=accepted["status"];case["required_rechecks"]=2
+        case["taxonomy_ref"]=tref;case["status"]="taxonomy_released";case["coordination_state"]=accepted["status"]
+        checks=[]
+        for name in DOMAINS[1:]:
+            stage=accepted["stages"][name];r=self.state.get_requirement(stage["requirement_id"])
+            with self.state.atomic() as db:
+                verdict=db.execute("SELECT outcome FROM f04_recheck WHERE scope=? AND task_id=? AND requirement_id=? AND revision=?",
+                     (self.state.scope_key,stage["task_id"],r["requirement_id"],r["revision"])).fetchone()
+            need(r["state"]=="SATISFIED" and verdict is not None and verdict[0]=="matched","requester_recheck")
+            checks.append({"requester":name,"requirement_id":r["requirement_id"],"state":r["state"],"recheck":verdict[0]})
+        case["required_rechecks"]=len(checks);case["requirement_receipts"]=checks
         full=base+s.runtime_examples(self.scope,mod)
         dig=self.bundles.freeze_examples(self.scope,s.source,full)
         assembly=self.reconcile.admit(self.reader,self.bundles,s.source,[tref],suite_digest=dig,previous_pin=initial_pin)
@@ -385,20 +429,31 @@ class _Host:
         self.reconcile.activate(self.reader,self.bundles,pin,expected_bundle_id=initial_pin["bundle_id"],operation_id=uid())
         case["activated"]=True
         before=len(self.peer_calls)
+        with self.state.atomic() as db:ledger_before=db.execute("SELECT COUNT(*) FROM f04_call WHERE scope=?",(self.state.scope_key,)).fetchone()[0]
         self.disabled=True
         try:
             replay=self.reconcile.replay(first["observation_id"],1,pin=pin,operation_id=uid())
-            need(replay["outcome"]=="complete" and replay["attempt"]==2,"replay")
+            need(replay["outcome"]=="complete" and replay["attempt"]==2 and replay["pin"]==pin,"replay")
+            from .domains.validation import semantic_lineage
+            def verify_complete(observation,flow,values):
+                event=flow.history(self.scope,observation)[-1]["event"]
+                expected=s.taxonomy_expected(values,mod)
+                need(event is not None and all(event[k]==expected[k] for k in ("core","modules")) and
+                     semantic_lineage(event)==expected["lineage"],"runtime_projection")
+            verify_complete(first["observation_id"],self.flow,s.teaching[0])
             # Fresh read-only F07 bundle connection and runtime consumer, no
             # ResearchMaterial or provider passed to this consumer.
             readonly=BundleRegistry(self.root/"bundles.db",gate=None,mode="read_export")
             def eval_known(pin,raw,scope,source,observation_id):
                 return self.runtime.evaluate(readonly.artifact(pin),[{"raw":raw,"scope":scope,"source":source,"observation_id":observation_id}])[0]
             with RuntimeFlow(self.root/"flow.db",self.root/"events",readonly.pin,eval_known) as known:
-                repeat=known.ingest(self.scope,s.source,uid(),0,s.wire(s.values(actor="actor-repeat",obj="object-repeat",size="819")))
-            need(repeat["outcome"]=="complete" and len(self.peer_calls)==before,"known_repeat")
+                repeat=known.ingest(self.scope,s.source,uid(),0,s.wire(s.repeat))
+                verify_complete(repeat["observation_id"],known,s.repeat)
+            need(repeat["outcome"]=="complete" and repeat["pin"]==pin and len(self.peer_calls)==before,"known_repeat")
             need(not self.reconcile.collect(s.source),"known_repeat_feedback")
-            case.update(status="complete",replay_outcome=replay["outcome"],repeat_outcome=repeat["outcome"],repeat_script_calls=0)
+            with self.state.atomic() as db:ledger_after=db.execute("SELECT COUNT(*) FROM f04_call WHERE scope=?",(self.state.scope_key,)).fetchone()[0]
+            need(ledger_before==ledger_after,"known_repeat_ledger")
+            case.update(status="complete",replay_outcome=replay["outcome"],repeat_outcome=repeat["outcome"],repeat_script_calls=0,repeat_ledger_rows=0)
         finally:self.disabled=False
         self.record()
 
@@ -406,17 +461,26 @@ def run(binary,directory,*,synthetic_authorized=False):
     need(synthetic_authorized is True,"explicit_synthetic_activation")
     binary=runtime_binary(binary);need(binary is not None and binary.is_file(),"rust_required")
     root=Path(directory).resolve();root.mkdir(mode=0o700,parents=False,exist_ok=False)
+
     # Manifest declared before any state, model decisions or learned artifacts.
-    manifest=f.preregister(demo_scope());digest=content_digest(manifest);_save(root/"owner-manifest.json",manifest)
+    binary_digest=digest_bytes(binary.read_bytes())
+    need(all(MAX_CASES*getattr(CASE_BUDGET,key)+MAX_AUX_TASKS*getattr(AUX_ROUTE,key)<=getattr(GLOBAL,key)
+             for key in ("max_calls","max_input_tokens","max_output_tokens")),"budget_preflight")
+    admission={"shared":asdict(GLOBAL),"per_source_stage":asdict(CASE_ROUTE),"per_source":asdict(CASE_BUDGET),
+               "per_aux_task":asdict(AUX_ROUTE),"max_aux_tasks":MAX_AUX_TASKS,"case_deadline_seconds":CASE_SECONDS,"formats":list(FORMATS)}
+    manifest=f.preregister(demo_scope());manifest["admission"]=admission;manifest["runtime_sha256"]=binary_digest
+    digest=content_digest(manifest);_save(root/"owner-manifest.json",manifest)
     from .normalization_primitives import FORMAT as primitive_format,DIGEST as primitive_digest
-    report={"format":SCHEMA,"status":"started","manifest_digest":digest,"profile":"two-supported-synthetic-formats",
-        "transport":"local-script-not-a-model","external_model_calls":0,"initial_subject_registry_publications":0,
+    report={"format":SCHEMA,"status":"started","manifest_digest":digest,"runtime_sha256":binary_digest,"profile":"two-supported-synthetic-formats",
+        "transport":"local-script-not-a-model","external_model_calls":0,"initial_subject_registry_publications":None,"admission":admission,
         "structural_primitive_catalog":{"format":primitive_format,"digest":primitive_digest},"max_scripted_calls":MAX_LEDGER_CALLS,"script_peer_calls":0,
-        "tasks":[],"authored_assets":[],"reused_assets":[],"owner_source_contracts":[],"cases":[]}
+        "tasks":[],"authored_assets":[],"reused_assets":[],"owner_source_contracts":[],
+        "cases":[{"source":source.source,"codec":source.codec,"status":"not_run","activated":False} for source in f.SOURCES]}
     _save(root/"report.json",report)
     with ExitStack() as stack:
-        host=_Host(root,binary,report,stack)
+        host=None
         try:
+            host=_Host(root,binary,report,stack)
             for source in f.SOURCES:host.case(source)
             host.disabled=True
             need(len(report["cases"])==MAX_CASES and all(c["status"]=="complete" for c in report["cases"]),"incomplete")
@@ -431,16 +495,21 @@ def run(binary,directory,*,synthetic_authorized=False):
             return deepcopy(report)
         except BaseException:
             report["status"]="stopped";report["reconciliation_required"]=True
+            for case in report["cases"]:
+                if case["status"] not in ("not_run","complete"):
+                    case["last_verified_phase"]=case["status"];case["status"]="stopped"
             # This is a partial run, never a claim that absent task rows are
-            # zero usage. Count only readable ledger states and leave true
-            # final totals unknown until explicit independent reconciliation.
+            # zero usage. Count only readable ledger states and leave final
+            # totals unknown until explicit independent reconciliation.
             try:
+                need(host is not None,"host_missing")
                 with host.state.atomic() as db:rows=db.execute("SELECT state FROM f04_call WHERE scope=?",(host.state.scope_key,)).fetchall()
                 report["ledger_rows_so_far"]=len(rows)
                 report["settled_rows_so_far"]=sum(r[0]=="settled" for r in rows)
                 report["open_or_unknown_rows_so_far"]=sum(r[0] not in ("settled","released") for r in rows)
             except Exception:report["ledger_rows_so_far"]=None
-            host.record()
+            if host is not None:host.record()
+            else:_save(root/"report.json",report)
             raise
 
 def main(argv=None):

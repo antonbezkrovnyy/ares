@@ -60,15 +60,20 @@ supported. No cap from these synthetic counts is a live-model estimate.
    Explicit synthetic-local operator activation is separate from research.
    Exact replay of the original observation and an independent new intake
    using a read-only bundle connection run with decision capability
-   disabled and must be complete. Neither operation may add a model call or
-   new research feedback.
+   disabled and must match the independently declared exact core/modules and
+   semantic lineage (not merely a complete label). Neither operation may
+   add a decision, F04 ledger row, or new research feedback.
 
-A global case budget bounds all auxiliary and native task ledger decisions;
-the three K18 source routes have distinct caps and exact revisions. No
-automatic retry or fallback. An error leaves an owner-private checkpoint and
-a stopped report rather than excluding the failed case or assuming unknown
-charges are zero. The new output directory is never reopened or silently
-resumed.
+A global maximum of 256 script ledger decisions bounds all auxiliary and
+native tasks. Each source has three distinct K18 route revisions capped at
+12 decisions each; at most 16 auxiliary task routes are capped at 11 each.
+The sum of route call/input/output ceilings is checked against the global
+limits before research. Auxiliary dispatch and task-material expiry share
+the owning source's research deadline. This bounds reference work, not model
+economics. No automatic retry or fallback. Both source IDs enter the report
+before the first case, so an interruption cannot silently remove the remaining
+denominator. A stopped run preserves exact known ledger states but never
+assumes unobserved usage is zero. The new output directory is never reopened or silently resumed.
 
 ## Run locally (explicit synthetic authorization only)
 
