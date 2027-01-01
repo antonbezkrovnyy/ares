@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ares-v2-core"
+version = "0.1.0.dev0"
+description = "Local reference implementation of ARES V2 foundation contracts F01–F04"
+readme = "README_IMPLEMENTATION.md"
+requires-python = ">=3.12"
+license = "LicenseRef-ARES-Proprietary"
+license-files = ["LICENSE"]
+dependencies = ["jsonschema>=4.18,<5"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ares_core", "ares_core.*"]
+
+[tool.setuptools.package-data]
+ares_core = ["*.json", "**/*.json", "**/*.sql"]

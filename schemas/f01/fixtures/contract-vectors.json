@@ -1,0 +1,925 @@
+{
+  "wire_version": "1.0.0",
+  "scope_t2": {
+    "installation_id": "00000000-0000-4000-8000-000000000001",
+    "tenant_id": "00000000-0000-4000-8000-000000000004",
+    "environment_id": "00000000-0000-4000-8000-000000000003"
+  },
+  "raw_synthetic_fixture": {
+    "encoding": "UTF-8",
+    "line_separator": "LF",
+    "trailing_lf": true,
+    "records": [
+      "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=2048",
+      "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=0",
+      "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=abc",
+      "2026-03-10T13:15:00+03:00 op=read object=doc-12 bytes=2048"
+    ],
+    "expected": [
+      "complete",
+      "complete",
+      "invalid_value",
+      "missing_required_field"
+    ]
+  },
+  "examples": {
+    "Scope": {
+      "installation_id": "00000000-0000-4000-8000-000000000001",
+      "tenant_id": "00000000-0000-4000-8000-000000000002",
+      "environment_id": "00000000-0000-4000-8000-000000000003"
+    },
+    "Principal": {
+      "principal_id": "00000000-0000-4000-8000-000000000006",
+      "principal_kind": "user",
+      "effective_role": "researcher",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "EntityRef": {
+      "kind": "research",
+      "id": "00000000-0000-4000-8000-000000000014",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "VersionRef": {
+      "entity": {
+        "kind": "research",
+        "id": "00000000-0000-4000-8000-000000000014",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "revision": 1
+    },
+    "ProtectedRef": {
+      "version": {
+        "entity": {
+          "kind": "evidence",
+          "id": "00000000-0000-4000-8000-00000000000b",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "c14886bac2fd7c6782eff283329cf0e1861e5f5433b450ff94b8078f0b08a063"
+      },
+      "content_kind": "evidence",
+      "size_bytes": 14,
+      "category": "synthetic",
+      "available_until": "2026-03-11T10:15:00.000000Z"
+    },
+    "PolicyRef": {
+      "entity": {
+        "kind": "policy",
+        "id": "00000000-0000-4000-8000-00000000000d",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "revision": 1
+    },
+    "Criterion": {
+      "criterion_id": "00000000-0000-4000-8000-00000000000e",
+      "kind": "quantity",
+      "required": true,
+      "expected_outcome": "complete",
+      "description": "Retain byte count as an integer measured in bytes, including zero.",
+      "field_ref": "bytes",
+      "expected_type": "integer",
+      "unit": "bytes"
+    },
+    "TypedPayload": {
+      "schema_id": "fixture.document_read",
+      "schema_version": "1.0.0",
+      "data": {
+        "event_time": "2026-03-10T10:15:00.000000Z",
+        "user": "demo-7",
+        "op": "read",
+        "object": "doc-12",
+        "bytes": 2048
+      }
+    },
+    "ResearchRequest": {
+      "research_id": "00000000-0000-4000-8000-000000000014",
+      "revision": 1,
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "principal": {
+        "principal_id": "00000000-0000-4000-8000-000000000006",
+        "principal_kind": "user",
+        "effective_role": "researcher",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "created_at": "2026-03-10T10:15:00.000000Z",
+      "source_id": "00000000-0000-4000-8000-00000000000f",
+      "source_profile": {
+        "entity": {
+          "kind": "source_profile",
+          "id": "00000000-0000-4000-8000-00000000000c",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "input_set": {
+        "version": {
+          "entity": {
+            "kind": "input_set",
+            "id": "00000000-0000-4000-8000-00000000000a",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "ad69cd7332a391f9958cea24cc2a1c2844b8fcddfd05b23f02921dd17403089f"
+        },
+        "content_kind": "utf8_file",
+        "size_bytes": 268,
+        "category": "synthetic",
+        "available_until": "2026-03-11T10:15:00.000000Z"
+      },
+      "input_count": 4,
+      "target": "ares",
+      "criteria": [
+        {
+          "criterion_id": "00000000-0000-4000-8000-00000000000e",
+          "kind": "quantity",
+          "required": true,
+          "expected_outcome": "complete",
+          "description": "Retain byte count as an integer measured in bytes, including zero.",
+          "field_ref": "bytes",
+          "expected_type": "integer",
+          "unit": "bytes"
+        }
+      ],
+      "policy_ref": {
+        "entity": {
+          "kind": "policy",
+          "id": "00000000-0000-4000-8000-00000000000d",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "requested_at": "2026-03-10T10:15:00.000000Z",
+      "client_operation_id": "00000000-0000-4000-8000-000000000010",
+      "baseline_refs": [],
+      "source_format_hint": "doc_service"
+    },
+    "research.create": {
+      "message_id": "00000000-0000-4000-8000-000000000011",
+      "kind": "command",
+      "message_type": "research.create",
+      "schema_version": "1.0.0",
+      "producer_id": "00000000-0000-4000-8000-000000000012",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "occurred_at": "2026-03-10T10:15:00.000000Z",
+      "correlation_id": "00000000-0000-4000-8000-000000000013",
+      "operation_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "research_intent",
+        "id": "00000000-0000-4000-8000-000000000010",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "expected_revision": 0,
+      "partition_key": "research.doc-service",
+      "payload": {
+        "schema_id": "research.create",
+        "schema_version": "1.0.0",
+        "data": {
+          "source_id": "00000000-0000-4000-8000-00000000000f",
+          "source_profile": {
+            "entity": {
+              "kind": "source_profile",
+              "id": "00000000-0000-4000-8000-00000000000c",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1
+          },
+          "input_set": {
+            "version": {
+              "entity": {
+                "kind": "input_set",
+                "id": "00000000-0000-4000-8000-00000000000a",
+                "scope": {
+                  "installation_id": "00000000-0000-4000-8000-000000000001",
+                  "tenant_id": "00000000-0000-4000-8000-000000000002",
+                  "environment_id": "00000000-0000-4000-8000-000000000003"
+                }
+              },
+              "revision": 1,
+              "content_digest": "ad69cd7332a391f9958cea24cc2a1c2844b8fcddfd05b23f02921dd17403089f"
+            },
+            "content_kind": "utf8_file",
+            "size_bytes": 268,
+            "category": "synthetic",
+            "available_until": "2026-03-11T10:15:00.000000Z"
+          },
+          "input_count": 4,
+          "target": "ares",
+          "criteria": [
+            {
+              "criterion_id": "00000000-0000-4000-8000-00000000000e",
+              "kind": "quantity",
+              "required": true,
+              "expected_outcome": "complete",
+              "description": "Retain byte count as an integer measured in bytes, including zero.",
+              "field_ref": "bytes",
+              "expected_type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "policy_ref": {
+            "entity": {
+              "kind": "policy",
+              "id": "00000000-0000-4000-8000-00000000000d",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1
+          },
+          "requested_at": "2026-03-10T10:15:00.000000Z",
+          "client_operation_id": "00000000-0000-4000-8000-000000000010",
+          "baseline_refs": [],
+          "source_format_hint": "doc_service"
+        }
+      }
+    },
+    "research.created": {
+      "message_id": "00000000-0000-4000-8000-000000000015",
+      "kind": "event",
+      "message_type": "research.created",
+      "schema_version": "1.0.0",
+      "producer_id": "00000000-0000-4000-8000-000000000012",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "occurred_at": "2026-03-10T10:15:00.000000Z",
+      "correlation_id": "00000000-0000-4000-8000-000000000013",
+      "operation_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "research",
+        "id": "00000000-0000-4000-8000-000000000014",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "partition_key": "research.doc-service",
+      "payload": {
+        "schema_id": "research.created",
+        "schema_version": "1.0.0",
+        "data": {
+          "research_ref": {
+            "entity": {
+              "kind": "research",
+              "id": "00000000-0000-4000-8000-000000000014",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1
+          }
+        }
+      },
+      "causation_id": "00000000-0000-4000-8000-000000000011",
+      "resulting_revision": 1
+    },
+    "MessageEnvelope": {
+      "message_id": "00000000-0000-4000-8000-000000000011",
+      "kind": "command",
+      "message_type": "research.create",
+      "schema_version": "1.0.0",
+      "producer_id": "00000000-0000-4000-8000-000000000012",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "occurred_at": "2026-03-10T10:15:00.000000Z",
+      "correlation_id": "00000000-0000-4000-8000-000000000013",
+      "operation_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "research_intent",
+        "id": "00000000-0000-4000-8000-000000000010",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "expected_revision": 0,
+      "partition_key": "research.doc-service",
+      "payload": {
+        "schema_id": "research.create",
+        "schema_version": "1.0.0",
+        "data": {
+          "source_id": "00000000-0000-4000-8000-00000000000f",
+          "source_profile": {
+            "entity": {
+              "kind": "source_profile",
+              "id": "00000000-0000-4000-8000-00000000000c",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1
+          },
+          "input_set": {
+            "version": {
+              "entity": {
+                "kind": "input_set",
+                "id": "00000000-0000-4000-8000-00000000000a",
+                "scope": {
+                  "installation_id": "00000000-0000-4000-8000-000000000001",
+                  "tenant_id": "00000000-0000-4000-8000-000000000002",
+                  "environment_id": "00000000-0000-4000-8000-000000000003"
+                }
+              },
+              "revision": 1,
+              "content_digest": "ad69cd7332a391f9958cea24cc2a1c2844b8fcddfd05b23f02921dd17403089f"
+            },
+            "content_kind": "utf8_file",
+            "size_bytes": 268,
+            "category": "synthetic",
+            "available_until": "2026-03-11T10:15:00.000000Z"
+          },
+          "input_count": 4,
+          "target": "ares",
+          "criteria": [
+            {
+              "criterion_id": "00000000-0000-4000-8000-00000000000e",
+              "kind": "quantity",
+              "required": true,
+              "expected_outcome": "complete",
+              "description": "Retain byte count as an integer measured in bytes, including zero.",
+              "field_ref": "bytes",
+              "expected_type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "policy_ref": {
+            "entity": {
+              "kind": "policy",
+              "id": "00000000-0000-4000-8000-00000000000d",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1
+          },
+          "requested_at": "2026-03-10T10:15:00.000000Z",
+          "client_operation_id": "00000000-0000-4000-8000-000000000010",
+          "baseline_refs": [],
+          "source_format_hint": "doc_service"
+        }
+      }
+    },
+    "FileDeliveryIdentity": {
+      "upload_id": "00000000-0000-4000-8000-000000000037",
+      "record_position": 0,
+      "input_digest": "0fee112d35230df9e179552d16397f32b26261fd8669345942a0a81973067d41"
+    },
+    "Observation": {
+      "observation_id": "00000000-0000-4000-8000-000000000016",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "source_id": "00000000-0000-4000-8000-00000000000f",
+      "source_profile": {
+        "entity": {
+          "kind": "source_profile",
+          "id": "00000000-0000-4000-8000-00000000000c",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "delivery_key": "file:00000000-0000-4000-8000-000000000037:0",
+      "received_at": "2026-03-10T10:15:00.000000Z",
+      "input_ref": {
+        "version": {
+          "entity": {
+            "kind": "input",
+            "id": "00000000-0000-4000-8000-000000000017",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "0fee112d35230df9e179552d16397f32b26261fd8669345942a0a81973067d41"
+        },
+        "content_kind": "utf8_line",
+        "size_bytes": 70,
+        "category": "synthetic",
+        "available_until": "2026-03-11T10:15:00.000000Z"
+      }
+    },
+    "Interpretation": {
+      "observation_id": "00000000-0000-4000-8000-000000000016",
+      "interpretation_revision": 1,
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "schema_ref": {
+        "entity": {
+          "kind": "schema",
+          "id": "00000000-0000-4000-8000-000000000019",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "369b1b137f7b8da50ab46559eaa6782bc8efb8e06a8dc032662154c28a23e525"
+      },
+      "bundle_ref": {
+        "entity": {
+          "kind": "bundle",
+          "id": "00000000-0000-4000-8000-000000000018",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "206e15b0599014b251a55ea3192fd057b24b69611a1958ddb2da28ccd044ef0a"
+      },
+      "fields": {
+        "schema_id": "fixture.document_read",
+        "schema_version": "1.0.0",
+        "data": {
+          "event_time": "2026-03-10T10:15:00.000000Z",
+          "user": "demo-7",
+          "op": "read",
+          "object": "doc-12",
+          "bytes": 2048
+        }
+      },
+      "lineage_refs": [
+        {
+          "entity": {
+            "kind": "evidence",
+            "id": "00000000-0000-4000-8000-00000000000b",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "c14886bac2fd7c6782eff283329cf0e1861e5f5433b450ff94b8078f0b08a063"
+        }
+      ],
+      "produced_at": "2026-03-10T10:15:00.000000Z"
+    },
+    "Candidate": {
+      "candidate_id": "00000000-0000-4000-8000-00000000001a",
+      "revision": 1,
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "owner_domain": "fixture",
+      "rule_id": "00000000-0000-4000-8000-00000000001b",
+      "domain_schema_version": "1.0.0",
+      "candidate_content_ref": {
+        "version": {
+          "entity": {
+            "kind": "candidate",
+            "id": "00000000-0000-4000-8000-00000000001a",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "535465ae86f9ab323667b083c4fd0a705201e3a9862b210bea9cb9fced03383d"
+        },
+        "content_kind": "fixture_artifact",
+        "size_bytes": 48,
+        "category": "synthetic",
+        "available_until": "2026-03-11T10:15:00.000000Z"
+      },
+      "content_digest": "535465ae86f9ab323667b083c4fd0a705201e3a9862b210bea9cb9fced03383d",
+      "input_set_ref": {
+        "version": {
+          "entity": {
+            "kind": "input_set",
+            "id": "00000000-0000-4000-8000-00000000000a",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "ad69cd7332a391f9958cea24cc2a1c2844b8fcddfd05b23f02921dd17403089f"
+        },
+        "content_kind": "utf8_file",
+        "size_bytes": 268,
+        "category": "synthetic",
+        "available_until": "2026-03-11T10:15:00.000000Z"
+      },
+      "author_task_ref": {
+        "kind": "task",
+        "id": "00000000-0000-4000-8000-00000000001c",
+        "scope": {
+          "installation_id": "00000000-0000-4000-8000-000000000001",
+          "tenant_id": "00000000-0000-4000-8000-000000000002",
+          "environment_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "baseline_refs": [],
+      "dependency_refs": []
+    },
+    "ExampleRecord": {
+      "example_id": "00000000-0000-4000-8000-00000000001d",
+      "example_group": "positive",
+      "input_ref": {
+        "version": {
+          "entity": {
+            "kind": "input",
+            "id": "00000000-0000-4000-8000-000000000017",
+            "scope": {
+              "installation_id": "00000000-0000-4000-8000-000000000001",
+              "tenant_id": "00000000-0000-4000-8000-000000000002",
+              "environment_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          "revision": 1,
+          "content_digest": "0fee112d35230df9e179552d16397f32b26261fd8669345942a0a81973067d41"
+        },
+        "content_kind": "utf8_line",
+        "size_bytes": 70,
+        "category": "synthetic",
+        "available_until": "2026-03-11T10:15:00.000000Z"
+      },
+      "expected_outcome": "complete",
+      "expected_fields": {
+        "schema_id": "fixture.document_read",
+        "schema_version": "1.0.0",
+        "data": {
+          "event_time": "2026-03-10T10:15:00.000000Z",
+          "user": "demo-7",
+          "op": "read",
+          "object": "doc-12",
+          "bytes": 2048
+        }
+      },
+      "digest": "e253bc2a47a35bf776cdec0c38029d276102ecc53f58add7da1d298c161d6a54"
+    },
+    "ValidationReport": {
+      "report_id": "00000000-0000-4000-8000-00000000001e",
+      "candidate": {
+        "entity": {
+          "kind": "candidate",
+          "id": "00000000-0000-4000-8000-00000000001a",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "535465ae86f9ab323667b083c4fd0a705201e3a9862b210bea9cb9fced03383d"
+      },
+      "suite_version_ref": {
+        "entity": {
+          "kind": "suite",
+          "id": "00000000-0000-4000-8000-00000000001f",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "deb32f388703dd75ec45c178be4cb753692af3d79673e8f948ef3ebe8f8ade37"
+      },
+      "dependency_refs": [],
+      "validator": {
+        "entity": {
+          "kind": "validator",
+          "id": "00000000-0000-4000-8000-000000000020",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "b9004a870deca45fc28d795d32c527649d36c30e2f114b9e18a971d65e2670c4"
+      },
+      "outcome": "pass",
+      "results": [
+        {
+          "example_ref": {
+            "entity": {
+              "kind": "example",
+              "id": "00000000-0000-4000-8000-00000000001d",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1,
+            "content_digest": "e253bc2a47a35bf776cdec0c38029d276102ecc53f58add7da1d298c161d6a54"
+          },
+          "outcome": "pass",
+          "evidence_ref": {
+            "version": {
+              "entity": {
+                "kind": "evidence",
+                "id": "00000000-0000-4000-8000-00000000000b",
+                "scope": {
+                  "installation_id": "00000000-0000-4000-8000-000000000001",
+                  "tenant_id": "00000000-0000-4000-8000-000000000002",
+                  "environment_id": "00000000-0000-4000-8000-000000000003"
+                }
+              },
+              "revision": 1,
+              "content_digest": "c14886bac2fd7c6782eff283329cf0e1861e5f5433b450ff94b8078f0b08a063"
+            },
+            "content_kind": "evidence",
+            "size_bytes": 14,
+            "category": "synthetic",
+            "available_until": "2026-03-11T10:15:00.000000Z"
+          }
+        }
+      ],
+      "policy_ref": {
+        "entity": {
+          "kind": "policy",
+          "id": "00000000-0000-4000-8000-00000000000d",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "checked_at": "2026-03-10T10:15:00.000000Z"
+    },
+    "Release": {
+      "release_id": "00000000-0000-4000-8000-000000000021",
+      "owner_domain": "fixture",
+      "rule_id": "00000000-0000-4000-8000-00000000001b",
+      "release_revision": 1,
+      "candidate": {
+        "entity": {
+          "kind": "candidate",
+          "id": "00000000-0000-4000-8000-00000000001a",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "535465ae86f9ab323667b083c4fd0a705201e3a9862b210bea9cb9fced03383d"
+      },
+      "validation_ref": {
+        "entity": {
+          "kind": "validation_report",
+          "id": "00000000-0000-4000-8000-00000000001e",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "185bdc7c6a1a6a4b274e1f2e4b1e56a3d8e389df97d8f1a30d09aea5fcaaaa50"
+      },
+      "dependency_refs": [],
+      "policy_ref": {
+        "entity": {
+          "kind": "policy",
+          "id": "00000000-0000-4000-8000-00000000000d",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "created_at": "2026-03-10T10:15:00.000000Z"
+    },
+    "ProcessingOutcome": {
+      "outcome_id": "00000000-0000-4000-8000-000000000022",
+      "observation_id": "00000000-0000-4000-8000-000000000016",
+      "scope": {
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "tenant_id": "00000000-0000-4000-8000-000000000002",
+        "environment_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "processing_attempt_id": "00000000-0000-4000-8000-000000000023",
+      "result": "complete",
+      "evidence_refs": [
+        {
+          "version": {
+            "entity": {
+              "kind": "evidence",
+              "id": "00000000-0000-4000-8000-00000000000b",
+              "scope": {
+                "installation_id": "00000000-0000-4000-8000-000000000001",
+                "tenant_id": "00000000-0000-4000-8000-000000000002",
+                "environment_id": "00000000-0000-4000-8000-000000000003"
+              }
+            },
+            "revision": 1,
+            "content_digest": "c14886bac2fd7c6782eff283329cf0e1861e5f5433b450ff94b8078f0b08a063"
+          },
+          "content_kind": "evidence",
+          "size_bytes": 14,
+          "category": "synthetic",
+          "available_until": "2026-03-11T10:15:00.000000Z"
+        }
+      ],
+      "bundle_ref": {
+        "entity": {
+          "kind": "bundle",
+          "id": "00000000-0000-4000-8000-000000000018",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1,
+        "content_digest": "206e15b0599014b251a55ea3192fd057b24b69611a1958ddb2da28ccd044ef0a"
+      }
+    },
+    "OutputStatus": {
+      "output_id": "00000000-0000-4000-8000-000000000024",
+      "interpretation_ref": {
+        "entity": {
+          "kind": "interpretation",
+          "id": "00000000-0000-4000-8000-000000000016",
+          "scope": {
+            "installation_id": "00000000-0000-4000-8000-000000000001",
+            "tenant_id": "00000000-0000-4000-8000-000000000002",
+            "environment_id": "00000000-0000-4000-8000-000000000003"
+          }
+        },
+        "revision": 1
+      },
+      "operation_id": "00000000-0000-4000-8000-000000000025",
+      "status": "pending"
+    },
+    "Money": {
+      "currency": "USD",
+      "amount": "0.050"
+    }
+  },
+  "canonical_vectors": [
+    {
+      "name": "simple",
+      "value": {
+        "z": null,
+        "a": [
+          true,
+          false,
+          -1,
+          0,
+          9007199254740991
+        ]
+      },
+      "expected_utf8_hex": "7b2261223a5b747275652c66616c73652c2d312c302c393030373139393235343734303939315d2c227a223a6e756c6c7d",
+      "sha256": "b1345258f08e20d9f37f48d1d772bde9857435b1e2f1c8d5d73be94f1ee469c0"
+    },
+    {
+      "name": "utf16-order",
+      "value": {
+        "": "bmp",
+        "😀": "astral",
+        "A": "ascii",
+        "€": "euro"
+      },
+      "expected_utf8_hex": "7b2241223a226173636969222c22e282ac223a226575726f222c22f09f9880223a2261737472616c222c22ee8080223a22626d70227d",
+      "sha256": "aa32c7a65819ac2b5c763a3e71ffd7da1b74e5505baa9e9be3cb1a0906ef4320"
+    },
+    {
+      "name": "no-normalization",
+      "value": {
+        "é": "é",
+        "é": "é"
+      },
+      "expected_utf8_hex": "7b2265cc81223a2265cc81222c22c3a9223a22c3a9227d",
+      "sha256": "2b8599359615227d4bffe298511d6d9520d9cf98c59adf9541e6e023e41ffe7b"
+    },
+    {
+      "name": "controls",
+      "value": {
+        "s": "x\u0000\u000f\b\t\n\f\r\"\\/ "
+      },
+      "expected_utf8_hex": "7b2273223a22785c75303030305c75303030665c625c745c6e5c665c725c225c5c2fe280a8227d",
+      "sha256": "69188fe5295ac16053c5bf1be73d9f4a855c29d9449d2232494123fea9309b74"
+    },
+    {
+      "name": "numbers-as-keys",
+      "value": {
+        "2": "two",
+        "10": "ten",
+        "0": "zero"
+      },
+      "expected_utf8_hex": "7b2230223a227a65726f222c223130223a2274656e222c2232223a2274776f227d",
+      "sha256": "7d7806c0acf13cab05395c7beecdeba30ad4e9ee915190e086d423f779094a19"
+    },
+    {
+      "name": "min-and-max",
+      "value": [
+        -9007199254740991,
+        9007199254740991
+      ],
+      "expected_utf8_hex": "5b2d393030373139393235343734303939312c393030373139393235343734303939315d",
+      "sha256": "cbad3dd0e71e92fb3519919946bde0ab3086ddacce65983bddec595cb27c19da"
+    }
+  ],
+  "invalid_json_texts": [
+    "{\"x\":0,\"x\":1}",
+    "{\"x\":0,\"\\u0078\":1}",
+    "1.0",
+    "1e0",
+    "NaN",
+    "Infinity",
+    "9007199254740992",
+    "-9007199254740992",
+    "\"\\ud800\"",
+    "{\"\\udfff\":1}",
+    "﻿{}"
+  ],
+  "identities": {
+    "research_create_envelope": "56d0c385f3c2ac1fa082db5047c8005ad474b174bfd233fb1dce5d91416bc6ac",
+    "research_create_command": "1a91c935b66f528a2535078213a5b76e777e43df7ea1c04d18e90b63faa05e8d",
+    "research_created_envelope": "2159c73942884f7fcf70121a1411f8dcd1299d4ead11aa18a0b59bc88bf35aad"
+  }
+}

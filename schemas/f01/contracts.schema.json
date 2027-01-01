@@ -1,0 +1,4176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ares:f01:1.0.0:MessageEnvelope",
+  "$ref": "#/$defs/MessageEnvelope",
+  "$comment": "Scope equality, identity binding, UTC calendar validity, precise JSON projection, and live policy are not expressible in structural JSON Schema alone.",
+  "$defs": {
+    "ID": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\\s\\S])"
+    },
+    "Timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z(?![\\s\\S])",
+      "format": "date-time"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?![\\s\\S])"
+    },
+    "Token": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]*(?![\\s\\S])"
+    },
+    "Text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "Money": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}(?![\\s\\S])"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "currency",
+        "amount"
+      ]
+    },
+    "Scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "installation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "environment_id": {
+          "$ref": "#/$defs/ID"
+        }
+      },
+      "required": [
+        "installation_id",
+        "tenant_id",
+        "environment_id"
+      ]
+    },
+    "Principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "principal_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "principal_kind": {
+          "enum": [
+            "user",
+            "service"
+          ]
+        },
+        "effective_role": {
+          "$ref": "#/$defs/Token"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        }
+      },
+      "required": [
+        "principal_id",
+        "principal_kind",
+        "effective_role",
+        "scope"
+      ]
+    },
+    "EntityRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/Token"
+        },
+        "id": {
+          "$ref": "#/$defs/ID"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "scope"
+      ]
+    },
+    "VersionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entity": {
+          "$ref": "#/$defs/EntityRef"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "content_digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "entity",
+        "revision"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "entity": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "evidence",
+                      "candidate",
+                      "release",
+                      "schema",
+                      "bundle",
+                      "example",
+                      "suite",
+                      "validator",
+                      "validation_report",
+                      "input_set",
+                      "input"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            "required": [
+              "entity"
+            ]
+          },
+          "then": {
+            "required": [
+              "content_digest"
+            ]
+          }
+        }
+      ]
+    },
+    "ProtectedRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "content_kind": {
+          "$ref": "#/$defs/Token"
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/Count"
+        },
+        "category": {
+          "$ref": "#/$defs/Token"
+        },
+        "available_until": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "version",
+        "content_kind",
+        "size_bytes",
+        "category"
+      ],
+      "allOf": [
+        {
+          "properties": {
+            "version": {
+              "required": [
+                "content_digest"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "PolicyRef": {
+      "$ref": "#/$defs/VersionRef",
+      "allOf": [
+        {
+          "properties": {
+            "entity": {
+              "properties": {
+                "kind": {
+                  "const": "policy"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Criterion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "criterion_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "kind": {
+          "$ref": "#/$defs/Token"
+        },
+        "required": {
+          "$ref": "#/$defs/Boolean"
+        },
+        "expected_outcome": {
+          "$ref": "#/$defs/Token"
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "field_ref": {
+          "$ref": "#/$defs/Text"
+        },
+        "expected_type": {
+          "$ref": "#/$defs/Token"
+        },
+        "unit": {
+          "$ref": "#/$defs/Token"
+        },
+        "evidence_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        }
+      },
+      "required": [
+        "criterion_id",
+        "kind",
+        "required",
+        "expected_outcome",
+        "description"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "field",
+                  "typed_field",
+                  "quantity"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "field_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "typed_field",
+                  "quantity"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "expected_type"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "quantity"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "unit"
+            ]
+          }
+        }
+      ]
+    },
+    "ResearchCommandData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "source_profile": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "input_set": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "input_count": {
+          "$ref": "#/$defs/Count"
+        },
+        "target": {
+          "enum": [
+            "ares",
+            "siem",
+            "both"
+          ]
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "minItems": 1
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        },
+        "requested_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "client_operation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "baseline_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "source_format_hint": {
+          "$ref": "#/$defs/Token"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Token"
+        },
+        "vendor_version": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_profile",
+        "input_set",
+        "input_count",
+        "target",
+        "criteria",
+        "policy_ref",
+        "requested_at",
+        "client_operation_id",
+        "baseline_refs"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "target": {
+                "enum": [
+                  "siem",
+                  "both"
+                ]
+              }
+            },
+            "required": [
+              "target"
+            ]
+          },
+          "then": {
+            "required": [
+              "vendor",
+              "vendor_version"
+            ],
+            "properties": {
+              "vendor_version": {
+                "not": {
+                  "pattern": "^\\s*(?:[Ll][Aa][Tt][Ee][Ss][Tt]|\\*)\\s*$"
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "vendor"
+                  ]
+                },
+                {
+                  "required": [
+                    "vendor_version"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ResearchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "research_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "principal": {
+          "$ref": "#/$defs/Principal"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "source_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "source_profile": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "input_set": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "input_count": {
+          "$ref": "#/$defs/Count"
+        },
+        "target": {
+          "enum": [
+            "ares",
+            "siem",
+            "both"
+          ]
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "minItems": 1
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        },
+        "requested_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "client_operation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "baseline_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "source_format_hint": {
+          "$ref": "#/$defs/Token"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Token"
+        },
+        "vendor_version": {
+          "$ref": "#/$defs/Text"
+        },
+        "prior_request_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "research_id",
+        "revision",
+        "scope",
+        "principal",
+        "created_at",
+        "source_id",
+        "source_profile",
+        "input_set",
+        "input_count",
+        "target",
+        "criteria",
+        "policy_ref",
+        "requested_at",
+        "client_operation_id",
+        "baseline_refs"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "target": {
+                "enum": [
+                  "siem",
+                  "both"
+                ]
+              }
+            },
+            "required": [
+              "target"
+            ]
+          },
+          "then": {
+            "required": [
+              "vendor",
+              "vendor_version"
+            ],
+            "properties": {
+              "vendor_version": {
+                "not": {
+                  "pattern": "^\\s*(?:[Ll][Aa][Tt][Ee][Ss][Tt]|\\*)\\s*$"
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "vendor"
+                  ]
+                },
+                {
+                  "required": [
+                    "vendor_version"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "revision": {
+                "minimum": 2
+              }
+            },
+            "required": [
+              "revision"
+            ]
+          },
+          "then": {
+            "required": [
+              "prior_request_revision"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "prior_request_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FileDeliveryIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "upload_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "record_position": {
+          "$ref": "#/$defs/Count"
+        },
+        "input_digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "upload_id",
+        "record_position",
+        "input_digest"
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "source_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "source_profile": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "delivery_key": {
+          "$ref": "#/$defs/Text"
+        },
+        "received_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "input_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        }
+      },
+      "required": [
+        "observation_id",
+        "scope",
+        "source_id",
+        "source_profile",
+        "delivery_key",
+        "received_at",
+        "input_ref"
+      ]
+    },
+    "ProcessingOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "outcome_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "observation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "processing_attempt_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "result": {
+          "enum": [
+            "complete",
+            "unknown_format",
+            "ambiguous_parser",
+            "invalid_value",
+            "missing_required_field",
+            "blocked_by_policy",
+            "buffer_expired",
+            "buffer_overflow",
+            "runtime_failure"
+          ]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtectedRef"
+          },
+          "minItems": 0
+        },
+        "bundle_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "outcome_id",
+        "observation_id",
+        "scope",
+        "processing_attempt_id",
+        "result",
+        "evidence_refs"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "result": {
+                "const": "complete"
+              }
+            },
+            "required": [
+              "result"
+            ]
+          },
+          "then": {
+            "required": [
+              "bundle_ref"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "reason_code"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "reason_code"
+            ]
+          }
+        }
+      ]
+    },
+    "Interpretation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "interpretation_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "bundle_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "fields": {
+          "$ref": "#/$defs/TypedPayload"
+        },
+        "lineage_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 1
+        },
+        "produced_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "observation_id",
+        "interpretation_revision",
+        "scope",
+        "schema_ref",
+        "bundle_ref",
+        "fields",
+        "lineage_refs",
+        "produced_at"
+      ]
+    },
+    "OutputStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "interpretation_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "confirmed",
+            "unknown",
+            "failed"
+          ]
+        },
+        "receipt_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        }
+      },
+      "required": [
+        "output_id",
+        "interpretation_ref",
+        "operation_id",
+        "status"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "receipt_ref"
+            ]
+          }
+        }
+      ]
+    },
+    "Candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "owner_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "domain_schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "candidate_content_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "content_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "input_set_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "author_task_ref": {
+          "$ref": "#/$defs/EntityRef"
+        },
+        "baseline_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "dependency_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "candidate_id",
+        "revision",
+        "scope",
+        "owner_domain",
+        "rule_id",
+        "domain_schema_version",
+        "candidate_content_ref",
+        "content_digest",
+        "input_set_ref",
+        "author_task_ref",
+        "baseline_refs",
+        "dependency_refs"
+      ]
+    },
+    "ExampleRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "example_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "example_group": {
+          "enum": [
+            "positive",
+            "negative",
+            "boundary"
+          ]
+        },
+        "input_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "expected_outcome": {
+          "$ref": "#/$defs/Token"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "expected_fields": {
+          "$ref": "#/$defs/TypedPayload"
+        },
+        "required_context": {
+          "$ref": "#/$defs/TypedPayload"
+        }
+      },
+      "required": [
+        "example_id",
+        "example_group",
+        "input_ref",
+        "expected_outcome",
+        "digest"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "expected_outcome": {
+                "enum": [
+                  "complete",
+                  "success"
+                ]
+              }
+            },
+            "required": [
+              "expected_outcome"
+            ]
+          },
+          "then": {
+            "required": [
+              "expected_fields"
+            ]
+          }
+        }
+      ]
+    },
+    "ExampleResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "example_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "outcome": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "evidence_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "example_ref",
+        "outcome",
+        "evidence_ref"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "fail"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason_code"
+            ]
+          }
+        }
+      ]
+    },
+    "ValidationReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "report_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "candidate": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "suite_version_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "dependency_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "validator": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "outcome": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExampleResult"
+          },
+          "minItems": 1
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        },
+        "checked_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "report_id",
+        "candidate",
+        "suite_version_ref",
+        "dependency_refs",
+        "validator",
+        "outcome",
+        "results",
+        "policy_ref",
+        "checked_at"
+      ]
+    },
+    "Release": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "owner_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "release_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "candidate": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "validation_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "dependency_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "previous_release_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "release_id",
+        "owner_domain",
+        "rule_id",
+        "release_revision",
+        "candidate",
+        "validation_ref",
+        "dependency_refs",
+        "policy_ref",
+        "created_at"
+      ]
+    },
+    "ErrorEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "error_code": {
+          "enum": [
+            "schema.unsupported",
+            "schema.invalid",
+            "scope.denied",
+            "policy.denied",
+            "operation.key_conflict",
+            "revision.conflict",
+            "executor.stale_epoch",
+            "artifact.stale_validation",
+            "dependency.cycle",
+            "dependency.unsatisfied",
+            "resource.quota_exhausted",
+            "resource.unavailable",
+            "input.expired",
+            "input.unavailable",
+            "tool.invalid_arguments",
+            "tool.repeated_failed_mutation",
+            "transport.transient",
+            "effect.unknown",
+            "validation.failed",
+            "integrity.failed"
+          ]
+        },
+        "category": {
+          "enum": [
+            "validation",
+            "policy",
+            "conflict",
+            "resource",
+            "transient",
+            "unknown_effect",
+            "fatal"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "safe_reason": {
+          "$ref": "#/$defs/Text"
+        },
+        "retry_action": {
+          "enum": [
+            "none",
+            "readback",
+            "resubmit_same",
+            "wait_condition",
+            "recompute_new_revision",
+            "operator"
+          ]
+        },
+        "subject_ref": {
+          "$ref": "#/$defs/EntityRef"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/Count"
+        },
+        "actual_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "evidence_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        }
+      },
+      "required": [
+        "error_code",
+        "category",
+        "scope",
+        "operation_id",
+        "safe_reason",
+        "retry_action"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "schema.unsupported"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "validation"
+              },
+              "safe_reason": {
+                "const": "Unsupported contract or version."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "schema.invalid"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "validation"
+              },
+              "safe_reason": {
+                "const": "The value does not satisfy its contract."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "scope.denied"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "policy"
+              },
+              "safe_reason": {
+                "const": "The referenced scope is not permitted."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "policy.denied"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "policy"
+              },
+              "safe_reason": {
+                "const": "The current policy does not permit this operation."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "operation.key_conflict"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The operation key is already bound."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "revision.conflict"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The expected revision did not match."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "executor.stale_epoch"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The execution epoch is no longer current."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "artifact.stale_validation"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The validation snapshot is no longer current."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "dependency.cycle"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The dependency would form a cycle."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "dependency.unsatisfied"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "A required dependency is unresolved."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "resource.quota_exhausted"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "resource"
+              },
+              "safe_reason": {
+                "const": "The permitted quota is exhausted."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "resource.unavailable"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "resource"
+              },
+              "safe_reason": {
+                "const": "A required resource is unavailable."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "input.expired"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "validation"
+              },
+              "safe_reason": {
+                "const": "The input retention interval has ended."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "input.unavailable"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "resource"
+              },
+              "safe_reason": {
+                "const": "The required input is unavailable."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "tool.invalid_arguments"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "validation"
+              },
+              "safe_reason": {
+                "const": "Tool arguments are not valid."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "tool.repeated_failed_mutation"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "conflict"
+              },
+              "safe_reason": {
+                "const": "The mutation failed repeatedly."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "transport.transient"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "transient"
+              },
+              "safe_reason": {
+                "const": "The transport failed transiently."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "effect.unknown"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "unknown_effect"
+              },
+              "safe_reason": {
+                "const": "The external effect has not been confirmed."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "validation.failed"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "validation"
+              },
+              "safe_reason": {
+                "const": "The required validation did not pass."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error_code": {
+                "const": "integrity.failed"
+              }
+            },
+            "required": [
+              "error_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "category": {
+                "const": "fatal"
+              },
+              "safe_reason": {
+                "const": "The integrity check did not pass."
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FixtureDocRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_time": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "user": {
+          "$ref": "#/$defs/Text"
+        },
+        "op": {
+          "const": "read"
+        },
+        "object": {
+          "$ref": "#/$defs/Text"
+        },
+        "bytes": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "event_time",
+        "user",
+        "op",
+        "object",
+        "bytes"
+      ]
+    },
+    "FixtureCapabilityQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "capability"
+      ]
+    },
+    "Payload_research_created": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "research_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "research_ref"
+      ]
+    },
+    "Payload_research_revised": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "research_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "research_ref"
+      ]
+    },
+    "Payload_task_enqueue": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "research_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "owner_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "input_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "priority": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "research_ref",
+        "owner_domain",
+        "input_ref",
+        "priority"
+      ]
+    },
+    "Payload_task_admit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "task_ref"
+      ]
+    },
+    "Payload_task_resume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "task_ref"
+      ]
+    },
+    "Payload_task_pause": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "task_ref"
+      ]
+    },
+    "Payload_task_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "task_ref"
+      ]
+    },
+    "Payload_task_requested": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "state": {
+          "enum": [
+            "REQUESTED",
+            "READY",
+            "RUNNING",
+            "WAIT_RESOURCE",
+            "WAIT_INPUT",
+            "WAIT_RETRY",
+            "WAIT_DEPENDENCY",
+            "VALIDATING",
+            "VALIDATED",
+            "PAUSED",
+            "BLOCKED",
+            "SUCCEEDED",
+            "FAILED",
+            "REJECTED",
+            "CANCELLED"
+          ]
+        }
+      },
+      "required": [
+        "task_ref",
+        "state"
+      ]
+    },
+    "Payload_task_state_changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "state": {
+          "enum": [
+            "REQUESTED",
+            "READY",
+            "RUNNING",
+            "WAIT_RESOURCE",
+            "WAIT_INPUT",
+            "WAIT_RETRY",
+            "WAIT_DEPENDENCY",
+            "VALIDATING",
+            "VALIDATED",
+            "PAUSED",
+            "BLOCKED",
+            "SUCCEEDED",
+            "FAILED",
+            "REJECTED",
+            "CANCELLED"
+          ]
+        }
+      },
+      "required": [
+        "task_ref",
+        "state"
+      ]
+    },
+    "Payload_requirement_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin_task_ref": {
+          "$ref": "#/$defs/EntityRef"
+        },
+        "requester_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "target_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "origin_input_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "capability_kind": {
+          "$ref": "#/$defs/Token"
+        },
+        "typed_query": {
+          "$ref": "#/$defs/TypedPayload"
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "minItems": 1
+        },
+        "blocking": {
+          "$ref": "#/$defs/Boolean"
+        },
+        "baseline_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtectedRef"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "origin_task_ref",
+        "requester_domain",
+        "target_domain",
+        "origin_input_ref",
+        "capability_kind",
+        "typed_query",
+        "criteria",
+        "blocking",
+        "baseline_refs",
+        "evidence_refs"
+      ]
+    },
+    "Payload_requirement_resolve": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requirement_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "artifact_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 1
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProtectedRef"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "requirement_ref",
+        "artifact_refs",
+        "evidence_refs"
+      ]
+    },
+    "Payload_requirement_requested": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requirement_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "requirement_ref"
+      ]
+    },
+    "Payload_requirement_resolved": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requirement_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "requirement_ref"
+      ]
+    },
+    "Payload_requirement_blocked": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requirement_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "requirement_ref"
+      ]
+    },
+    "Payload_candidate_submit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "candidate_content_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "input_set_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        },
+        "owner_domain": {
+          "$ref": "#/$defs/Token"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "domain_schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "baseline_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "dependency_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "task_ref",
+        "candidate_content_ref",
+        "input_set_ref",
+        "owner_domain",
+        "rule_id",
+        "domain_schema_version",
+        "baseline_refs",
+        "dependency_refs"
+      ]
+    },
+    "Payload_candidate_validate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "suite_version_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "validator": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "dependency_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VersionRef"
+          },
+          "minItems": 0
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "candidate_ref",
+        "suite_version_ref",
+        "validator",
+        "dependency_refs",
+        "policy_ref"
+      ]
+    },
+    "Payload_candidate_created": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "candidate_ref"
+      ]
+    },
+    "Payload_candidate_checked": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "validation_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "candidate_ref",
+        "validation_ref"
+      ]
+    },
+    "Payload_knowledge_publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidate_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "validation_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRef"
+        }
+      },
+      "required": [
+        "candidate_ref",
+        "validation_ref",
+        "policy_ref"
+      ]
+    },
+    "Payload_knowledge_published": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "release_ref"
+      ]
+    },
+    "Payload_effect_reconcile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_ref": {
+          "$ref": "#/$defs/VersionRef"
+        }
+      },
+      "required": [
+        "effect_ref"
+      ]
+    },
+    "Payload_effect_settled": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "receipt_ref": {
+          "$ref": "#/$defs/ProtectedRef"
+        }
+      },
+      "required": [
+        "effect_ref",
+        "receipt_ref"
+      ]
+    },
+    "Payload_effect_unknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect_ref": {
+          "$ref": "#/$defs/VersionRef"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Token"
+        }
+      },
+      "required": [
+        "effect_ref",
+        "reason_code"
+      ]
+    },
+    "TypedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_id": {
+          "enum": [
+            "fixture.document_read",
+            "fixture.capability_query",
+            "research.create",
+            "research.revise",
+            "research.created",
+            "research.revised",
+            "task.enqueue",
+            "task.admit",
+            "task.resume",
+            "task.pause",
+            "task.cancel",
+            "task.requested",
+            "task.state_changed",
+            "requirement.request",
+            "requirement.resolve",
+            "requirement.requested",
+            "requirement.resolved",
+            "requirement.blocked",
+            "candidate.submit",
+            "candidate.validate",
+            "candidate.created",
+            "candidate.checked",
+            "knowledge.publish",
+            "knowledge.published",
+            "effect.reconcile",
+            "effect.settled",
+            "effect.unknown"
+          ]
+        },
+        "schema_version": {
+          "const": "1.0.0"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema_id",
+        "schema_version",
+        "data"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "fixture.document_read"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/FixtureDocRead"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "fixture.capability_query"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/FixtureCapabilityQuery"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "research.create"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ResearchCommandData"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "research.revise"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ResearchCommandData"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "research.created"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_research_created"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "research.revised"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_research_revised"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.enqueue"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_enqueue"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.admit"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_admit"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.resume"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_resume"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.pause"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_pause"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.cancel"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_cancel"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.requested"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_requested"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "task.state_changed"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_task_state_changed"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "requirement.request"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_requirement_request"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "requirement.resolve"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_requirement_resolve"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "requirement.requested"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_requirement_requested"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "requirement.resolved"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_requirement_resolved"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "requirement.blocked"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_requirement_blocked"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "candidate.submit"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_candidate_submit"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "candidate.validate"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_candidate_validate"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "candidate.created"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_candidate_created"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "candidate.checked"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_candidate_checked"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "knowledge.publish"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_knowledge_publish"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "knowledge.published"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_knowledge_published"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "effect.reconcile"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_effect_reconcile"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "effect.settled"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_effect_settled"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "schema_id": {
+                "const": "effect.unknown"
+              }
+            },
+            "required": [
+              "schema_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Payload_effect_unknown"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "MessageEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "kind": {
+          "enum": [
+            "command",
+            "event"
+          ]
+        },
+        "message_type": {
+          "enum": [
+            "research.create",
+            "research.revise",
+            "research.created",
+            "research.revised",
+            "task.enqueue",
+            "task.admit",
+            "task.resume",
+            "task.pause",
+            "task.cancel",
+            "task.requested",
+            "task.state_changed",
+            "requirement.request",
+            "requirement.resolve",
+            "requirement.requested",
+            "requirement.resolved",
+            "requirement.blocked",
+            "candidate.submit",
+            "candidate.validate",
+            "candidate.created",
+            "candidate.checked",
+            "knowledge.publish",
+            "knowledge.published",
+            "effect.reconcile",
+            "effect.settled",
+            "effect.unknown"
+          ]
+        },
+        "schema_version": {
+          "const": "1.0.0"
+        },
+        "producer_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "occurred_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "subject": {
+          "$ref": "#/$defs/EntityRef"
+        },
+        "partition_key": {
+          "$ref": "#/$defs/Text"
+        },
+        "payload": {
+          "$ref": "#/$defs/TypedPayload"
+        },
+        "causation_id": {
+          "$ref": "#/$defs/ID"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/Count"
+        },
+        "resulting_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "message_id",
+        "kind",
+        "message_type",
+        "schema_version",
+        "producer_id",
+        "scope",
+        "occurred_at",
+        "correlation_id",
+        "operation_id",
+        "subject",
+        "partition_key",
+        "payload"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "research.create"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "research_intent"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "research.create"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "const": 0
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "research.revise"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "research"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "research.revise"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "research.created"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "research"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "research.created"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "research.revised"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "research"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "research.revised"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.enqueue"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task_intent"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.enqueue"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "const": 0
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.admit"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.admit"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.resume"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.resume"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.pause"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.pause"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.cancel"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.cancel"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.requested"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.requested"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "task.state_changed"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "task"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "task.state_changed"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "requirement.request"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "requirement_intent"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "requirement.request"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "const": 0
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "requirement.resolve"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "requirement"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "requirement.resolve"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "requirement.requested"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "requirement"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "requirement.requested"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "requirement.resolved"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "requirement"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "requirement.resolved"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "requirement.blocked"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "requirement"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "requirement.blocked"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "candidate.submit"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "candidate_intent"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "candidate.submit"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "const": 0
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "candidate.validate"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "candidate"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "candidate.validate"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "candidate.created"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "candidate"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "candidate.created"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "candidate.checked"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "candidate"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "candidate.checked"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "knowledge.publish"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "release_intent"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "knowledge.publish"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "const": 0
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "knowledge.published"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "release"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "knowledge.published"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "effect.reconcile"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "command"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "effect"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "effect.reconcile"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              },
+              "expected_revision": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "expected_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "resulting_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "effect.settled"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "effect"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "effect.settled"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "message_type": {
+                "const": "effect.unknown"
+              }
+            },
+            "required": [
+              "message_type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "event"
+              },
+              "subject": {
+                "properties": {
+                  "kind": {
+                    "const": "effect"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "payload": {
+                "properties": {
+                  "schema_id": {
+                    "const": "effect.unknown"
+                  }
+                },
+                "required": [
+                  "schema_id"
+                ]
+              }
+            },
+            "required": [
+              "resulting_revision"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expected_revision"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

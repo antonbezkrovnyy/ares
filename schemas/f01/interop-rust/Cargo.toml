@@ -1,0 +1,11 @@
+[package]
+name = "ares-f01-wire-parity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Private development parity verifier for synthetic ARES F01 wire vectors"
+
+[dependencies]
+serde_json = "1.0"
+serde_json_canonicalizer = "=0.3.2"
+sha2 = "0.10"
