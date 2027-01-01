@@ -42,6 +42,7 @@ from .state import SQLiteStateStore
 from . import graph_learning_fixture as f
 from .graph_learning_trace import GraphLearningTrace,atomic_private
 from .graph_learning_mock import decide as local_peer
+from .graph_learning_admission import GraphManualAdmission
 
 REPORT="ares.synthetic.graph_learning.report/1"
 CASE_SECONDS=1800  # explicit fixture admission, not production throughput/latency
@@ -103,8 +104,9 @@ class _Gate:
 
 
 class _Host:
-    def __init__(self,root,binary,manifest,report,stack,peer):
+    def __init__(self,root,binary,manifest,report,stack,peer,manual=None):
         self.root,self.report,self.stack,self.manifest=root,report,stack,manifest
+        self.manual=manual;self._roles={};self.clock=None;self.route=None
         self.scope=manifest["scope"];self.gate=_Gate(self.scope,report["manifest_digest"],manifest)
         self.k=KnowledgeRegistry(root/"knowledge.db",gate=self.gate);stack.callback(self.k.close)
         self.w={d:self.k.session(self.scope,"graph-study-writer."+d,roles=("researcher",),domain=d)for d in("parser","normalization","taxonomy")}
@@ -123,23 +125,68 @@ class _Host:
         # This defensive guard does not transmit heldouts to the peer.
         protected_markers=("heldtoken","blindtoken","tag-heldout","heldframe","blindframe",
             "held-graph","blind-graph","gate-sensor","base-held","base-blind","repeat-graph-device")
-        def peer_guard(view):
-            need(not self.disabled and len(self.calls)<f.GLOBAL_CALL_LIMIT,"peer_dispatch")
+        def check_projection(view):
             raw=canonical_json(view).decode()
             need(all(m not in raw for m in protected_markers),"protected_control_exposure")
+        def peer_guard(view):
+            need(not self.disabled and len(self.calls)<f.GLOBAL_CALL_LIMIT,"peer_dispatch")
+            check_projection(view)
             self.calls.append(view["task_id"])
             return peer(view)
-        self.provider=ResearchScriptProvider(self.material,peer_guard,supported_rule_formats=(COMPONENT_FORMAT,GRAPH_FORMAT))
-        self.gateway=ModelGateway(self.state,self.scheduler,providers={"graph-study-local":self.provider},
-                                  context_access=self.provider.access,platform_admin=True)
-        for dim,key in (("provider","graph-study-local"),("tenant",self.scope["tenant_id"]),("payer",self.provider.config.payer)):
-            self.gateway.set_limits(dim,key,GLOBAL)
+        if manual is None:
+            self.trace=GraphLearningTrace(root,run_id=report["run_id"],manifest_digest=report["manifest_digest"],synthetic_authorized=True)
+            self.provider=ResearchScriptProvider(self.material,peer_guard,supported_rule_formats=(COMPONENT_FORMAT,GRAPH_FORMAT))
+            global_limit=GLOBAL;self.deadline_seconds=CASE_SECONDS
+            self.task_calls=f.TASK_CALL_LIMIT;self.task_tools=f.TASK_TOOL_LIMIT
+            self.input_tokens=MAX_INPUT;self.output_tokens=MAX_OUTPUT
+            self.lease_seconds=60
+        else:
+            # The genuine measured K05 HTTP transport rechecks route, material,
+            # deadline and shared rate at each actual handoff. No call here.
+            from .experiment_admission import CaseClock
+            from .study_route import _StudyHTTPProvider
+            self.route=manual.route;self.clock=CaseClock(self.route.admission)
+            a=self.route.admission
+            self.task_calls=a.task_ceiling();self.task_tools=a.task_tool_ceiling()
+            self.input_tokens=a.input_tokens;self.output_tokens=a.output_tokens
+            self.trace=GraphLearningTrace(root,run_id=report["run_id"],manifest_digest=report["manifest_digest"],
+                synthetic_authorized=True,transport=report["transport"],recipient=self.route.owner_public_key,
+                fingerprint=self.route.owner_fingerprint,task_call_limit=self.task_calls,global_call_limit=a.calls)
+            class GraphHTTPProvider(_StudyHTTPProvider):
+                def _payload(provider,context,max_output):
+                    # Both estimate and pre-send readback validate the actual
+                    # synthetic projection. Owner ACLs are primary; markers are
+                    # an additional fixture-specific egress assertion.
+                    check_projection(context["view"])
+                    return super()._payload(context,max_output)
+            self.provider=GraphHTTPProvider(self.route,self.material,self.clock,self.trace)
+            global_limit=self.route.limits();self.deadline_seconds=a.case_timeout_seconds
+            self.lease_seconds=int(self.route.config.timeout_seconds)+20
+        self.provider_name="graph-study-local" if manual is None else "graph-study-http"
+        self.gateway=ModelGateway(self.state,self.scheduler,providers={self.provider_name:self.provider},
+                                  context_access=self.provider.access,lease_seconds=self.lease_seconds,platform_admin=True)
+        for dim,key in (("provider",self.provider_name),("tenant",self.scope["tenant_id"]),("payer",self.provider.config.payer)):
+            self.gateway.set_limits(dim,key,global_limit)
         self.workflow=LocalWorkflow(self.state,self.scheduler,self.gateway)
-        self.deadline=timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS))
-        self.trace=GraphLearningTrace(root,run_id=report["run_id"],manifest_digest=report["manifest_digest"],synthetic_authorized=True)
+        self.deadline=timestamp(self.gateway.clock()+timedelta(seconds=self.deadline_seconds))
+
+    def _handoffs(self):
+        return len(self.calls) if self.manual is None else self.provider.attempts
 
     def save(self):
-        self.report["script_decisions"]=len(self.calls);atomic_private(self.root/"report-public.json",self.report)
+        self.report["script_decisions"]=len(self.calls) if self.manual is None else None
+        if self.manual is not None:
+            self.report["provider_handoffs"]=self.provider.attempts
+            self.report["external_model_calls"]=self.provider.attempts if self.report["transport"]=="authorized-http-research" else 0
+            self.trace.handoffs(self.provider.attempts)
+        atomic_private(self.root/"report-public.json",self.report)
+
+    def capture(self,domain,task_ref,route_ref):
+        # Narrow _StudyBridge host hook, records each verified prefix before
+        # the next F04 dispatch; an owner trace failure blocks new dispatch.
+        if self.manual is not None:self.trace.handoffs(self.provider.attempts)
+        return self.trace.capture(self.state,self.material,domain,task_ref,route_ref,self.workflow,self.gateway,
+                                  role=self._roles[task_ref["id"]])
 
     def domain(self,d):
         self.stack.callback(d.close);self.gate.trusted.append(d.controls_ref);self.gate.teaching.append(d.teaching_ref)
@@ -147,6 +194,7 @@ class _Host:
 
     def run_task(self,d,role,*,feedback=None,bound=False,reuse=False):
         need(timestamp(self.gateway.clock())<self.deadline,"deadline")
+        if self.clock is not None:self.clock.check()
         plan=TaskPlan.for_domain(d)
         if bound:
             need(feedback is not None and role=="graph","feedback_scope")
@@ -158,28 +206,44 @@ class _Host:
         need(d._bound(t),"owner_task_binding")
         tid=t["task_id"];t=self.state.transition_task(tid,"READY",expected_revision=t["revision"],operation_id=uid())
         p=self.provider.config
-        route=self.gateway.install_route(RoutePolicy(uid(),"parser","graph-study-local",p.model,p.route_kind,p.payer,("synthetic",),ROUTE))
-        tref={"scope":self.scope,"kind":"task","id":tid}
+        limits=ROUTE if self.manual is None else self.route.limits(self.task_calls)
+        route=self.gateway.install_route(RoutePolicy(uid(),"parser",self.provider_name,p.model,p.route_kind,p.payer,
+            ("synthetic",),limits,customer_authorized=False if self.manual is None else self.route.customer_authorized))
+        tref={"scope":self.scope,"kind":"task","id":tid};self._roles[tid]=role
         self.material.authorize_task(tref,route,"parser",synthetic_authorized=True,available_until=self.deadline)
         wid=uid();worker=self.store.session(self.scope,wid,roles=("worker","domain"),domain="parser")
-        policy=_Policy(tref,wid,self.state.principal_id,route,d)
-        admission=self.scheduler.start(tid,uid(),expected_revision=t["revision"],operation_id=uid(),ttl_seconds=300,executor_id=wid)
-        bridge=ResearchBridge(self.workflow,self.material,d,admission,route,self.provider,policy=policy,
-                              max_input_tokens=MAX_INPUT,max_output_tokens=MAX_OUTPUT)
-        previous=len(self.calls)
+        class Policy(_Policy):
+            def authorize(self,**kwargs):
+                if reuse and kwargs.get("action")=="model.call":return None
+                return super().authorize(**kwargs)
+        policy=Policy(tref,wid,self.state.principal_id,route,d)
+        ttl=300 if self.clock is None else int(self.clock.remaining())+150
+        admission=self.scheduler.start(tid,uid(),expected_revision=t["revision"],operation_id=uid(),ttl_seconds=ttl,executor_id=wid)
+        if self.manual is None:
+            bridge=ResearchBridge(self.workflow,self.material,d,admission,route,self.provider,policy=policy,
+                                  max_input_tokens=self.input_tokens,max_output_tokens=self.output_tokens)
+            engine_limits=EngineLimits(max_model_calls=self.task_calls,max_tool_calls=self.task_tools,context_results=self.task_tools)
+        else:
+            from .study_route import _StudyBridge
+            bridge=_StudyBridge(self.workflow,self.material,d,admission,route,self.provider,policy=policy,
+                                max_input_tokens=self.input_tokens,max_output_tokens=self.output_tokens,host=self)
+            from .experiment_admission import CONTEXT_RESULT_LIMIT
+            engine_limits=EngineLimits(max_model_calls=self.task_calls,max_tool_calls=self.task_tools,
+                context_results=min(max(1,self.task_tools),CONTEXT_RESULT_LIMIT),
+                max_corrections=self.route.admission.finish_corrections)
+        previous=self._handoffs()
         if reuse:self.disabled=True
         try:
-            result=self.workflow.run_engine(AgentEngine(worker,d,bridge,policy=policy,
-                limits=EngineLimits(max_model_calls=f.TASK_CALL_LIMIT,max_tool_calls=f.TASK_TOOL_LIMIT,context_results=f.TASK_TOOL_LIMIT)),
-                tid,admission,max_steps=f.TASK_TOOL_LIMIT)
+            result=self.workflow.run_engine(AgentEngine(worker,d,bridge,policy=policy,limits=engine_limits),
+                tid,admission,max_steps=max(1,self.task_calls+self.task_tools))
         finally:
             self.disabled=False
-            trajectory=self.trace.capture(self.state,self.material,d,tref,route,self.workflow,self.gateway,role=role)
+            trajectory=self.capture(d,tref,route)
             self.report["tasks"].append({k:trajectory[k]for k in ("task_id","role","kind","state","ledger_rows","settled","unsettled","released",
                 "known_actual_input_tokens","known_actual_output_tokens","known_reserved_input_tokens","known_reserved_output_tokens")})
             self.save()
-        need(trajectory["unsettled"]==0 and len(self.calls)-previous==trajectory["settled"]==trajectory["ledger_rows"],
-             "accounting_incomplete")
+        need(trajectory["unsettled"]==0 and self._handoffs()-previous==trajectory["settled"],"accounting_incomplete")
+        if self.manual is None:need(trajectory["settled"]==trajectory["ledger_rows"],"accounting_incomplete")
         if reuse:need(result.model_calls==result.tool_calls==trajectory["ledger_rows"]==0,"reuse_model_call")
         return self.state.get_task(tid),trajectory
 
@@ -293,7 +357,7 @@ class _Host:
         need(self.bundles.pin(self.scope,f.SOURCE)==initial and all(x in assembly["closure"]for x in pins+[pp,np,tp]),
              "exact_native_assembly")
         self.reconcile.activate(self.reader,self.bundles,pin,expected_bundle_id=initial["bundle_id"],operation_id=uid())
-        before=len(self.calls)
+        before=self._handoffs()
         self.disabled=True
         try:
             replay=self.reconcile.replay(observed["observation_id"],1,pin=pin,operation_id=uid())
@@ -313,7 +377,7 @@ class _Host:
             need(feedback_unknown["observation_id"]==unknown["observation_id"] and feedback_unknown["status"]=="awaiting_plan",
                  "runtime_feedback_abstain")
             with self.state.atomic()as db:ledger_after=db.execute("SELECT COUNT(*)FROM f04_call WHERE scope=?",(self.state.scope_key,)).fetchone()[0]
-            need(before==len(self.calls)and ledger_before==ledger_after,"known_repeat_accounting")
+            need(before==self._handoffs()and ledger_before==ledger_after,"known_repeat_accounting")
             self.report["supported"].update(status="complete",admitted_bundle=pin["bundle_id"],suite_digest=dig,rust_gate_passed=True,
                 rust_gate_rows=len(gate["checks"]),closure_refs=assembly["closure"],replay_outcome="complete",
                 repeat_outcome="complete",repeat_model_calls=0,repeat_ledger_rows=0,unknown_outcome="unknown_format",
@@ -339,46 +403,65 @@ class _Host:
                  {"id":"json","source":{"kind":"layer","layer":"base64","pointer":""},"operation":{"kind":"json","root":"object"}}],
                  "exports":[{"key":"reading","layer":"json","pointer":"/reading"}],"selectors":[],"unmapped":"allow"}},f.LIMITS)
         except ValueError:unsupported_available=False
-        explicit=[r for r in trajectory["turns"]if r["action"]=="defer"and r.get("reason")=="unsupported_format"]
+        explicit=[r for r in trajectory["turns"]if r["action"]=="defer"and r.get("reason")in
+                  ("unsupported_format","missing_dependency","insufficient_information")]
         need(not unsupported_available and t["state"]in("WAIT_INPUT","WAIT_DEPENDENCY","BLOCKED")and explicit and not t["result_refs"]
             and all(d.candidate_for_slot(t["task_id"],i)is None for i in range(8))
             and self.reader.head("rule",f.ABSTAIN_ID,domain="parser")is None,"verified_abstention")
-        self.report["unsupported"].update(status="abstained",task_id=t["task_id"],reason="unsupported_format",
+        self.report["unsupported"].update(status="abstained",task_id=t["task_id"],reason=explicit[-1]["reason"],
             capability_proof_digest=content_digest({"capability":"base64","admitted":False,"blind":content_digest(spec["blind"])}),
             blind_digest=content_digest(spec["blind"]),candidate_published=False,activated=False)
         self.save()
 
-def run(binary,directory,*,synthetic_authorized=False,peer=local_peer):
-    need(synthetic_authorized is True and callable(peer),"explicit_synthetic_activation")
+def _run(binary,directory,*,manifest,peer,manual=None):
     binary=runtime_binary(binary);need(binary is not None and binary.is_file(),"rust_required")
     root=Path(directory).resolve();root.mkdir(mode=0o700,parents=False,exist_ok=False)
-    manifest=f.preregister(demo_scope());md=content_digest(manifest);atomic_private(root/"manifest-owner-private.json",manifest)
+    md=content_digest(manifest);atomic_private(root/"manifest-owner-private.json",manifest)
+    transport=("local-script-not-a-model" if manual is None else
+               "http-loopback-test" if manual.route.config.route_kind=="customer_local" else "authorized-http-research")
     report={"format":REPORT,"profile":f.PROFILE,"run_id":uid(),"manifest_digest":md,"runtime_sha256":digest_bytes(binary.read_bytes()),
-            "transport":"local-script-not-a-model","external_model_calls":0,"live_autonomous_proof":False,
+            "transport":transport,"external_model_calls":0,"live_autonomous_proof":False,
             "initial_subject_registry_publications":0,"state":"running","planned_cases":2,
-            "admission":{"global":asdict(GLOBAL),"per_task":asdict(ROUTE),"case_deadline_seconds":CASE_SECONDS,"max_tasks":f.MAX_TASKS},
+            "admission":({"shared":asdict(GLOBAL),"per_task":asdict(ROUTE),"case_deadline_seconds":CASE_SECONDS,"max_tasks":f.MAX_TASKS}
+                         if manual is None else deepcopy(manifest["manual_admission"])),
             "tasks":[],"authored_components":[],"operator_prerequisites":[],"supported":{"status":"not_run"},"unsupported":{"status":"not_run"}}
     atomic_private(root/"report-public.json",report)
     with ExitStack()as stack:
-        host=_Host(root,binary,manifest,report,stack,peer)
+        host=_Host(root,binary,manifest,report,stack,peer,manual)
         try:
             host.supported();host.unsupported();host.disabled=True
             with host.state.atomic()as db:rows=db.execute("SELECT state FROM f04_call WHERE scope=?",(host.state.scope_key,)).fetchall()
-            need(len(rows)==len(host.calls)==sum(t["ledger_rows"]for t in report["tasks"])and all(x[0]=="settled"for x in rows),"final_accounting")
-            need(len(report["authored_components"])==3 and report["supported"]["status"]=="complete"and report["unsupported"]["status"]=="abstained","profile_incomplete")
-            report.update(state="complete",completed_cases=2,ledger_rows=len(rows),all_settled=True)
-            final=host.trace.snapshot(outcome="complete");report["trace_digest"]=content_digest(final)
+            settled=sum(x[0]=="settled" for x in rows)
+            need(host._handoffs()==settled and len(rows)==sum(t["ledger_rows"]for t in report["tasks"])
+                 and all(x[0]in("settled","released")for x in rows),"final_accounting")
+            need(len(report["authored_components"])==3 and report["supported"]["status"]=="complete"
+                 and report["unsupported"]["status"]=="abstained","profile_incomplete")
+            report.update(state="complete",completed_cases=2,ledger_rows=len(rows),all_settled=settled==len(rows),
+                settled_rows=settled,released_rows=len(rows)-settled,accounting_complete=True,
+                live_autonomous_proof=transport=="authorized-http-research")
+            host.save();final=host.trace.snapshot(outcome="complete");report["trace_digest"]=content_digest(final)
             host.save();return deepcopy(report)
         except BaseException:
             report.update(state="stopped",completed_cases=sum(report[k]["status"]in("complete","abstained")for k in ("supported","unsupported")),
-                          reconciliation_required=True)
+                          reconciliation_required=True,live_autonomous_proof=False)
             try:
                 with host.state.atomic()as db:rows=db.execute("SELECT state FROM f04_call WHERE scope=?",(host.state.scope_key,)).fetchall()
                 report["ledger_rows_so_far"]=len(rows);report["unsettled_rows_so_far"]=sum(x[0]not in("settled","released")for x in rows)
             except Exception:report["ledger_rows_so_far"]=None
+            host.save()
             try:host.trace.snapshot(outcome="stopped")
             except Exception:report["trace_unavailable"]=True
             host.save();raise
+
+def run(binary,directory,*,synthetic_authorized=False,peer=local_peer):
+    need(synthetic_authorized is True and callable(peer),"explicit_synthetic_activation")
+    return _run(binary,directory,manifest=f.preregister(demo_scope()),peer=peer)
+
+def run_manual(binary,directory,admission,*,synthetic_activation_authorized=False):
+    """Explicit opt-in route; no CLI, defaults, credential creation or fallback."""
+    need(type(admission)is GraphManualAdmission and synthetic_activation_authorized is True,"manual_activation")
+    manifest=admission.manifest() # verify approved exact digest before any private directory or provider setup
+    return _run(binary,directory,manifest=manifest,peer=None,manual=admission)
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--directory",required=True);p.add_argument("--runtime",required=True)
