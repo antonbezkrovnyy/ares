@@ -79,6 +79,43 @@ DEFS = {"rule_ref": obj(id=TOKEN, version=VERSION, digest={"type": "string", "pa
                 obj(slot=TOKEN, op=literal("equals"), value={"anyOf": [
                     {"type": "string", "minLength": 1}, {"type": "integer", "minimum": 0, "maximum": 9007199254740991}]})
             ]}}))}
+# Structural only: exact owner limits, graph closure and semantic constraints
+# are checked by the native RuleSet and F07 readback.
+COUNT={"type":"integer","minimum":1,"maximum":9007199254740991}
+ZERO={**COUNT,"minimum":0}
+TEXT={"type":"string","minLength":1}
+DESC={**TEXT,"maxLength":512}
+SCALAR={"type":["string","integer","boolean","null"]}
+RANGES={"type":"array","minItems":1,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":127}}}
+SEQ=lambda item,minimum=1:{"type":"array","minItems":minimum,"items":item}
+CHOICE=lambda *arms:{"oneOf":list(arms)}
+DEFS["regular_node"]=CHOICE(obj(op=literal("class"),ranges=RANGES),obj(op=literal("literal"),value=TEXT),
+    obj(op=one("seq","alt"),items=SEQ(reference("regular_node"))),
+    obj(op=literal("repeat"),min=ZERO,max=ZERO,node=reference("regular_node")))
+matcher=CHOICE(obj(kind=one("token","uint","ipv4","ipv6","hex","text")),
+    obj(kind=literal("words"),count=COUNT),
+    obj(kind=literal("ascii-class"),ranges=RANGES,min=ZERO,max=ZERO),
+    obj(kind=literal("regular"),expression=reference("regular_node")))
+r=reference("rule_ref")
+take=CHOICE(obj(kind=one("literal","rest")),obj(kind=literal("until"),delimiter_ref=r),obj(kind=one("bytes","words"),count=COUNT))
+expression=CHOICE(obj(kind=literal("sequence"),parts=SEQ(obj(id=TOKEN,component_ref=r,take=take))),
+    obj(kind=literal("choice"),alternatives=SEQ(obj(id=TOKEN,component_ref=r))),
+    obj(kind=literal("optional"),component_ref=r),obj(kind=literal("repeat"),component_ref=r,separator_ref=r,min=ZERO,max=ZERO))
+base=dict(format=literal("ares.parser.component/1.0.0"),id=TOKEN,version=VERSION,description=DESC)
+DEFS["parser_component"]=CHOICE(obj(**base,kind=literal("literal"),values=SEQ(TEXT)),
+    obj(**base,kind=literal("atom"),matcher=matcher),obj(**base,kind=literal("composite"),expression=expression))
+limits=obj(**{key:COUNT for key in ("max_input_bytes","max_components","max_layers","max_depth","max_items","max_value_bytes","max_component_visits","max_work","max_trace_rows","max_trace_bytes")})
+source=CHOICE(obj(kind=literal("raw")),obj(kind=literal("layer"),layer=TOKEN,pointer={"type":"string"}))
+char={"type":"string","minLength":1,"maxLength":1}
+operation=CHOICE(obj(kind=literal("component"),component_ref=r),obj(kind=literal("json"),root=one("object","array")),
+    obj(kind=literal("csv"),delimiter=char,quote=char,columns=SEQ(TOKEN)),
+    obj(kind=literal("kv"),separator=char,assignment=char,quote={"anyOf":[char,{"type":"null"}]}),obj(kind=literal("cef")))
+DEFS["parser"]["oneOf"].append(obj(format=literal("ares.parser/1.1.0"),id=TOKEN,version=VERSION,source=TOKEN,
+    capture_schema=literal("1.0.0"),codec=literal("component-graph"),max_bytes={"type":"integer","minimum":1,"maximum":4096},
+    discriminators={"type":"object","maxProperties":0},captures=array(obj(name=TOKEN,key=TOKEN,required=BOOLEAN)),execution_limits=limits,
+    graph=obj(layers=SEQ(obj(id=TOKEN,source=source,operation=operation)),
+        exports=SEQ(obj(key=TOKEN,layer=TOKEN,pointer={"type":"string"})),
+        selectors=SEQ(obj(layer=TOKEN,pointer={"type":"string"},value=SCALAR),0),unmapped=literal("allow"))))
 SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:ares:f05:rules:1.0.0",
           "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
           "$defs": DEFS, "oneOf": [
@@ -87,6 +124,9 @@ SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn
               obj(parsers=array(reference("parser")), normalizers=array(reference("normalization")),
                   taxonomies=array(reference("taxonomy")), module_definitions=array(reference("module_definition")))
           ]}
+for arm in list(SCHEMA["oneOf"]):
+    SCHEMA["oneOf"].append(obj(**arm["properties"], parser_components=SEQ(reference("parser_component"),0)))
+
 
 
 def export():

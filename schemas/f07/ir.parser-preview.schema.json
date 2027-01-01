@@ -1,5 +1,5 @@
 {
-  "$comment": "Diagnostic parser-only IR. Never a deployed bundle. Runtime verifies exact pins, grammar and resource limits.",
+  "$comment": "Diagnostic parser-only IR. Never a deployed bundle. Exact pins and owner resource limits.",
   "$defs": {
     "parser": {
       "oneOf": [
@@ -193,6 +193,841 @@
             "ref"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capture_schema": {
+              "const": "1.0.0"
+            },
+            "captures": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "key",
+                  "required"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "codec": {
+              "const": "component-graph"
+            },
+            "discriminators": {
+              "maxProperties": 0,
+              "type": "object"
+            },
+            "execution_limits": {
+              "additionalProperties": false,
+              "properties": {
+                "max_component_visits": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_components": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_depth": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_input_bytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_layers": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_trace_bytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_trace_rows": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_value_bytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_work": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "max_input_bytes",
+                "max_components",
+                "max_layers",
+                "max_depth",
+                "max_items",
+                "max_value_bytes",
+                "max_component_visits",
+                "max_work",
+                "max_trace_rows",
+                "max_trace_bytes"
+              ],
+              "type": "object"
+            },
+            "graph": {
+              "additionalProperties": false,
+              "properties": {
+                "exports": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "layer": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "pointer": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "layer",
+                      "pointer"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "layers": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "operation": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "component_ref": {
+                                "$ref": "#/$defs/rule_ref"
+                              },
+                              "kind": {
+                                "const": "component"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "component_ref"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "json"
+                              },
+                              "root": {
+                                "enum": [
+                                  "object",
+                                  "array"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "root"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "columns": {
+                                "items": {
+                                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                                  "type": "string"
+                                },
+                                "minItems": 1,
+                                "type": "array"
+                              },
+                              "delimiter": {
+                                "maxLength": 1,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "kind": {
+                                "const": "csv"
+                              },
+                              "quote": {
+                                "maxLength": 1,
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "delimiter",
+                              "quote",
+                              "columns"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "assignment": {
+                                "maxLength": 1,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "kind": {
+                                "const": "kv"
+                              },
+                              "quote": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 1,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "separator": {
+                                "maxLength": 1,
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "separator",
+                              "assignment",
+                              "quote"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "cef"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "source": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "raw"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "kind": {
+                                "const": "layer"
+                              },
+                              "layer": {
+                                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                                "type": "string"
+                              },
+                              "pointer": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "layer",
+                              "pointer"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source",
+                      "operation"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "selectors": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "layer": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "pointer": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "integer",
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "layer",
+                      "pointer",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 0,
+                  "type": "array"
+                },
+                "unmapped": {
+                  "const": "allow"
+                }
+              },
+              "required": [
+                "layers",
+                "exports",
+                "selectors",
+                "unmapped"
+              ],
+              "type": "object"
+            },
+            "max_bytes": {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "source": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "capture_schema",
+            "codec",
+            "max_bytes",
+            "discriminators",
+            "captures",
+            "execution_limits",
+            "graph",
+            "ref"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "parser_component": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "literal"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "values": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "description",
+            "kind",
+            "values",
+            "ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "atom"
+            },
+            "matcher": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "token",
+                        "uint",
+                        "ipv4",
+                        "ipv6",
+                        "hex",
+                        "text"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "count": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "const": "words"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "count"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "ascii-class"
+                    },
+                    "max": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "min": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "ranges": {
+                      "items": {
+                        "items": {
+                          "maximum": 127,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "ranges",
+                    "min",
+                    "max"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "expression": {
+                      "$ref": "#/$defs/regular_node"
+                    },
+                    "kind": {
+                      "const": "regular"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "expression"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            }
+          },
+          "required": [
+            "description",
+            "kind",
+            "matcher",
+            "ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "expression": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "sequence"
+                    },
+                    "parts": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "component_ref": {
+                            "$ref": "#/$defs/rule_ref"
+                          },
+                          "id": {
+                            "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                            "type": "string"
+                          },
+                          "take": {
+                            "oneOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "enum": [
+                                      "literal",
+                                      "rest"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "delimiter_ref": {
+                                    "$ref": "#/$defs/rule_ref"
+                                  },
+                                  "kind": {
+                                    "const": "until"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "delimiter_ref"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "count": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 1,
+                                    "type": "integer"
+                                  },
+                                  "kind": {
+                                    "enum": [
+                                      "bytes",
+                                      "words"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "count"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "component_ref",
+                          "take"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "parts"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "alternatives": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "component_ref": {
+                            "$ref": "#/$defs/rule_ref"
+                          },
+                          "id": {
+                            "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "component_ref"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "kind": {
+                      "const": "choice"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "alternatives"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "component_ref": {
+                      "$ref": "#/$defs/rule_ref"
+                    },
+                    "kind": {
+                      "const": "optional"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "component_ref"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "component_ref": {
+                      "$ref": "#/$defs/rule_ref"
+                    },
+                    "kind": {
+                      "const": "repeat"
+                    },
+                    "max": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "min": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "separator_ref": {
+                      "$ref": "#/$defs/rule_ref"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "component_ref",
+                    "separator_ref",
+                    "min",
+                    "max"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "kind": {
+              "const": "composite"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            }
+          },
+          "required": [
+            "description",
+            "kind",
+            "expression",
+            "ref"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "regular_node": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "class"
+            },
+            "ranges": {
+              "items": {
+                "items": {
+                  "maximum": 127,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "ranges"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "literal"
+            },
+            "value": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/regular_node"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "op": {
+              "enum": [
+                "seq",
+                "alt"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "max": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "min": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "node": {
+              "$ref": "#/$defs/regular_node"
+            },
+            "op": {
+              "const": "repeat"
+            }
+          },
+          "required": [
+            "op",
+            "min",
+            "max",
+            "node"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -222,40 +1057,128 @@
   },
   "$id": "https://ares.local/schemas/f07/ir.parser-preview.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "properties": {
-    "artifact_digest": {
-      "pattern": "^[0-9a-f]{64}$",
-      "type": "string"
-    },
-    "format": {
-      "const": "ares.ir.parser-preview/1.0.0"
-    },
-    "parser_extension": {
-      "enum": [
-        "1.0.0",
-        "1.1.0"
-      ]
-    },
-    "parsers": {
-      "items": {
-        "$ref": "#/$defs/parser"
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "format": {
+          "const": "ares.ir.parser-preview/1.0.0"
+        },
+        "parser_extension": {
+          "enum": [
+            "1.0.0",
+            "1.1.0"
+          ]
+        },
+        "parsers": {
+          "items": {
+            "$ref": "#/$defs/parser"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "rules_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
       },
-      "maxItems": 32,
-      "minItems": 1,
-      "type": "array"
+      "required": [
+        "format",
+        "rules_digest",
+        "artifact_digest",
+        "parsers",
+        "parser_extension"
+      ],
+      "type": "object"
     },
-    "rules_digest": {
-      "pattern": "^[0-9a-f]{64}$",
-      "type": "string"
+    {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "format": {
+          "const": "ares.ir.parser-preview/1.0.0"
+        },
+        "parser_components": {
+          "items": {
+            "$ref": "#/$defs/parser_component"
+          },
+          "type": "array"
+        },
+        "parser_extension": {
+          "const": "1.2.0"
+        },
+        "parser_graph_dispatch": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "graph_candidates": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_component_visits": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_trace_bytes": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_work": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "worst_component_visits": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "graph_candidates",
+              "worst_component_visits",
+              "max_component_visits",
+              "max_work",
+              "max_trace_bytes"
+            ],
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "parsers": {
+          "items": {
+            "$ref": "#/$defs/parser"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "rules_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "rules_digest",
+        "artifact_digest",
+        "parsers",
+        "parser_extension",
+        "parser_components",
+        "parser_graph_dispatch"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "format",
-    "parser_extension",
-    "rules_digest",
-    "artifact_digest",
-    "parsers"
-  ],
-  "type": "object"
+  ]
 }

@@ -386,7 +386,8 @@ def candidate_view(owner, rule, upstream, parser, cat):
 def _path(parser, capture):
     f = next((x for x in parser["captures"] if x["name"] == capture), None)
     require(f is not None, "observation.capture")
-    return {"json-object":"/", "ordered-kv":"token:", "literal-template":"template:"}[parser["codec"]] + f["key"]
+    from .domains.rules import parser_capture_path
+    return parser_capture_path(parser,f["key"])
 
 
 def _value_ok(typ, value):

@@ -10,7 +10,8 @@ from typing import Any
 from .contracts import ContractError, canonical_json, content_digest, load_json
 from .domains.rules import (DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique,
                             TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, MODULE_OUTPUT_SCHEMA)
-from .domains.validation import VALIDATOR_VERSION, MULTI_VALIDATOR_VERSION, validate_rules, validator_version
+from .domains.validation import VALIDATOR_VERSION, MULTI_VALIDATOR_VERSION, GRAPH_VALIDATOR_VERSION, validate_rules, validator_version
+from .domains.parser_graph import COMPONENT_FORMAT, GRAPH_FORMAT, GRAPH_CODEC, graph_dispatch_plan
 
 VERSION = "1.0.0"
 MANIFEST_FORMAT = "ares.ir.manifest/1.0.0"
@@ -20,12 +21,14 @@ DOMAINS = {"parsers": "parser", "normalizers": "normalization", "taxonomies": "t
 LIMITS = {"max_input_bytes": 4096, "max_rules_per_domain": 32, "max_fields": 32}
 EXTENSIONS = {domain: VERSION for domain in DOMAINS.values()}
 TEMPLATE_EXTENSION = NORMALIZATION_EXTENSION = TAXONOMY_EXTENSION = "1.1.0"
+GRAPH_EXTENSION = "1.2.0"
 PARSER_PREVIEW = "ares.ir.parser-preview/1.0.0"
 EXTENDED_NORMALIZATION = frozenset({"uint-port", "uint-count", "syslog-year-timestamp"})
 
 
 def _parser_extension(parsers: list[Json]) -> str:
-    return TEMPLATE_EXTENSION if any(p["codec"] == "literal-template" for p in parsers) else VERSION
+    return (GRAPH_EXTENSION if any(p["codec"]==GRAPH_CODEC for p in parsers) else
+            TEMPLATE_EXTENSION if any(p["codec"]=="literal-template" for p in parsers) else VERSION)
 
 
 def _extensions(artifact: Json) -> Json:
@@ -39,7 +42,7 @@ def _lower_rule(rule: Json) -> Json:
     return {"ref": ref(rule), **{k: copy.deepcopy(v) for k, v in rule.items() if k not in ("format", "id", "version")}}
 
 
-def compile_parser_preview(parsers: list[Json]) -> Json:
+def compile_parser_preview(parsers: list[Json], *, parser_components: list[Json] | None = None) -> Json:
     """A local diagnostic IR for parser-only execution; never a bundle or admission.
 
     No controls are claimed, no normalization, taxonomy, activation or publication.
@@ -47,15 +50,25 @@ def compile_parser_preview(parsers: list[Json]) -> Json:
     """
     try:
         require(type(parsers) is list and 0 < len(parsers) <= LIMITS["max_rules_per_domain"], "preview.bounds")
-        require(len(canonical_json(parsers)) <= 128 * 1024, "preview.bounds")
+        source=parsers if parser_components is None else {"parsers":parsers,"parser_components":parser_components}
+        require(len(canonical_json(source)) <= 128 * 1024, "preview.bounds")
         parsers = copy.deepcopy(parsers)
         for p in parsers:
             parser_shape(p)
             require(p["capture_schema"] == VERSION, "ir.capture_schema")
         unique(parsers, "id")
         artifact = [_lower_rule(p) for p in parsers]
-        preview = {"format": PARSER_PREVIEW, "parser_extension": _parser_extension(artifact),
-                   "rules_digest": content_digest(parsers), "artifact_digest": content_digest(artifact), "parsers": artifact}
+        extension=_parser_extension(artifact)
+        require((extension==GRAPH_EXTENSION)==(parser_components is not None),"preview.components_presence")
+        preview={"format":PARSER_PREVIEW,"parser_extension":extension,"rules_digest":content_digest(source),
+                 "artifact_digest":content_digest(artifact),"parsers":artifact}
+        if parser_components is not None:
+            require(type(parser_components)is list,"preview.components_presence")
+            require(len({p["id"]for p in parsers}|{c["id"]for c in parser_components})==len(parsers)+len(parser_components),"rule.duplicate_id")
+            dispatch=graph_dispatch_plan(parsers,parser_components)
+            components=[_lower_rule(c)for c in parser_components]
+            groups={"parsers":artifact,"parser_components":components,"parser_graph_dispatch":dispatch}
+            preview.update(parser_components=components,parser_graph_dispatch=dispatch,artifact_digest=content_digest(groups))
         require(len(canonical_json(preview)) <= MAX_BUNDLE_BYTES, "preview.bounds")
         return preview
     except DomainError:
@@ -88,6 +101,9 @@ def _lower(rules: RuleSet) -> Json:
     original = rules.to_dict()
     if "module_definitions" in original:
         result["module_definitions"] = [_lower_rule(m) for m in original["module_definitions"]]
+    if "parser_components" in original:
+        result["parser_components"] = [_lower_rule(c) for c in original["parser_components"]]
+        result["parser_graph_dispatch"] = graph_dispatch_plan(original["parsers"],original["parser_components"])
     return result
 
 
@@ -95,11 +111,12 @@ def _raise_source(artifact: Json) -> RuleSet:
     """Reverse the closed v1 structural lowering solely to verify pins/semantics."""
     require(type(artifact) is dict, "ir.artifact")
     multi = "module_definitions" in artifact
-    shape(artifact, "parsers normalizers taxonomies" + (" module_definitions" if multi else ""))
+    graph="parser_components" in artifact
+    shape(artifact,"parsers normalizers taxonomies"+(" module_definitions" if multi else "")+(" parser_components parser_graph_dispatch" if graph else ""))
     source = {}
-    groups = {**DOMAINS, **({"module_definitions": "taxonomy.module"} if multi else {})}
+    groups = {**DOMAINS, **({"module_definitions": "taxonomy.module"} if multi else {}), **({"parser_components":"parser.component"} if graph else {})}
     for key, domain in groups.items():
-        require(type(artifact[key]) is list and 0 < len(artifact[key]) <= LIMITS["max_rules_per_domain"], "ir.bounds")
+        require(type(artifact[key]) is list and (key=="parser_components" or 0<len(artifact[key])<=LIMITS["max_rules_per_domain"]),"ir.bounds")
         source[key] = []
         for ir in artifact[key]:
             require(type(ir) is dict and "ref" in ir, "ir.rule")
@@ -108,7 +125,8 @@ def _raise_source(artifact: Json) -> RuleSet:
             require(_digest(identity["digest"]), "ir.rule_digest")
             require(not ({"format", "id", "version"} & ir.keys()), "ir.rule")
             rule = copy.deepcopy({k: v for k, v in ir.items() if k != "ref"})
-            fmt = (TAXONOMY_MULTI_FORMAT if domain == "taxonomy" and "modules" in ir else
+            fmt = (COMPONENT_FORMAT if domain=="parser.component" else GRAPH_FORMAT if domain=="parser" and ir.get("codec")==GRAPH_CODEC else
+                   TAXONOMY_MULTI_FORMAT if domain == "taxonomy" and "modules" in ir else
                    TAXONOMY_MODULE_FORMAT if domain == "taxonomy.module" else f"ares.{domain}/{VERSION}")
             rule.update(format=fmt, id=identity["id"], version=identity["version"])
             if domain in ("parser", "normalization"):

@@ -50,7 +50,8 @@ def _ordered_kv(raw: str, p: Json) -> Json | None:
 def parse(rules: RuleSet, raw: str, source: str) -> Json:
     """No precedence sorting can suppress a possible second full match."""
     require(type(raw) is str and token(source), "input.invalid")
-    ps = [p for p in rules.to_dict()["parsers"] if p["source"] == source]
+    rd=rules.to_dict()
+    ps = [p for p in rd["parsers"] if p["source"] == source]
     if not ps:
         return {"outcome": "unknown_format", "matched_parsers": [], "diagnostics": ["parser.source"], "captures": None}
     try:
@@ -68,6 +69,13 @@ def parse(rules: RuleSet, raw: str, source: str) -> Json:
     for p in ps:
         if size > p["max_bytes"]:
             errors.append("parser.resource")
+            continue
+        if p["codec"] == "component-graph":
+            from .parser_graph import graph_program
+            try:result=graph_program(p,rd.get("parser_components",[])).run(raw)
+            except DomainError:errors.append("parser.graph.contract");continue
+            if result["outcome"]=="unique_match":hits.append((p,result["captures"]))
+            elif result["outcome"]=="parser_error":errors.extend(result["diagnostics"])
             continue
         if p["codec"] == "json-object":
             record = json_record
