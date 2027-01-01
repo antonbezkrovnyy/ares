@@ -1,0 +1,1149 @@
+{
+  "architecture": "x86_64",
+  "case_type": "synthetic standalone arrays beyond 32 not deployable",
+  "cases": {
+    "mixed-graph-32": {
+      "limits": {
+        "max_json_pins": 32,
+        "max_pattern_bytes": 262144,
+        "max_rules": 32,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 32,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 122450,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            26530066,
+            35606030,
+            23668818
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            2067,
+            1368,
+            10743
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 7,
+            "pattern_bytes": 232,
+            "sources": 1,
+            "states": 72
+          },
+          "indexed_eval_batch_ns": [
+            29193582,
+            36182062,
+            23031823
+          ],
+          "indexed_evaluations": 448,
+          "indexed_selection_batch_ns": [
+            94851,
+            69176,
+            60501
+          ],
+          "median_full_eval_batch_ns": 26530066,
+          "median_full_selection_batch_ns": 2067,
+          "median_indexed_eval_batch_ns": 29193582,
+          "median_indexed_selection_batch_ns": 69176,
+          "outcomes": {
+            "unique_match": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "hybrid": {
+          "build_ns": 202917,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            18720954,
+            30275482,
+            27195743
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            1845,
+            1424,
+            1875
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 7,
+            "pattern_bytes": 232,
+            "sources": 1,
+            "states": 73
+          },
+          "indexed_eval_batch_ns": [
+            27485834,
+            27510970,
+            22056914
+          ],
+          "indexed_evaluations": 448,
+          "indexed_selection_batch_ns": [
+            57461,
+            64766,
+            59671
+          ],
+          "median_full_eval_batch_ns": 27195743,
+          "median_full_selection_batch_ns": 1845,
+          "median_indexed_eval_batch_ns": 27485834,
+          "median_indexed_selection_batch_ns": 59671,
+          "outcomes": {
+            "unique_match": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "trie": {
+          "build_ns": 101135,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            38984252,
+            89932932,
+            53659636
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            1983,
+            1252,
+            1818
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 7,
+            "pattern_bytes": 88,
+            "sources": 1,
+            "states": 28
+          },
+          "indexed_eval_batch_ns": [
+            42595022,
+            58409146,
+            54246378
+          ],
+          "indexed_evaluations": 4445,
+          "indexed_selection_batch_ns": [
+            146808,
+            197204,
+            95187
+          ],
+          "median_full_eval_batch_ns": 53659636,
+          "median_full_selection_batch_ns": 1818,
+          "median_indexed_eval_batch_ns": 54246378,
+          "median_indexed_selection_batch_ns": 146808,
+          "outcomes": {
+            "unique_match": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        }
+      }
+    },
+    "overlap-2048": {
+      "limits": {
+        "max_json_pins": 2048,
+        "max_pattern_bytes": 262144,
+        "max_rules": 2048,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 2048,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 1832713,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            972029417,
+            1284451687,
+            898938722
+          ],
+          "full_evaluations": 524288,
+          "full_selection_batch_ns": [
+            4058,
+            1401,
+            1879
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 12288,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            1042927279,
+            959994059,
+            803702980
+          ],
+          "indexed_evaluations": 458752,
+          "indexed_selection_batch_ns": [
+            2197324,
+            4163503,
+            2108271
+          ],
+          "median_full_eval_batch_ns": 972029417,
+          "median_full_selection_batch_ns": 1879,
+          "median_indexed_eval_batch_ns": 959994059,
+          "median_indexed_selection_batch_ns": 2197324,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "hybrid": {
+          "build_ns": 1791430,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            1601360625,
+            1021751554,
+            1057395210
+          ],
+          "full_evaluations": 524288,
+          "full_selection_batch_ns": [
+            10296,
+            1227,
+            1925
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 12288,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            1180068137,
+            1108227037,
+            1106405528
+          ],
+          "indexed_evaluations": 458752,
+          "indexed_selection_batch_ns": [
+            3204501,
+            2122965,
+            2111405
+          ],
+          "median_full_eval_batch_ns": 1057395210,
+          "median_full_selection_batch_ns": 1925,
+          "median_indexed_eval_batch_ns": 1108227037,
+          "median_indexed_selection_batch_ns": 2122965,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "trie": {
+          "build_ns": 6763403,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            1057847334,
+            1069374194,
+            1824119316
+          ],
+          "full_evaluations": 524288,
+          "full_selection_batch_ns": [
+            10010,
+            1517,
+            3984
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 12288,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            1017012383,
+            1304025580,
+            1328541258
+          ],
+          "indexed_evaluations": 458752,
+          "indexed_selection_batch_ns": [
+            2361269,
+            2381630,
+            2025494
+          ],
+          "median_full_eval_batch_ns": 1069374194,
+          "median_full_selection_batch_ns": 3984,
+          "median_indexed_eval_batch_ns": 1304025580,
+          "median_indexed_selection_batch_ns": 2361269,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        }
+      }
+    },
+    "overlap-32": {
+      "limits": {
+        "max_json_pins": 32,
+        "max_pattern_bytes": 262144,
+        "max_rules": 32,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 32,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 33084,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            11882600,
+            9475788,
+            8347345
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            1651,
+            1220,
+            1740
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 192,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            14162048,
+            8792631,
+            14331556
+          ],
+          "indexed_evaluations": 7168,
+          "indexed_selection_batch_ns": [
+            95473,
+            89165,
+            88497
+          ],
+          "median_full_eval_batch_ns": 9475788,
+          "median_full_selection_batch_ns": 1651,
+          "median_indexed_eval_batch_ns": 14162048,
+          "median_indexed_selection_batch_ns": 89165,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "hybrid": {
+          "build_ns": 30519,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            25023293,
+            10802840,
+            10846818
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            4592,
+            1224,
+            1661
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 192,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            19472217,
+            16571443,
+            10111244
+          ],
+          "indexed_evaluations": 7168,
+          "indexed_selection_batch_ns": [
+            153424,
+            99503,
+            78304
+          ],
+          "median_full_eval_batch_ns": 10846818,
+          "median_full_selection_batch_ns": 1661,
+          "median_indexed_eval_batch_ns": 16571443,
+          "median_indexed_selection_batch_ns": 99503,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "trie": {
+          "build_ns": 20856,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            14648115,
+            9207982,
+            12799331
+          ],
+          "full_evaluations": 8192,
+          "full_selection_batch_ns": [
+            1711,
+            1221,
+            1775
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 192,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            11742721,
+            10245655,
+            12105618
+          ],
+          "indexed_evaluations": 7168,
+          "indexed_selection_batch_ns": [
+            84812,
+            109839,
+            83080
+          ],
+          "median_full_eval_batch_ns": 12799331,
+          "median_full_selection_batch_ns": 1711,
+          "median_indexed_eval_batch_ns": 11742721,
+          "median_indexed_selection_batch_ns": 84812,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        }
+      }
+    },
+    "overlap-512": {
+      "limits": {
+        "max_json_pins": 512,
+        "max_pattern_bytes": 262144,
+        "max_rules": 512,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 512,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 421265,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            169001322,
+            168360281,
+            193967477
+          ],
+          "full_evaluations": 131072,
+          "full_selection_batch_ns": [
+            1810,
+            14019,
+            1798
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 3072,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            219994111,
+            166918525,
+            163137015
+          ],
+          "indexed_evaluations": 114688,
+          "indexed_selection_batch_ns": [
+            500683,
+            483691,
+            488041
+          ],
+          "median_full_eval_batch_ns": 169001322,
+          "median_full_selection_batch_ns": 1810,
+          "median_indexed_eval_batch_ns": 166918525,
+          "median_indexed_selection_batch_ns": 488041,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "hybrid": {
+          "build_ns": 522614,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            201495557,
+            270419047,
+            173603362
+          ],
+          "full_evaluations": 131072,
+          "full_selection_batch_ns": [
+            22803,
+            1324,
+            1859
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 3072,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            265915804,
+            257020273,
+            162726422
+          ],
+          "indexed_evaluations": 114688,
+          "indexed_selection_batch_ns": [
+            1850566,
+            580470,
+            440786
+          ],
+          "median_full_eval_batch_ns": 201495557,
+          "median_full_selection_batch_ns": 1859,
+          "median_indexed_eval_batch_ns": 257020273,
+          "median_indexed_selection_batch_ns": 580470,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        },
+        "trie": {
+          "build_ns": 367594,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            176526604,
+            169085100,
+            195983980
+          ],
+          "full_evaluations": 131072,
+          "full_selection_batch_ns": [
+            1773,
+            1238,
+            1851
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 0,
+            "pattern_bytes": 3072,
+            "sources": 1,
+            "states": 7
+          },
+          "indexed_eval_batch_ns": [
+            165947745,
+            154408635,
+            197978270
+          ],
+          "indexed_evaluations": 114688,
+          "indexed_selection_batch_ns": [
+            467860,
+            506885,
+            680392
+          ],
+          "median_full_eval_batch_ns": 176526604,
+          "median_full_selection_batch_ns": 1773,
+          "median_indexed_eval_batch_ns": 165947745,
+          "median_indexed_selection_batch_ns": 506885,
+          "outcomes": {
+            "ambiguous_parser": 224,
+            "unknown_format": 32
+          },
+          "used_index_rows": 256
+        }
+      }
+    },
+    "varied-128": {
+      "limits": {
+        "max_json_pins": 128,
+        "max_pattern_bytes": 262144,
+        "max_rules": 128,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 128,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 152776,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            4678423,
+            6560436,
+            4179883
+          ],
+          "full_evaluations": 30720,
+          "full_selection_batch_ns": [
+            20952,
+            1149,
+            1186
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 32,
+            "pattern_bytes": 928,
+            "sources": 1,
+            "states": 224
+          },
+          "indexed_eval_batch_ns": [
+            1125123,
+            1279061,
+            952462
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            116730,
+            63650,
+            45709
+          ],
+          "median_full_eval_batch_ns": 4678423,
+          "median_full_selection_batch_ns": 1186,
+          "median_indexed_eval_batch_ns": 1125123,
+          "median_indexed_selection_batch_ns": 63650,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "hybrid": {
+          "build_ns": 360476,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            3720927,
+            4309645,
+            3668508
+          ],
+          "full_evaluations": 30720,
+          "full_selection_batch_ns": [
+            1161,
+            1146,
+            1162
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 32,
+            "pattern_bytes": 928,
+            "sources": 1,
+            "states": 225
+          },
+          "indexed_eval_batch_ns": [
+            868140,
+            946059,
+            842445
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            45712,
+            65205,
+            54922
+          ],
+          "median_full_eval_batch_ns": 3720927,
+          "median_full_selection_batch_ns": 1161,
+          "median_indexed_eval_batch_ns": 868140,
+          "median_indexed_selection_batch_ns": 54922,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "trie": {
+          "build_ns": 220512,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            4379681,
+            5306479,
+            5462618
+          ],
+          "full_evaluations": 30720,
+          "full_selection_batch_ns": [
+            1344,
+            1165,
+            1413
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 32,
+            "pattern_bytes": 352,
+            "sources": 1,
+            "states": 87
+          },
+          "indexed_eval_batch_ns": [
+            3521982,
+            5692209,
+            4316899
+          ],
+          "indexed_evaluations": 15472,
+          "indexed_selection_batch_ns": [
+            110506,
+            196292,
+            154000
+          ],
+          "median_full_eval_batch_ns": 5306479,
+          "median_full_selection_batch_ns": 1344,
+          "median_indexed_eval_batch_ns": 4316899,
+          "median_indexed_selection_batch_ns": 154000,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        }
+      }
+    },
+    "varied-2048": {
+      "limits": {
+        "max_json_pins": 2048,
+        "max_pattern_bytes": 262144,
+        "max_rules": 2048,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 2048,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 3244421,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            61382707,
+            57917893,
+            62714520
+          ],
+          "full_evaluations": 491520,
+          "full_selection_batch_ns": [
+            1215,
+            1157,
+            1281
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 512,
+            "pattern_bytes": 14848,
+            "sources": 1,
+            "states": 3263
+          },
+          "indexed_eval_batch_ns": [
+            1392075,
+            1209692,
+            1143829
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            102075,
+            75011,
+            142814
+          ],
+          "median_full_eval_batch_ns": 61382707,
+          "median_full_selection_batch_ns": 1215,
+          "median_indexed_eval_batch_ns": 1209692,
+          "median_indexed_selection_batch_ns": 102075,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "hybrid": {
+          "build_ns": 3973305,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            101975598,
+            61711476,
+            83898811
+          ],
+          "full_evaluations": 491520,
+          "full_selection_batch_ns": [
+            1446,
+            1162,
+            14389
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 512,
+            "pattern_bytes": 14848,
+            "sources": 1,
+            "states": 3264
+          },
+          "indexed_eval_batch_ns": [
+            1426824,
+            1091949,
+            1321736
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            68576,
+            95563,
+            84237
+          ],
+          "median_full_eval_batch_ns": 83898811,
+          "median_full_selection_batch_ns": 1446,
+          "median_indexed_eval_batch_ns": 1321736,
+          "median_indexed_selection_batch_ns": 84237,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "trie": {
+          "build_ns": 6236359,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            83989811,
+            73536413,
+            75343763
+          ],
+          "full_evaluations": 491520,
+          "full_selection_batch_ns": [
+            1844,
+            1212,
+            1882
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 512,
+            "pattern_bytes": 5632,
+            "sources": 1,
+            "states": 1260
+          },
+          "indexed_eval_batch_ns": [
+            54837705,
+            45543161,
+            42223652
+          ],
+          "indexed_evaluations": 245872,
+          "indexed_selection_batch_ns": [
+            872881,
+            1385260,
+            1038326
+          ],
+          "median_full_eval_batch_ns": 75343763,
+          "median_full_selection_batch_ns": 1844,
+          "median_indexed_eval_batch_ns": 45543161,
+          "median_indexed_selection_batch_ns": 1038326,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        }
+      }
+    },
+    "varied-32": {
+      "limits": {
+        "max_json_pins": 32,
+        "max_pattern_bytes": 262144,
+        "max_rules": 32,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 32,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 62017,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            1784641,
+            1624671,
+            1581551
+          ],
+          "full_evaluations": 7680,
+          "full_selection_batch_ns": [
+            1273,
+            1144,
+            1168
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 8,
+            "pattern_bytes": 232,
+            "sources": 1,
+            "states": 72
+          },
+          "indexed_eval_batch_ns": [
+            1000957,
+            1458276,
+            966432
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            42537,
+            42715,
+            41597
+          ],
+          "median_full_eval_batch_ns": 1624671,
+          "median_full_selection_batch_ns": 1168,
+          "median_indexed_eval_batch_ns": 1000957,
+          "median_indexed_selection_batch_ns": 42537,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "hybrid": {
+          "build_ns": 38983,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            1846896,
+            1565620,
+            1774457
+          ],
+          "full_evaluations": 7680,
+          "full_selection_batch_ns": [
+            1166,
+            1149,
+            1167
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 8,
+            "pattern_bytes": 232,
+            "sources": 1,
+            "states": 73
+          },
+          "indexed_eval_batch_ns": [
+            912048,
+            1033274,
+            850462
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            41046,
+            41256,
+            39714
+          ],
+          "median_full_eval_batch_ns": 1774457,
+          "median_full_selection_batch_ns": 1166,
+          "median_indexed_eval_batch_ns": 912048,
+          "median_indexed_selection_batch_ns": 41046,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "trie": {
+          "build_ns": 61668,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            1874327,
+            1899263,
+            1544014
+          ],
+          "full_evaluations": 7680,
+          "full_selection_batch_ns": [
+            1256,
+            1140,
+            1175
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 8,
+            "pattern_bytes": 88,
+            "sources": 1,
+            "states": 28
+          },
+          "indexed_eval_batch_ns": [
+            1746434,
+            1465166,
+            1544669
+          ],
+          "indexed_evaluations": 3952,
+          "indexed_selection_batch_ns": [
+            62452,
+            55250,
+            54981
+          ],
+          "median_full_eval_batch_ns": 1874327,
+          "median_full_selection_batch_ns": 1175,
+          "median_indexed_eval_batch_ns": 1544669,
+          "median_indexed_selection_batch_ns": 55250,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        }
+      }
+    },
+    "varied-512": {
+      "limits": {
+        "max_json_pins": 512,
+        "max_pattern_bytes": 262144,
+        "max_rules": 512,
+        "max_scan_bytes": 4096,
+        "max_states": 131072
+      },
+      "rounds": 3,
+      "rows": 256,
+      "rule_count": 512,
+      "selection_repeats_per_round": 16,
+      "strategies": {
+        "aho": {
+          "build_ns": 5883005,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            16059991,
+            15773481,
+            17776039
+          ],
+          "full_evaluations": 122880,
+          "full_selection_batch_ns": [
+            1544,
+            1157,
+            4049
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 128,
+            "pattern_bytes": 3712,
+            "sources": 1,
+            "states": 831
+          },
+          "indexed_eval_batch_ns": [
+            1167936,
+            1168344,
+            1535133
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            72898,
+            78479,
+            80576
+          ],
+          "median_full_eval_batch_ns": 16059991,
+          "median_full_selection_batch_ns": 1544,
+          "median_indexed_eval_batch_ns": 1168344,
+          "median_indexed_selection_batch_ns": 78479,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "hybrid": {
+          "build_ns": 538954,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            14528969,
+            15383063,
+            16883149
+          ],
+          "full_evaluations": 122880,
+          "full_selection_batch_ns": [
+            1646,
+            1201,
+            1396
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 128,
+            "pattern_bytes": 3712,
+            "sources": 1,
+            "states": 832
+          },
+          "indexed_eval_batch_ns": [
+            1911976,
+            2418173,
+            1625413
+          ],
+          "indexed_evaluations": 208,
+          "indexed_selection_batch_ns": [
+            82309,
+            55977,
+            93243
+          ],
+          "median_full_eval_batch_ns": 15383063,
+          "median_full_selection_batch_ns": 1396,
+          "median_indexed_eval_batch_ns": 1911976,
+          "median_indexed_selection_batch_ns": 82309,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        },
+        "trie": {
+          "build_ns": 464256,
+          "exact_parity": true,
+          "full_eval_batch_ns": [
+            13726331,
+            27968694,
+            30160626
+          ],
+          "full_evaluations": 122880,
+          "full_selection_batch_ns": [
+            1831,
+            1223,
+            34768
+          ],
+          "index": {
+            "disabled_sources": 0,
+            "json_pins": 128,
+            "pattern_bytes": 1408,
+            "sources": 1,
+            "states": 321
+          },
+          "indexed_eval_batch_ns": [
+            16573322,
+            42167286,
+            36065012
+          ],
+          "indexed_evaluations": 61552,
+          "indexed_selection_batch_ns": [
+            449679,
+            433326,
+            993532
+          ],
+          "median_full_eval_batch_ns": 27968694,
+          "median_full_selection_batch_ns": 1831,
+          "median_indexed_eval_batch_ns": 36065012,
+          "median_indexed_selection_batch_ns": 449679,
+          "outcomes": {
+            "parser_error": 16,
+            "unique_match": 192,
+            "unknown_format": 48
+          },
+          "used_index_rows": 240
+        }
+      }
+    }
+  },
+  "format": "ares.experiment.native-candidate-index/1",
+  "operational_ir_rule_ceiling": 32,
+  "profile": "release-test-only"
+}
