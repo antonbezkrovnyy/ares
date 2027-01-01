@@ -1,0 +1,364 @@
+{
+  "artifact": {
+    "normalizers": [
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "time",
+            "mapping": {
+              "offset": "+02:00"
+            },
+            "name": "event_time",
+            "operation": "syslog-year-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "action",
+            "mapping": {
+              "allow": "allow",
+              "drop": "drop"
+            },
+            "name": "action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "src_ip",
+            "mapping": {},
+            "name": "src",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "dst_ip",
+            "mapping": {},
+            "name": "dst",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "src_port",
+            "mapping": {},
+            "name": "src_port",
+            "operation": "uint-port",
+            "required": true,
+            "type": "integer",
+            "unit": null
+          },
+          {
+            "capture": "dst_port",
+            "mapping": {},
+            "name": "dst_port",
+            "operation": "uint-port",
+            "required": true,
+            "type": "integer",
+            "unit": null
+          },
+          {
+            "capture": "hits",
+            "mapping": {},
+            "name": "hits",
+            "operation": "uint-count",
+            "required": true,
+            "type": "integer",
+            "unit": null
+          }
+        ],
+        "parser": {
+          "digest": "226f0d06e4520dcff318e91f3d330aef3e8e2d85152b5c3d51834927b16abe1c",
+          "id": "synthetic.net.parser.template",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "1cf185c333535fa88e3930d83f9966bed342b79abfab16c6d9c45aff1d7ecb4e",
+          "id": "synthetic.net.norm.template",
+          "version": "1.0.0"
+        }
+      }
+    ],
+    "parsers": [
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "priority",
+            "name": "priority",
+            "required": true
+          },
+          {
+            "key": "time",
+            "name": "time",
+            "required": true
+          },
+          {
+            "key": "host",
+            "name": "host",
+            "required": true
+          },
+          {
+            "key": "severity",
+            "name": "severity",
+            "required": true
+          },
+          {
+            "key": "policy",
+            "name": "policy",
+            "required": true
+          },
+          {
+            "key": "action",
+            "name": "action",
+            "required": true
+          },
+          {
+            "key": "proto",
+            "name": "proto",
+            "required": true
+          },
+          {
+            "key": "src_zone",
+            "name": "src_zone",
+            "required": true
+          },
+          {
+            "key": "src_ip",
+            "name": "src_ip",
+            "required": true
+          },
+          {
+            "key": "src_port",
+            "name": "src_port",
+            "required": true
+          },
+          {
+            "key": "dst_zone",
+            "name": "dst_zone",
+            "required": true
+          },
+          {
+            "key": "dst_ip",
+            "name": "dst_ip",
+            "required": true
+          },
+          {
+            "key": "dst_port",
+            "name": "dst_port",
+            "required": true
+          },
+          {
+            "key": "hits",
+            "name": "hits",
+            "required": true
+          },
+          {
+            "key": "status",
+            "name": "status",
+            "required": true
+          },
+          {
+            "key": "tag",
+            "name": "tag",
+            "required": true
+          }
+        ],
+        "codec": "literal-template",
+        "discriminators": {},
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "226f0d06e4520dcff318e91f3d330aef3e8e2d85152b5c3d51834927b16abe1c",
+          "id": "synthetic.net.parser.template",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.net.template",
+        "template": {
+          "parts": [
+            {
+              "key": "priority",
+              "literal": "<",
+              "mode": "uint",
+              "words": 1
+            },
+            {
+              "key": "time",
+              "literal": ">",
+              "mode": "words",
+              "words": 4
+            },
+            {
+              "key": "host",
+              "literal": " ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "severity",
+              "literal": " : NET-OBS-",
+              "mode": "uint",
+              "words": 1
+            },
+            {
+              "key": "policy",
+              "literal": "-42: flow ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "action",
+              "literal": " ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "proto",
+              "literal": " ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "src_zone",
+              "literal": " ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "src_ip",
+              "literal": "/",
+              "mode": "ipv4",
+              "words": 1
+            },
+            {
+              "key": "src_port",
+              "literal": "(",
+              "mode": "uint",
+              "words": 1
+            },
+            {
+              "key": "dst_zone",
+              "literal": ") -> ",
+              "mode": "token",
+              "words": 1
+            },
+            {
+              "key": "dst_ip",
+              "literal": "/",
+              "mode": "ipv4",
+              "words": 1
+            },
+            {
+              "key": "dst_port",
+              "literal": "(",
+              "mode": "uint",
+              "words": 1
+            },
+            {
+              "key": "hits",
+              "literal": ") count ",
+              "mode": "uint",
+              "words": 1
+            },
+            {
+              "key": "status",
+              "literal": " ",
+              "mode": "words",
+              "words": 2
+            },
+            {
+              "key": "tag",
+              "literal": " [",
+              "mode": "hex",
+              "words": 1
+            }
+          ],
+          "suffix": "]"
+        }
+      }
+    ],
+    "taxonomies": [
+      {
+        "class_id": "traffic.allowed",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "allow",
+          "field": "action"
+        },
+        "core": {
+          "action": "action",
+          "event_time": "event_time",
+          "object": "dst",
+          "subject": "src"
+        },
+        "module": {
+          "fields": [
+            {
+              "field": "src_port",
+              "name": "src_port",
+              "required": true,
+              "type": "integer",
+              "unit": null
+            },
+            {
+              "field": "dst_port",
+              "name": "dst_port",
+              "required": true,
+              "type": "integer",
+              "unit": null
+            },
+            {
+              "field": "hits",
+              "name": "hits",
+              "required": true,
+              "type": "integer",
+              "unit": null
+            }
+          ],
+          "id": "network",
+          "version": "1.0.0"
+        },
+        "normalization": {
+          "digest": "1cf185c333535fa88e3930d83f9966bed342b79abfab16c6d9c45aff1d7ecb4e",
+          "id": "synthetic.net.norm.template",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "1be5fb9cb5fd3ea189627c9fd1bd4fbc28daa2ca9f54a55e23f70b7fa3ffbe7a",
+          "id": "synthetic.net.taxonomy.template",
+          "version": "1.0.0"
+        }
+      }
+    ]
+  },
+  "manifest": {
+    "artifact_digest": "cc8963ed12881f39f410932eb4ec541cc5c496ea093edf126e54eb0c55f3dab8",
+    "bundle_id": "5308005ec4de46cdbe36d8499e7e5551bcce6160e624af622faa027209ae2e3d",
+    "compiler_version": "1.0.0",
+    "examples_digest": "82eb2d1d845d1402691266aac3eea6b9d2a5d8fad3a963829397731157a838bd",
+    "extensions": {
+      "normalization": "1.1.0",
+      "parser": "1.1.0",
+      "taxonomy": "1.0.0"
+    },
+    "format": "ares.ir.manifest/1.0.0",
+    "input_schema": "1.0.0",
+    "ir_version": "1.0.0",
+    "limits": {
+      "max_fields": 32,
+      "max_input_bytes": 4096,
+      "max_rules_per_domain": 32
+    },
+    "output_schema": "1.0.0",
+    "previous_bundle_id": null,
+    "rules_digest": "550bce81505c08b2a1b476c5a53ac5ef46ea22534ec9945c898324ffdaf8ddf9",
+    "runtime_version": "1.0.0",
+    "validation_digest": "57451d1547e5fc23f067d04493d1b9074f47ee44de0c2374389f35d873ba597b",
+    "validator_version": "1.0.0"
+  }
+}

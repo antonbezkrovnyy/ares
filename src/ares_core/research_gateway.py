@@ -166,8 +166,10 @@ def _context_metadata(owner, task_id, supplied):
 def _script_rule(native, env):
     domain = env["view"]["domain"]
     _SHAPE[domain](native)
-    keys = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]["properties"]
-    wire = {k: copy.deepcopy(native[k]) for k in keys}
+    schema = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
+    if domain == "parser":
+        schema = next(arm for arm in schema["anyOf"] if native["codec"] in arm["properties"]["codec"]["enum"])
+    wire = {k: copy.deepcopy(native[k]) for k in schema["properties"]}
     def pairs(mapping):
         return [{"key": key, "value": value} for key, value in mapping.items()]
     if domain == "parser":

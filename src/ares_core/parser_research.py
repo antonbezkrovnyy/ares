@@ -54,8 +54,8 @@ def _int(maximum):
 _SLOT, _BOOL = _int(7), {"type": "boolean"}
 _TARGET = _enum("catalog", "draft")
 _REASON = _enum("missing_sample", "ambiguous", "capture_gap", "unsupported_codec")
-_PROBE = _enum("ordered-kv", "json-object", "unsupported", "unavailable", "over_budget")
-_CODEC = _enum("ordered-kv", "json-object")
+_PROBE = _enum("ordered-kv", "json-object", "literal-template", "unsupported", "unavailable", "over_budget")
+_CODEC = _enum("ordered-kv", "json-object", "literal-template")
 _SLOTS = {"type": "array", "items": _SLOT, "maxItems": 8, "uniqueItems": True}
 _TARGET_SLOT = {"target": _TARGET, "slot": _SLOT}
 _ERRORS = (ParserResearchError, KnowledgeError, SearchError, FeedbackError)

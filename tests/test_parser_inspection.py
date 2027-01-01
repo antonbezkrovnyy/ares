@@ -91,7 +91,7 @@ class ParserInspectionTests(unittest.TestCase):
         def materials(name):
             return [domain.model_material(tid, ref) for tool, ref in rows if tool == "parser." + name]
         cap, = summaries("capabilities")
-        self.assertEqual(cap["formats"], ["ordered-kv", "json-object"])
+        self.assertEqual(cap["formats"], ["ordered-kv", "json-object", "literal-template"])
         self.assertFalse(cap["pipeline_execution"])
         self.assertEqual([x["supported"] for x in summaries("inspect_format")], [True, False])
         self.assertEqual([x["next"] for x in summaries("inspect_format")], ["probe", "request_capability"])

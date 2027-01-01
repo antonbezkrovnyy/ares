@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import ContractError, canonical_json, content_digest, load_json
-from .domains.rules import DomainError, Json, RuleSet, TYPES, ref, require, shape
+from .domains.rules import DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique
 from .domains.validation import VALIDATOR_VERSION, validate_rules
 
 VERSION = "1.0.0"
@@ -18,6 +18,49 @@ MAX_BUNDLE_BYTES = 256 * 1024
 DOMAINS = {"parsers": "parser", "normalizers": "normalization", "taxonomies": "taxonomy"}
 LIMITS = {"max_input_bytes": 4096, "max_rules_per_domain": 32, "max_fields": 32}
 EXTENSIONS = {domain: VERSION for domain in DOMAINS.values()}
+TEMPLATE_EXTENSION = NORMALIZATION_EXTENSION = "1.1.0"
+PARSER_PREVIEW = "ares.ir.parser-preview/1.0.0"
+EXTENDED_NORMALIZATION = frozenset({"uint-port", "uint-count", "syslog-year-timestamp"})
+
+
+def _parser_extension(parsers: list[Json]) -> str:
+    return TEMPLATE_EXTENSION if any(p["codec"] == "literal-template" for p in parsers) else VERSION
+
+
+def _extensions(artifact: Json) -> Json:
+    return {**EXTENSIONS, "parser": _parser_extension(artifact["parsers"]),
+            "normalization": NORMALIZATION_EXTENSION if any(
+                f["operation"] in EXTENDED_NORMALIZATION for n in artifact["normalizers"] for f in n["fields"]
+            ) else VERSION}
+
+
+def _lower_rule(rule: Json) -> Json:
+    return {"ref": ref(rule), **{k: copy.deepcopy(v) for k, v in rule.items() if k not in ("format", "id", "version")}}
+
+
+def compile_parser_preview(parsers: list[Json]) -> Json:
+    """A local diagnostic IR for parser-only execution; never a bundle or admission.
+
+    No controls are claimed, no normalization, taxonomy, activation or publication.
+    Exact Parser shape and source digest remain verifiable by the Rust command.
+    """
+    try:
+        require(type(parsers) is list and 0 < len(parsers) <= LIMITS["max_rules_per_domain"], "preview.bounds")
+        require(len(canonical_json(parsers)) <= 128 * 1024, "preview.bounds")
+        parsers = copy.deepcopy(parsers)
+        for p in parsers:
+            parser_shape(p)
+            require(p["capture_schema"] == VERSION, "ir.capture_schema")
+        unique(parsers, "id")
+        artifact = [_lower_rule(p) for p in parsers]
+        preview = {"format": PARSER_PREVIEW, "parser_extension": _parser_extension(artifact),
+                   "rules_digest": content_digest(parsers), "artifact_digest": content_digest(artifact), "parsers": artifact}
+        require(len(canonical_json(preview)) <= MAX_BUNDLE_BYTES, "preview.bounds")
+        return preview
+    except DomainError:
+        raise
+    except (TypeError, KeyError, ValueError, RecursionError, OverflowError, AttributeError):
+        raise DomainError("preview.invalid") from None
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -34,7 +77,7 @@ def _lower(rules: RuleSet) -> Json:
     for key, domain in DOMAINS.items():
         result[key] = []
         for rule in rules.to_dict()[key]:
-            ir = {"ref": ref(rule), **{k: v for k, v in rule.items() if k not in ("format", "id", "version")}}
+            ir = _lower_rule(rule)
             if domain in ("parser", "normalization"):
                 require(ir["capture_schema"] == VERSION, "ir.capture_schema")
             if domain == "normalization":
@@ -83,13 +126,14 @@ def validate_bundle(bundle: Json) -> Json:
                  "examples_digest validation_digest validator_version artifact_digest limits extensions previous_bundle_id")
         require(m["format"] == MANIFEST_FORMAT and all(m[k] == VERSION for k in (
             "compiler_version", "ir_version", "runtime_version", "input_schema", "output_schema")), "ir.version")
-        require(m["validator_version"] == VALIDATOR_VERSION and m["extensions"] == EXTENSIONS, "ir.version")
+        require(m["validator_version"] == VALIDATOR_VERSION, "ir.version")
         require(canonical_json(m["limits"]) == canonical_json(LIMITS), "ir.limits")
         require(all(_digest(m[k]) for k in ("bundle_id", "rules_digest", "examples_digest", "validation_digest", "artifact_digest"))
                 and _predecessor(m["previous_bundle_id"]), "ir.digest")
         require(content_digest({k: v for k, v in m.items() if k != "bundle_id"}) == m["bundle_id"], "ir.bundle_digest")
         require(content_digest(bundle["artifact"]) == m["artifact_digest"], "ir.artifact_digest")
         rules = _raise_source(bundle["artifact"])
+        require(m["extensions"] == _extensions(bundle["artifact"]), "ir.version")
         require(rules.digest == m["rules_digest"], "ir.rules_digest")
         require(canonical_json(_lower(rules)) == canonical_json(bundle["artifact"]), "ir.artifact")
         return copy.deepcopy(bundle)
@@ -136,7 +180,7 @@ def compile_bundle(rules: RuleSet, examples: list[Json], *, previous_bundle_id: 
             "rules_digest": rules.digest, "examples_digest": report["examples_digest"],
             "validation_digest": content_digest(report), "validator_version": VALIDATOR_VERSION,
             "artifact_digest": content_digest(artifact), "limits": copy.deepcopy(LIMITS),
-            "extensions": copy.deepcopy(EXTENSIONS), "previous_bundle_id": previous_bundle_id,
+            "extensions": _extensions(artifact), "previous_bundle_id": previous_bundle_id,
         }
         manifest["bundle_id"] = content_digest(manifest)
         return validate_bundle({"manifest": manifest, "artifact": artifact})

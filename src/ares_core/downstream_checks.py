@@ -6,7 +6,7 @@ from copy import deepcopy
 from .contracts import canonical_json, content_digest, validate_contract
 from .contracts_schema import MAX_INT
 from .domains import classify, normalize
-from .domains.rules import (TYPES, DomainError, RuleSet, normalization_shape, parser_shape,
+from .domains.rules import (TYPES, DomainError, RuleSet, normalization_shape, normalization_field_shape, parser_shape,
                             ref, require, taxonomy_shape, token, version)
 
 DOMAINS = {"normalization": "parser", "taxonomy": "normalization"}
@@ -22,7 +22,7 @@ REASONS = {"missing", "empty", "null", "type", "range", "invalid", "unknown_enum
 MAX_CANDIDATE_DIAGNOSTICS = 32
 CANDIDATE_DIAGNOSTIC_CODES = frozenset({
     "candidate.fields", "candidate.field_missing", "candidate.field_extra",
-    "candidate.capture", "candidate.type", "candidate.unit", "candidate.required",
+    "candidate.capture", "candidate.type", "candidate.unit", "candidate.required", "candidate.operation",
     "candidate.dictionary", "candidate.class", "candidate.condition",
     "candidate.roles", "candidate.module", "candidate.module_field",
     "candidate.module_order", "candidate.invalid_contract", "candidate.incompatible",
@@ -92,10 +92,15 @@ def candidate_diagnostics(owner, rule, upstream, cat, *, visible_fields=()):
                     add("candidate.unit", name)
                 if f["required"] != spec["required"]:
                     add("candidate.required", name)
+                pinned = spec.get("operation")
+                if pinned is not None and f["operation"] != pinned:
+                    add("candidate.operation", name)
+                if pinned is not None and f["mapping"] != spec["mapping"]:
+                    add("candidate.dictionary", name)
                 if name == enum["field"]:
                     if f["operation"] != "enum" or f["mapping"] != enum["mapping"]:
                         add("candidate.dictionary", name)
-                elif f["operation"] == "enum":
+                elif f["operation"] in {"enum", "syslog-year-timestamp"} and pinned != f["operation"]:
                     add("candidate.dictionary", name)
         elif owner == "taxonomy":
             cls, mod = cat["class"], cat["module"]
@@ -209,10 +214,17 @@ def _many(rows, limit=32, *, empty=False):
     return rows
 
 
-def _fields(fields, columns):
+def _fields(fields, columns, *, owner_operations=False):
     _many(fields)
     for row in fields:
-        _shape(row, *columns.split())
+        # A generic exact operation/parameter contract is optional; existing
+        # capability catalogs stay unchanged. Explicit contextual transforms
+        # (including source timezone) are never inferred from type alone.
+        pinned = owner_operations and type(row) is dict and "operation" in row
+        _shape(row, *columns.split(), *(("operation", "mapping") if pinned else ()))
+        if pinned:
+            normalization_field_shape({k: row[k] for k in ("name","capture","operation","required","unit","mapping")})
+            require(TYPES[row["operation"]] == row["type"], "catalog.operation")
         for key in ("field", "capture", "name"):
             if key in row:
                 require(token(row[key]), "catalog.field")
@@ -230,13 +242,16 @@ def check_catalog(owner, docs):
         cap, enum = cat["capabilities"], cat["enum"]
         _shape(cap, "format", "family", "fields")
         require(cap["format"] == "ares.research.capability/1.0.0", "catalog.format")
-        _fields(cap["fields"], "name capture type unit required")
+        _fields(cap["fields"], "name capture type unit required", owner_operations=True)
         _shape(enum, "format", "family", "field", "mapping")
         require(enum["format"] == "ares.research.dictionary/1.0.0"
                 and enum["field"] in {f["name"] for f in cap["fields"] if f["type"] == "string"}
                 and type(enum["mapping"]) is dict and 0 < len(enum["mapping"]) <= 32
                 and all(type(k) is str and 0 < len(k) <= 128 and token(v)
                         for k, v in enum["mapping"].items()), "catalog.enum")
+        primary = next(f for f in cap["fields"] if f["name"] == enum["field"])
+        require("operation" not in primary or (primary["operation"] == "enum" and primary["mapping"] == enum["mapping"]),
+                "catalog.operation")
     else:
         require(set(cat) == {"class", "module"}, "catalog.invalid")
         cls, mod = cat["class"], cat["module"]
@@ -324,10 +339,14 @@ def candidate_view(owner, rule, upstream, parser, cat):
             require(f["capture"] in available and f["capture"] == spec["capture"], "candidate.capture")
             require(TYPES[f["operation"]] == spec["type"] and f["unit"] == spec["unit"]
                     and f["required"] == spec["required"], "candidate.type")
+            pinned = spec.get("operation")
+            if pinned is not None:
+                require(f["operation"] == pinned, "candidate.operation")
+                require(f["mapping"] == spec["mapping"], "candidate.dictionary")
             if f["name"] == enum["field"]:
                 require(f["operation"] == "enum" and f["mapping"] == enum["mapping"], "candidate.dictionary")
-            else:
-                require(f["operation"] != "enum", "candidate.dictionary")
+            elif f["operation"] in {"enum", "syslog-year-timestamp"}:
+                require(pinned == f["operation"], "candidate.dictionary")
         return _Stage(parser, rule)
     cls, mod = cat["class"], cat["module"]
     require(rule["class_id"] == cls["id"] and rule["class_version"] == cls["version"]
@@ -341,7 +360,7 @@ def candidate_view(owner, rule, upstream, parser, cat):
 def _path(parser, capture):
     f = next((x for x in parser["captures"] if x["name"] == capture), None)
     require(f is not None, "observation.capture")
-    return ("/" if parser["codec"] == "json-object" else "token:") + f["key"]
+    return {"json-object":"/", "ordered-kv":"token:", "literal-template":"template:"}[parser["codec"]] + f["key"]
 
 
 def _value_ok(typ, value):
@@ -383,6 +402,8 @@ def _normalized_view(obs, n, p):
                 v["unit"] == f["unit"] and _value_ok(v["type"], v["value"]), "observation.lineage_or_type")
         if f["operation"] == "enum":
             require(v["value"] in f["mapping"].values(), "observation.dictionary")
+        if f["operation"] == "uint-port":
+            require(v["value"] <= 65535, "observation.lineage_or_type")
         result[k] = {key: v[key] for key in ("value", "type", "unit")}
         result[k].update(capture=lin["capture"], operation=lin["operation"])
     return result

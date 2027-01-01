@@ -186,6 +186,14 @@ def probe_format(raw: str | None) -> dict:
             and len({p.partition("=")[0] for p in parts[1:]}) == len(parts) - 1
             and not raw.lstrip().startswith(("{", "["))):
         return {"format": "ordered-kv", "fields": len(parts), "bytes": len(data)}
+    # Conservative structural hint, not a universal syslog decoder or a
+    # candidate rule. A printable PRI-prefixed record can be investigated by
+    # literal-template; the owner still must prove every boundary and capture.
+    if raw.startswith("<") and all(" " <= ch <= "~" for ch in raw):
+        end = raw.find(">", 1, 5)
+        pri = raw[1:end] if end > 0 else ""
+        if pri and all("0" <= c <= "9" for c in pri) and int(pri) <= 191 and end + 1 < len(raw):
+            return {"format": "literal-template", "fields": min(MAX_FIELDS, len(raw.split())), "bytes": len(data)}
     return {"format": "unsupported", "fields": 0, "bytes": len(data)}
 
 

@@ -32,7 +32,7 @@ _KINDS = {
     "normalization": ("field", "capability", "lookup", "operation", "source", "profile"),
     "taxonomy": ("field", "class", "role", "module", "module_field", "source", "profile"),
 }
-_OPS = ("nonempty-string", "utc-timestamp", "uint-bytes", "enum")
+_OPS = ("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum")
 _OUTCOMES = ("normalized", "classified", "normalization_error", "taxonomy_error", "incompatible")
 
 
@@ -141,8 +141,11 @@ def _kind_rows(owner, kind, up, cat):
 
 
 def _compatible(field, enum, op):
-    return (TYPES[op] == field["type"] and ("bytes" if op == "uint-bytes" else None) == field["unit"]
-            and (op == "enum") == (field["name"] == enum["field"]))
+    if TYPES[op] != field["type"] or ("bytes" if op == "uint-bytes" else None) != field["unit"]:
+        return False
+    if "operation" in field:
+        return op == field["operation"]
+    return (op == "enum") == (field["name"] == enum["field"]) and op != "syslog-year-timestamp"
 
 
 def _case(owner, stage, cat):
@@ -209,12 +212,16 @@ has just re-read all exact resources and may choose to withhold all projections.
         c = stage["captures"].get(field["capture"], {"state": "missing"})
         compatible = _compatible(field, enum, op)
         value = None
-        if op == "enum" and enum["field"] != field["name"]:
+        pinned = field.get("operation") == op
+        if op == "enum" and enum["field"] != field["name"] and not pinned:
             reason = "unavailable"   # never fabricate a dictionary for another field
+        elif op == "syslog-year-timestamp" and not pinned:
+            reason = "unavailable"   # no authoritative source-offset contract
         elif c["state"] == "missing":
             reason = "missing"
         else:
-            value, reason = _transform(c["value"], {"operation": op, "mapping": enum["mapping"] if op == "enum" else {}})
+            mapping = field["mapping"] if pinned else enum["mapping"] if op == "enum" else {}
+            value, reason = _transform(c["value"], {"operation": op, "mapping": mapping})
         data = {"status": reason or "ok", "passed": reason is None, "compatible": compatible}
         material = {"field": field["name"], "capture": field["capture"], "path": c.get("path"),
                     "operation": op, "output_type": TYPES[op], "observed_input": deepcopy(c),

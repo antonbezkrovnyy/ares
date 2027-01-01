@@ -1,0 +1,178 @@
+[
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "allow",
+        "class": "traffic.allowed",
+        "event_time": "2024-03-04T03:06:07Z",
+        "object": "198.51.100.2",
+        "subject": "192.0.2.1"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "dst_port": 443,
+            "hits": 2,
+            "src_port": 120
+          },
+          "id": "network",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "template-1",
+    "observation_id": "00000000-0000-4000-8000-000000000001",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy allow tcp outside/192.0.2.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "allow",
+        "class": "traffic.allowed",
+        "event_time": "2024-12-31T22:10:01Z",
+        "object": "198.51.100.255",
+        "subject": "203.0.113.0"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "dst_port": 65535,
+            "hits": 9007199254740991,
+            "src_port": 0
+          },
+          "id": "network",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "template-2",
+    "observation_id": "00000000-0000-4000-8000-000000000002",
+    "raw": "<131>Jan 1 2025 00:10:01 192.0.2.20 : NET-OBS-6-42: flow second-policy allow udp north/203.0.113.0(0) -> south/198.51.100.255(65535) count 9007199254740991 last seen [0x0]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "template-3",
+    "observation_id": "00000000-0000-4000-8000-000000000003",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy allow tcp outside/192.0.2.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC] tail",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "template-4",
+    "observation_id": "00000000-0000-4000-8000-000000000004",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-43: flow test-policy allow tcp outside/192.0.2.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "template-5",
+    "observation_id": "00000000-0000-4000-8000-000000000005",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy allow tcp outside/192.0.02.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.dst_port.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "template-6",
+    "observation_id": "00000000-0000-4000-8000-000000000006",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy allow tcp outside/192.0.2.1(120) -> inside/198.51.100.2(65536) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.event_time.invalid"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "template-7",
+    "observation_id": "00000000-0000-4000-8000-000000000007",
+    "raw": "<134>Feb  31 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy allow tcp outside/192.0.2.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "template-8",
+    "observation_id": "00000000-0000-4000-8000-000000000008",
+    "raw": "<134>Mar  4 2024 05:06:07 192.0.2.10 : NET-OBS-6-42: flow test-policy drop tcp outside/192.0.2.1(120) -> inside/198.51.100.2(443) count 2 first seen [0xAbC]",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.net.template"
+  }
+]

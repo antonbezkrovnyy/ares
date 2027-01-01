@@ -80,11 +80,18 @@ _PAIR = _object(key=_STRING, value=_STRING)
 # arrays of pairs, then deterministically translated to the unchanged F05 format.
 # Identity, version and immutable upstream pins are supplied locally, not guessed.
 _SCHEMAS = {
-    "parser": _object(codec=_enum("json-object", "ordered-kv"), max_bytes=_INT,
-                      discriminators=_array(_PAIR),
-                      captures=_array(_object(name=_STRING, key=_STRING, required=_BOOL))),
+    "parser": {"anyOf": [
+        _object(codec=_enum("json-object", "ordered-kv"), max_bytes=_INT,
+                discriminators=_array(_PAIR),
+                captures=_array(_object(name=_STRING, key=_STRING, required=_BOOL))),
+        _object(codec=_enum("literal-template"), max_bytes=_INT,
+                discriminators=_array(_PAIR),
+                captures=_array(_object(name=_STRING, key=_STRING, required=_BOOL)),
+                template=_object(parts=_array(_object(literal=_STRING, key=_STRING,
+                    mode=_enum("token", "uint", "ipv4", "hex", "words"), words=_INT)), suffix=_STRING))
+    ]},
     "normalization": _object(fields=_array(_object(name=_STRING, capture=_STRING,
-        operation=_enum("nonempty-string", "utc-timestamp", "uint-bytes", "enum"),
+        operation=_enum("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"),
         required=_BOOL, unit={"type": ["string", "null"], "enum": ["bytes", None]},
         mapping=_array(_PAIR)))),
     "taxonomy": _object(class_id=_STRING, class_version=_STRING,
@@ -127,16 +134,26 @@ _DOMAIN_INSTRUCTIONS = {
         "must be present. For ordered-kv the discriminators array must be empty. For json-object the "
         "discriminators array must contain literal key/value pairs, disjoint from captured keys. "
         "max_bytes is an integer from 1 through 4096. Each capture has name, key and required boolean. "
+        "For literal-template, use empty discriminators, all required captures, ordered template.parts "
+        "matching every capture key exactly. Each part is literal (exact printable ASCII prefix), key, "
+        "mode (token, uint, ipv4, hex, words), words (1 for nonwords; 2..32 for words). "
+        "A final literal suffix must match exactly; nonwords consume to the first next literal, "
+        "words consume a fixed number of words with internal ASCII spaces. No regex, optional captures "
+        "or backtracking. Preserve raw ASCII text; delimiters must be justified by observed evidence. "
         "Capture names and keys must each be unique. Preserve raw string values; conversion, ranges and "
         "timestamp/operation semantics belong downstream, not in parser."
     ),
     "normalization": (
         "Each normalized field has name, capture, operation, required, unit and mapping. Bind capture to "
         "a name in the supplied upstream Parser rule. Operations are nonempty-string (preserves identifier), "
-        "utc-timestamp (explicit offset required), uint-bytes (nonnegative canonical integer in bytes), "
-        "or enum (closed string vocabulary). Use unit=bytes only for uint-bytes, null otherwise. "
-        "mapping is an array of distinct key/value objects for enum (source spelling to canonical value), "
-        "and an empty array for other operations. Never fill missing values."
+        "utc-timestamp (explicit offset in captured input), syslog-year-timestamp (English month/day/year/time "
+        "with an explicit owner-provisioned numeric source offset), uint-bytes (nonnegative canonical "
+        "integer in bytes), uint-port (canonical integer 0..65535), uint-count (nonnegative canonical "
+        "safe integer), or enum (closed string vocabulary). Use unit=bytes only for uint-bytes, null otherwise. "
+        "mapping is an array of distinct key/value objects for enum (source spelling to canonical value). "
+        "For syslog-year-timestamp mapping contains exactly one pair, key offset and a numeric ±HH:MM value "
+        "specified by the owner source contract. Never guess a timezone, treat absence as UTC, or fill missing values; "
+        "if the owner has not provided an offset, request the missing context. Other operations use an empty mapping."
     ),
     "taxonomy": (
         "Class and module identities/versions come from the owner catalog. The condition has field and equals "

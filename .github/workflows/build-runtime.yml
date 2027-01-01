@@ -1,0 +1,58 @@
+name: Build verified Rust runtime
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/**'
+      - 'schemas/f05/fixtures/**'
+      - 'schemas/f07/fixtures/**'
+      - '.github/workflows/build-runtime.yml'
+
+permissions: {}
+
+jobs:
+  native:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Build and test exact source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          src="$RUNNER_TEMP/native-source"
+          artifact="$RUNNER_TEMP/native-artifact"
+          git init --quiet "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 test --locked --manifest-path runtime/Cargo.toml
+          cargo +1.85.1 build --release --locked --manifest-path runtime/Cargo.toml --bin ares-runtime
+          # Copy only the verified executable and a host-generated identity manifest.
+          mkdir -m 700 "$artifact"
+          install -m 700 runtime/target/release/ares-runtime "$artifact/ares-runtime"
+          python3 - "$artifact" "$GITHUB_SHA" <<'PY'
+          import hashlib, json, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          manifest = {"format": "ares.runtime.build/1", "repository": "antonbezkrovnyy/ares",
+                      "source_commit": sys.argv[2], "rust_toolchain": "1.85.1",
+                      "target": "x86_64-unknown-linux-gnu", "file": "ares-runtime",
+                      "sha256": hashlib.sha256((d / "ares-runtime").read_bytes()).hexdigest()}
+          (d / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+      - name: Retain only executable and source/digest manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ares-runtime-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/native-artifact/ares-runtime
+            ${{ runner.temp }}/native-artifact/manifest.json
+          retention-days: 3
+          if-no-files-found: error

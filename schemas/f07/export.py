@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from ares_core.compiler import (DOMAINS, EXTENSIONS, LIMITS, MANIFEST_FORMAT, VERSION,
-                                compile_bundle)
+                                TEMPLATE_EXTENSION, NORMALIZATION_EXTENSION, PARSER_PREVIEW, compile_bundle)
 from ares_core.domains.rules import RuleSet, TYPES
 from ares_core.contracts import load_json
 
@@ -21,23 +21,24 @@ def schema():
     original = json.loads((F05 / "rules.schema.json").read_text())
     definitions = deepcopy(original["$defs"])
     for name in DOMAINS.values():
-        rule = definitions[name]
-        for key in ("format", "id", "version"):
-            rule["properties"].pop(key)
-            rule["required"].remove(key)
-        rule["properties"]["ref"] = {"$ref": "#/$defs/rule_ref"}
-        rule["required"].append("ref")
-        if name in ("parser", "normalization"):
-            rule["properties"]["capture_schema"] = {"const": VERSION}
+        definition = definitions[name]
+        for rule in definition.get("oneOf", [definition]):
+            for key in ("format", "id", "version"):
+                rule["properties"].pop(key)
+                rule["required"].remove(key)
+            rule["properties"]["ref"] = {"$ref": "#/$defs/rule_ref"}
+            rule["required"].append("ref")
+            if name in ("parser", "normalization"):
+                rule["properties"]["capture_schema"] = {"const": VERSION}
         if name == "normalization":
-            field = rule["properties"]["fields"]["items"]
+            field = definition["properties"]["fields"]["items"]
             field["properties"]["type"] = {"enum": sorted(set(TYPES.values()))}
             field["required"].append("type")
-            field["allOf"] = [
+            field.setdefault("allOf", []).extend([
                 {"if": {"properties": {"operation": {"const": op}}},
                  "then": {"properties": {"type": {"const": typ}}}}
                 for op, typ in TYPES.items()
-            ]
+            ])
     digest = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
     manifest = closed({
         "format": {"const": MANIFEST_FORMAT},
@@ -48,7 +49,9 @@ def schema():
             "bundle_id", "rules_digest", "examples_digest", "validation_digest", "artifact_digest")},
         "previous_bundle_id": {"anyOf": [digest, {"type": "null"}]},
         "limits": {"const": LIMITS},
-        "extensions": {"const": EXTENSIONS},
+        "extensions": {"enum": [{**EXTENSIONS, "parser": p, "normalization": n}
+                                for p in (VERSION, TEMPLATE_EXTENSION)
+                                for n in (VERSION, NORMALIZATION_EXTENSION)]},
     })
     artifact = closed({key: {"type": "array", "minItems": 1, "maxItems": 32,
                             "items": {"$ref": f"#/$defs/{domain}"}}
@@ -66,9 +69,23 @@ def write(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def preview_schema():
+    defs = schema()["$defs"]
+    digest = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ares.local/schemas/f07/ir.parser-preview.schema.json",
+            "$comment": "Diagnostic parser-only IR. Never a deployed bundle. Runtime verifies exact pins, grammar and resource limits.",
+            "$defs": {"rule_ref": defs["rule_ref"], "parser": defs["parser"]},
+            **closed({"format": {"const": PARSER_PREVIEW},
+                      "parser_extension": {"enum": [VERSION, TEMPLATE_EXTENSION]},
+                      "rules_digest": digest, "artifact_digest": digest,
+                      "parsers": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/parser"}}})}
+
+
 if __name__ == "__main__":
     write(HERE / "ir.bundle.schema.json", schema())
-    for name in ("baseline", "json"):
+    write(HERE / "ir.parser-preview.schema.json", preview_schema())
+    for name in ("baseline", "json", "template"):
         rules = RuleSet.from_dict(load_json((F05 / "fixtures" / f"{name}-rules.json").read_bytes()))
         examples = load_json((F05 / "fixtures" / f"{name}-examples.json").read_bytes())
         write(HERE / "fixtures" / f"{name}-bundle.json", compile_bundle(rules, examples))

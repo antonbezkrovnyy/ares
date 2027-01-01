@@ -5,10 +5,10 @@ new user-selected identity. The Parser owner supplies the same scoped accessors 
 """
 from __future__ import annotations
 
-from .domains.rules import MAX_FIELDS, MAX_INPUT_BYTES, MAX_RULES
+from .domains.rules import MAX_FIELDS, MAX_INPUT_BYTES, MAX_RULES, capture_path
 from .parser_controls import CATEGORIES, ensure
 
-_FORMATS = ("ordered-kv", "json-object")
+_FORMATS = ("ordered-kv", "json-object", "literal-template")
 _UNSUPPORTED = ("csv", "cef", "kv-flex", "grok", "pipeline", "xml", "syslog-envelope")
 _COMPONENTS = ("rule", "capture", "discriminator", "literal", "atom", "composite", "pipeline")
 _SIGNALS = ("missing_sample", "ambiguous", "capture_gap", "unsupported_codec")
@@ -115,7 +115,7 @@ def record_evaluation(domain, task_id, args, data, candidate, report_ref):
 
 
 def _candidate(domain, task_id, args):
-    if args.get("component") in set(_COMPONENTS) - {"rule", "capture", "discriminator"}:
+    if args.get("component") in set(_COMPONENTS) - {"rule", "capture", "discriminator", "literal"}:
         return None
     return domain.candidate_for_slot(task_id, args["slot"], target=args["target"])
 
@@ -172,19 +172,21 @@ def inspection_dispatch(domain, call):
                 "max_fields": MAX_FIELDS, "max_rules": MAX_RULES, "reusable_component_authoring": False,
                 "pipeline_execution": False, "external_reference_search": False,
                 "semantic_rank_available": domain._semantic is not None}
-        material = {"limitations": "Flat F05 codecs only. Reusable atom/composite/literal/pipeline grammars and arbitrary code are not supported.",
+        material = {"limitations": "Flat F05 codecs and bounded literal-template framing only. Reusable atom/composite/pipeline execution and arbitrary code are not supported.",
                     "search": "Local scoped registry; semantic rank, if configured, is not proof of applicability."}
     elif name == "parser.inspect_format":
         codec = args["codec"]
         supported = codec in _FORMATS
         is_json = codec == "json-object"
         data = {"supported": supported, "max_bytes": MAX_INPUT_BYTES if supported else 0, "flat_only": supported,
-                "discriminator_required": is_json, "ordered_fields": codec == "ordered-kv", "quoted_values": is_json,
-                "optional_fields": supported, "next": "probe" if supported else "request_capability"}
+                "discriminator_required": is_json, "ordered_fields": codec in ("ordered-kv", "literal-template"), "quoted_values": is_json,
+                "optional_fields": codec in ("ordered-kv", "json-object"), "next": "probe" if supported else "request_capability"}
         if is_json:
             material = {"contract": "A strict flat object, exact declared keys, required discriminator(s); duplicate keys, nested captures, trailing garbage and invalid scalar types are rejected."}
         elif codec == "ordered-kv":
             material = {"contract": "One bare first value followed by ordered single-space key=value fields. No quoting, nesting, extra or duplicate keys; explicitly optional captures preserve missing state."}
+        elif codec == "literal-template":
+            material = {"contract": "Printable ASCII, exact ordered literal boundaries, required captures only. Template parts have literal/key/mode/words and an exact suffix. Modes token, uint, ipv4, hex use words=1; words mode consumes a fixed count of 2..32 words with internal ASCII spaces. Exact first delimiter, no backtracking or regex; preserve raw text and require full consumption. PRI-looking syslog is an inspection hint, not an entire syslog standard decoder."}
         else:
             material = {"contract": "No executable F05/IR implementation is registered for this format. Report the observed missing capability; do not invent a codec or substitute a partial match."}
     elif name == "parser.explain":
@@ -204,7 +206,7 @@ def inspection_dispatch(domain, call):
             refs.append(candidate)
         if name == "parser.inspect_component":
             component = args["component"]
-            supported = component in ("rule", "capture", "discriminator")
+            supported = component in ("rule", "capture", "discriminator") or (component == "literal" and rule is not None and rule["codec"] == "literal-template")
             index = args["index"]
             data = {"supported": supported, "present": False, "codec": rule["codec"] if rule else "unavailable",
                     "captures": len(rule["captures"]) if rule else 0,
@@ -222,7 +224,13 @@ def inspection_dispatch(domain, call):
                 capture = rule["captures"][index]
                 data.update(present=True, required=capture["required"], next="evaluate")
                 if allow:
-                    material = {"capture": {**capture, "path": ("/" if rule["codec"] == "json-object" else "token:") + capture["key"]}}
+                    material = {"capture": {**capture, "path": capture_path(rule["codec"], capture["key"])}}
+            elif supported and rule is not None and component == "literal" and index < len(rule["template"]["parts"]):
+                part = rule["template"]["parts"][index]
+                data.update(present=True, required=True, next="evaluate")
+                if allow:
+                    material = {"part": {**part, "path": capture_path(rule["codec"], part["key"])},
+                                "suffix": rule["template"]["suffix"] if index + 1 == len(rule["template"]["parts"]) else None}
             elif rule is not None and component == "discriminator" and index < len(rule["discriminators"]):
                 key = sorted(rule["discriminators"])[index]
                 data.update(present=True, required=True, next="evaluate")

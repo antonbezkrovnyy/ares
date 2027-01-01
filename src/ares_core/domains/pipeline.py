@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import copy
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..contracts import ContractError, load_json, validate_contract
 from ..contracts_schema import MAX_INT
-from .rules import DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, ref, require, token
+from .rules import DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, capture_path, ref, require, token, valid_utc_offset
+from .literal_template import decode_literal_template
 
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\Z")
 UINT = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+_MONTHS = {m: i + 1 for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))}
+_SYSLOG_YEAR = re.compile(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([0-9]{1,2}) +"
+                          r"([0-9]{4}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\Z")
 
 
 def _result(outcome: str, *, matched=(), diagnostics=(), event=None) -> Json:
@@ -67,8 +72,12 @@ def parse(rules: RuleSet, raw: str, source: str) -> Json:
             record = json_record
             if not isinstance(record, dict):
                 continue
-        else:
+        elif p["codec"] == "ordered-kv":
             record = _ordered_kv(raw, p)
+            if record is None:
+                continue
+        else:
+            record = decode_literal_template(raw, p)
             if record is None:
                 continue
         # Discriminator plus exact structural field set + mandatory captures; no trailing record.
@@ -82,7 +91,7 @@ def parse(rules: RuleSet, raw: str, source: str) -> Json:
         captures = {}
         for c in p["captures"]:
             key = c["key"]
-            item = {"state": "present" if key in record else "missing", "path": ("/" if p["codec"] == "json-object" else "token:") + key}
+            item = {"state": "present" if key in record else "missing", "path": capture_path(p["codec"], key)}
             if key in record:
                 item["value"] = record[key]
             captures[c["name"]] = item
@@ -111,12 +120,28 @@ def _transform(value: Any, field: Json) -> tuple[Any, str | None]:
         return value, None
     if op == "enum":
         return (field["mapping"][value], None) if value in field["mapping"] else (None, "unknown_enum")
-    if op == "uint-bytes":
+    if op in ("uint-bytes", "uint-port", "uint-count"):
         if not UINT.fullmatch(value):
             return None, "range" if value.startswith("-") else "invalid"
-        if len(value) > 16 or int(value) > MAX_INT:
+        ceiling = 65535 if op == "uint-port" else MAX_INT
+        if len(value) > len(str(ceiling)) or int(value) > ceiling:
             return None, "range"
         return int(value), None
+    if op == "syslog-year-timestamp":
+        match = _SYSLOG_YEAR.fullmatch(value)
+        mapping = field.get("mapping")
+        if (match is None or type(mapping) is not dict or set(mapping) != {"offset"}
+                or not valid_utc_offset(mapping["offset"])):
+            return None, "timestamp_context_or_format"
+        month, day, year, hour, minute, second = match.groups()
+        offset = mapping["offset"]
+        delta = (1 if offset[0] == "+" else -1) * (int(offset[1:3]) * 60 + int(offset[4:6]))
+        try:
+            stamp = datetime(int(year), _MONTHS[month], int(day), int(hour), int(minute), int(second),
+                             tzinfo=timezone(timedelta(minutes=delta))).astimezone(timezone.utc)
+            return stamp.isoformat(timespec="seconds").replace("+00:00", "Z"), None
+        except (ValueError, OverflowError):
+            return None, "invalid"
     if op == "utc-timestamp":
         if not STAMP.fullmatch(value) or value.endswith("-00:00"):
             return None, "timestamp_context_or_format"

@@ -108,8 +108,8 @@ _ENUM_FIELDS = {
              "field", "lookup", "operation", "source", "profile", "class", "role", "module", "module_field"},
     "focus": {"all", "target", "upstream", "catalog"},
     "reason": {"missing_sample", "ambiguous", "capture_gap", "unsupported_codec"},
-    "format": {"ordered-kv", "json-object", "unsupported", "unavailable", "over_budget"},
-    "codec": {"ordered-kv", "json-object", "csv", "cef", "kv-flex", "grok", "pipeline", "xml", "syslog-envelope", "unavailable"},
+    "format": {"ordered-kv", "json-object", "literal-template", "unsupported", "unavailable", "over_budget"},
+    "codec": {"ordered-kv", "json-object", "literal-template", "csv", "cef", "kv-flex", "grok", "pipeline", "xml", "syslog-envelope", "unavailable"},
     "outcome": {"unique_match", "unknown_format", "ambiguous_parser", "parser_error",
                 "normalized", "classified", "complete", "unmapped", "normalization_error",
                 "taxonomy_error", "unknown_class", "incompatible"},
@@ -123,7 +123,7 @@ _ENUM_FIELDS = {
                "inputs_present", "needs_input", "different_class", "ok", "missing", "empty", "null", "type", "range", "invalid",
                "unknown_enum", "timestamp_context_or_format", "unavailable"},
     "component": {"rule", "capture", "discriminator", "literal", "atom", "composite", "pipeline"},
-    "operation": {"nonempty-string", "utc-timestamp", "uint-bytes", "enum"},
+    "operation": {"nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"},
     "next": {"probe", "search", "inspect", "draft", "evaluate", "repair", "finish_candidate", "request_evidence",
              "request_capability", "defer", "operator", "readback", "continue"},
     "validation": {"not_run", "passed", "failed"},
@@ -225,7 +225,7 @@ def _projection(value, *, args=False, scalable=False):
     if not args and isinstance(slots, list) and len(slots) <= 32 and all(_number(x, 32) is not None for x in slots):
         out["slots"] = slots[:]
     if not args:
-        for key, allowed in (("formats", {"ordered-kv","json-object"}),
+        for key, allowed in (("formats", {"ordered-kv","json-object","literal-template"}),
                              ("control_categories", {"positive","negative","boundary"}),
                              ("observed_signals", _ENUM_FIELDS["reason"])):
             values = value.get(key)

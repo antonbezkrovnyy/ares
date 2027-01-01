@@ -1,0 +1,261 @@
+{
+  "$comment": "Diagnostic parser-only IR. Never a deployed bundle. Runtime verifies exact pins, grammar and resource limits.",
+  "$defs": {
+    "parser": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capture_schema": {
+              "const": "1.0.0"
+            },
+            "captures": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "key",
+                  "required"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "codec": {
+              "enum": [
+                "json-object",
+                "ordered-kv"
+              ]
+            },
+            "discriminators": {
+              "additionalProperties": {
+                "maxLength": 128,
+                "type": "string"
+              },
+              "maxProperties": 32,
+              "type": "object"
+            },
+            "max_bytes": {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "source": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "capture_schema",
+            "codec",
+            "max_bytes",
+            "discriminators",
+            "captures",
+            "ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capture_schema": {
+              "const": "1.0.0"
+            },
+            "captures": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "required": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "name",
+                  "key",
+                  "required"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "codec": {
+              "const": "literal-template"
+            },
+            "discriminators": {
+              "maxProperties": 0,
+              "type": "object"
+            },
+            "max_bytes": {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "source": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "template": {
+              "additionalProperties": false,
+              "properties": {
+                "parts": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "literal": {
+                        "maxLength": 4096,
+                        "pattern": "^[ -~]*$",
+                        "type": "string"
+                      },
+                      "mode": {
+                        "enum": [
+                          "token",
+                          "uint",
+                          "ipv4",
+                          "hex",
+                          "words"
+                        ]
+                      },
+                      "words": {
+                        "maximum": 32,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "literal",
+                      "key",
+                      "mode",
+                      "words"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "suffix": {
+                  "maxLength": 4096,
+                  "pattern": "^[ -~]*$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "parts",
+                "suffix"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "source",
+            "capture_schema",
+            "codec",
+            "max_bytes",
+            "discriminators",
+            "captures",
+            "template",
+            "ref"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "rule_ref": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://ares.local/schemas/f07/ir.parser-preview.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "artifact_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "format": {
+      "const": "ares.ir.parser-preview/1.0.0"
+    },
+    "parser_extension": {
+      "enum": [
+        "1.0.0",
+        "1.1.0"
+      ]
+    },
+    "parsers": {
+      "items": {
+        "$ref": "#/$defs/parser"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+    },
+    "rules_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "parser_extension",
+    "rules_digest",
+    "artifact_digest",
+    "parsers"
+  ],
+  "type": "object"
+}

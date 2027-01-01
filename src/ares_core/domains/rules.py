@@ -10,6 +10,7 @@ from ..contracts import canonical_json, content_digest
 MAX_INPUT_BYTES = 4096
 MAX_RULES = 32
 MAX_FIELDS = 32
+TEMPLATE_MODES = ("token", "uint", "ipv4", "hex", "words")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 TOKEN = re.compile(r"[a-z][a-z0-9_.-]{0,95}\Z")
 Json = dict[str, Any]
@@ -53,10 +54,44 @@ def identity(rule: Json, domain: str) -> None:
     require(rule["format"] == f"ares.{domain}/1.0.0" and token(rule["id"]) and version(rule["version"]))
 
 
+def capture_path(codec: str, key: str) -> str:
+    return ("/" if codec == "json-object" else "template:" if codec == "literal-template" else "token:") + key
+
+
+def _printable_ascii(value):
+    return type(value) is str and all(" " <= ch <= "~" for ch in value)
+
+
+def _template_shape(p):
+    template = p["template"]
+    shape(template, "parts suffix")
+    parts = items(template["parts"])
+    require(_printable_ascii(template["suffix"]))
+    for index, part in enumerate(parts):
+        shape(part, "literal key mode words")
+        require(_printable_ascii(part["literal"]) and (index == 0 or bool(part["literal"]))
+                and token(part["key"]) and part["mode"] in TEMPLATE_MODES
+                and type(part["words"]) is int)
+        if part["mode"] == "words":
+            require(2 <= part["words"] <= MAX_FIELDS)
+            delimiter = parts[index + 1].get("literal") if index + 1 < len(parts) and type(parts[index + 1]) is dict else template["suffix"]
+            require(type(delimiter) is str and (delimiter.startswith(" ") or
+                    (index + 1 == len(parts) and delimiter == "")))
+        else:
+            require(part["words"] == 1)
+    require(sum(len(part["literal"]) for part in parts) + len(template["suffix"]) <= p["max_bytes"])
+    require(not p["discriminators"]
+            and [part["key"] for part in parts] == [c["key"] for c in p["captures"]]
+            and all(c["required"] for c in p["captures"]))
+
+
 def parser_shape(p: Json) -> None:
-    shape(p, "format id version source capture_schema codec max_bytes discriminators captures")
+    require(type(p) is dict)
+    shape(p, "format id version source capture_schema codec max_bytes discriminators captures"
+          + (" template" if p.get("codec") == "literal-template" else ""))
     identity(p, "parser")
-    require(token(p["source"]) and version(p["capture_schema"]) and p["codec"] in ("json-object", "ordered-kv"))
+    require(token(p["source"]) and version(p["capture_schema"])
+            and p["codec"] in ("json-object", "ordered-kv", "literal-template"))
     require(type(p["max_bytes"]) is int and 1 <= p["max_bytes"] <= MAX_INPUT_BYTES)
     require(type(p["discriminators"]) is dict and len(p["discriminators"]) <= MAX_FIELDS)
     require(all(token(k) and type(v) is str and len(v) <= 128 for k, v in p["discriminators"].items()))
@@ -67,9 +102,36 @@ def parser_shape(p: Json) -> None:
     unique(p["captures"], "key")
     if p["codec"] == "json-object":
         require(bool(p["discriminators"]))
-    else:
+    elif p["codec"] == "ordered-kv":
         require(not p["discriminators"] and p["captures"][0]["required"])
+    else:
+        _template_shape(p)
     require(not (set(p["discriminators"]) & {c["key"] for c in p["captures"]}))
+
+
+_OFFSET = re.compile(r"[+-][0-9]{2}:[0-9]{2}\Z")
+
+
+def valid_utc_offset(value: Any) -> bool:
+    """Explicit fixed source offset. Never derive the zone from wall-clock data."""
+    return (type(value) is str and _OFFSET.fullmatch(value) is not None
+            and value != "-00:00" and int(value[1:3]) < 24 and int(value[4:6]) < 60)
+
+
+def normalization_field_shape(f: Json) -> None:
+    shape(f, "name capture operation required unit mapping")
+    require(token(f["name"]) and token(f["capture"]) and type(f["required"]) is bool)
+    require(type(f["operation"]) is str and f["operation"] in TYPES)
+    require(f["unit"] == ("bytes" if f["operation"] == "uint-bytes" else None))
+    require(type(f["mapping"]) is dict)
+    if f["operation"] == "enum":
+        require(0 < len(f["mapping"]) <= MAX_FIELDS and all(
+            type(k) is str and 0 < len(k) <= 128 and token(v) for k, v in f["mapping"].items()))
+    elif f["operation"] == "syslog-year-timestamp":
+        require(set(f["mapping"]) == {"offset"} and valid_utc_offset(f["mapping"]["offset"]),
+                "rule.timestamp_context")
+    else:
+        require(not f["mapping"])
 
 
 def normalization_shape(n: Json) -> None:
@@ -77,16 +139,7 @@ def normalization_shape(n: Json) -> None:
     identity(n, "normalization")
     require(version(n["capture_schema"]))
     for f in items(n["fields"]):
-        shape(f, "name capture operation required unit mapping")
-        require(token(f["name"]) and token(f["capture"]) and type(f["required"]) is bool)
-        require(f["operation"] in ("nonempty-string", "utc-timestamp", "uint-bytes", "enum"))
-        require(f["unit"] == ("bytes" if f["operation"] == "uint-bytes" else None))
-        require(type(f["mapping"]) is dict)
-        if f["operation"] == "enum":
-            require(0 < len(f["mapping"]) <= MAX_FIELDS and all(
-                type(k) is str and 0 < len(k) <= 128 and token(v) for k, v in f["mapping"].items()))
-        else:
-            require(not f["mapping"])
+        normalization_field_shape(f)
     unique(n["fields"], "name")
 
 
@@ -107,7 +160,8 @@ def taxonomy_shape(t: Json) -> None:
     unique(t["module"]["fields"], "name")
 
 
-TYPES = {"nonempty-string": "string", "utc-timestamp": "timestamp", "uint-bytes": "integer", "enum": "string"}
+TYPES = {"nonempty-string": "string", "utc-timestamp": "timestamp", "syslog-year-timestamp": "timestamp",
+         "uint-bytes": "integer", "uint-port": "integer", "uint-count": "integer", "enum": "string"}
 
 
 class RuleSet:

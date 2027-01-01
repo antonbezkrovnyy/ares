@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -17,6 +17,9 @@ const MAX_INT: u64 = 9007199254740991;
 const MAX_INPUT: usize = 4096;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const VERSION: &str = "1.0.0";
+const TEMPLATE_EXTENSION: &str = "1.1.0";
+const NORMALIZATION_EXTENSION: &str = "1.1.0";
+const PARSER_PREVIEW: &str = "ares.ir.parser-preview/1.0.0";
 type Res<T> = Result<T, &'static str>;
 type Obj = BTreeMap<String, V>;
 fn check(test: bool, msg: &'static str) -> Res<()> {
@@ -200,6 +203,7 @@ impl Ref {
 enum Codec {
     JsonObject,
     OrderedKv,
+    LiteralTemplate,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,6 +212,15 @@ struct Capture {
     key: String,
     required: bool,
 }
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum CaptureMode { Token, Uint, Ipv4, Hex, Words }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplatePart { literal: String, key: String, mode: CaptureMode, words: usize }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template { parts: Vec<TemplatePart>, suffix: String }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Parser {
@@ -219,6 +232,7 @@ struct Parser {
     max_bytes: usize,
     discriminators: BTreeMap<String, String>,
     captures: Vec<Capture>,
+    template: Option<Template>,
 }
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -226,6 +240,9 @@ enum Op {
     NonemptyString,
     UtcTimestamp,
     UintBytes,
+    UintPort,
+    UintCount,
+    SyslogYearTimestamp,
     Enum,
 }
 impl Op {
@@ -234,13 +251,16 @@ impl Op {
             Self::NonemptyString => "nonempty-string",
             Self::UtcTimestamp => "utc-timestamp",
             Self::UintBytes => "uint-bytes",
+            Self::UintPort => "uint-port",
+            Self::UintCount => "uint-count",
+            Self::SyslogYearTimestamp => "syslog-year-timestamp",
             Self::Enum => "enum",
         }
     }
     fn typ(&self) -> &'static str {
         match self {
-            Self::UtcTimestamp => "timestamp",
-            Self::UintBytes => "integer",
+            Self::UtcTimestamp | Self::SyslogYearTimestamp => "timestamp",
+            Self::UintBytes | Self::UintPort | Self::UintCount => "integer",
             _ => "string",
         }
     }
@@ -390,9 +410,7 @@ impl Bundle {
             "manifest.digest",
         )?;
         check(
-            m.limits == json!({"max_input_bytes":4096,"max_rules_per_domain":32,"max_fields":32})
-                && m.extensions
-                    == json!({"parser":VERSION,"normalization":VERSION,"taxonomy":VERSION}),
+            m.limits == json!({"max_input_bytes":4096,"max_rules_per_domain":32,"max_fields":32}),
             "manifest.compatibility",
         )?;
         mv.as_object_mut().unwrap().remove("bundle_id");
@@ -401,6 +419,9 @@ impl Bundle {
             "bundle.digest",
         )?;
         let a: Artifact = decode(v["artifact"].clone())?;
+        check(m.extensions == json!({"parser": parser_extension(&a.parsers),
+            "normalization": if a.normalizers.iter().any(|n| n.fields.iter().any(|f| matches!(f.operation, Op::UintPort | Op::UintCount | Op::SyslogYearTimestamp))) { NORMALIZATION_EXTENSION } else { VERSION },
+            "taxonomy": VERSION}), "manifest.compatibility")?;
         let mut rs = v["artifact"].clone();
         for (arr, domain) in [
             ("parsers", "parser"),
@@ -409,6 +430,7 @@ impl Bundle {
         ] {
             for r in rs[arr].as_array_mut().unwrap() {
                 let r = r.as_object_mut().unwrap();
+                if domain == "parser" { check_template_presence(r)?; }
                 let rr: Ref = decode(r.remove("ref").ok_or("rule.ref")?)?;
                 check(rr.valid(), "rule.ref")?;
                 r.insert("format".into(), json!(format!("ares.{domain}/1.0.0")));
@@ -441,23 +463,25 @@ impl Bundle {
         Ok(Self { m, a })
     }
 }
-impl Artifact {
-    fn validate(&self) -> Res<()> {
-        let (ps, ns, ts) = (&self.parsers, &self.normalizers, &self.taxonomies);
-        check(
-            size(ps.len()) && size(ns.len()) && size(ts.len()),
-            "rule.limit",
-        )?;
-        check(
-            unique(
-                ps.iter()
-                    .map(|p| p.r.id.as_str())
-                    .chain(ns.iter().map(|n| n.r.id.as_str()))
-                    .chain(ts.iter().map(|t| t.r.id.as_str())),
-            ),
-            "rule.duplicate_id",
-        )?;
-        for p in ps {
+fn printable(s: &str) -> bool { s.bytes().all(|b| (b' '..=b'~').contains(&b)) }
+fn check_template_presence(r: &Map<String,V>) -> Res<()> {
+    check(r.contains_key("template") == (r.get("codec").and_then(V::as_str) == Some("literal-template")), "parser.template_presence")
+}
+fn parser_extension(ps: &[Parser]) -> &'static str {
+    if ps.iter().any(|p| p.codec == Codec::LiteralTemplate) { TEMPLATE_EXTENSION } else { VERSION }
+}
+fn template_valid(t: &Template, p: &Parser) -> bool {
+    size(t.parts.len()) && t.parts.len() == p.captures.len() && printable(&t.suffix)
+        && t.suffix.len() + t.parts.iter().map(|part| part.literal.len()).sum::<usize>() <= p.max_bytes
+        && t.parts.iter().zip(&p.captures).enumerate().all(|(i,(part,cap))| {
+            let next = t.parts.get(i+1).map(|q| q.literal.as_str()).unwrap_or(&t.suffix);
+            printable(&part.literal) && (i==0 || !part.literal.is_empty()) && part.key==cap.key && cap.required
+                && if part.mode == CaptureMode::Words {
+                    (2..=32).contains(&part.words) && (next.starts_with(' ') || (i+1==t.parts.len() && next.is_empty()))
+                } else { part.words==1 }
+        })
+}
+fn validate_parser(p: &Parser) -> Res<()> {
             check(
                 TOKEN.is_match(&p.source)
                     && VER.is_match(&p.capture_schema)
@@ -483,15 +507,30 @@ impl Artifact {
                     && unique(p.captures.iter().map(|c| c.key.as_str())),
                 "parser.duplicate",
             )?;
-            check(
-                if p.codec == Codec::JsonObject {
-                    !p.discriminators.is_empty()
-                } else {
-                    p.discriminators.is_empty() && p.captures[0].required
-                },
-                "parser.codec",
-            )?;
-        }
+            check(match p.codec {
+                Codec::JsonObject => !p.discriminators.is_empty() && p.template.is_none(),
+                Codec::OrderedKv => p.discriminators.is_empty() && p.captures[0].required && p.template.is_none(),
+                Codec::LiteralTemplate => p.discriminators.is_empty() && p.template.as_ref().is_some_and(|t| template_valid(t, p)),
+            }, "parser.codec")?;
+    Ok(())
+}
+impl Artifact {
+    fn validate(&self) -> Res<()> {
+        let (ps, ns, ts) = (&self.parsers, &self.normalizers, &self.taxonomies);
+        check(
+            size(ps.len()) && size(ns.len()) && size(ts.len()),
+            "rule.limit",
+        )?;
+        check(
+            unique(
+                ps.iter()
+                    .map(|p| p.r.id.as_str())
+                    .chain(ns.iter().map(|n| n.r.id.as_str()))
+                    .chain(ts.iter().map(|t| t.r.id.as_str())),
+            ),
+            "rule.duplicate_id",
+        )?;
+        for p in ps { validate_parser(p)?; }
         check(
             unique(ns.iter().map(|n| n.parser.id.as_str())),
             "normalization.conflict",
@@ -529,6 +568,8 @@ impl Artifact {
                             && f.mapping.iter().all(|(k, v)| {
                                 !k.is_empty() && k.chars().count() <= 128 && TOKEN.is_match(v)
                             })
+                    } else if f.operation == Op::SyslogYearTimestamp {
+                        f.mapping.len() == 1 && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some()
                     } else {
                         f.mapping.is_empty()
                     },
@@ -653,6 +694,68 @@ fn ordered(raw: &str, p: &Parser) -> Option<Obj> {
         None
     }
 }
+fn word_span(raw: &str, n: usize) -> Option<usize> {
+    let bytes = raw.as_bytes(); let mut i=0;
+    for k in 0..n {
+        let start=i;
+        while i<bytes.len() && bytes[i]!=b' ' { i+=1; }
+        if i==start { return None; }
+        if k+1<n {
+            if i==bytes.len() { return None; }
+            while i<bytes.len() && bytes[i]==b' ' { i+=1; }
+        }
+    }
+    Some(i)
+}
+fn template_capture(raw: &str, t: &Template) -> Option<Obj> {
+    if !printable(raw) { return None; }
+    let mut remaining=raw; let mut out=Obj::new();
+    for (i,part) in t.parts.iter().enumerate() {
+        remaining=remaining.strip_prefix(&part.literal)?;
+        let next=t.parts.get(i+1).map(|p| p.literal.as_str()).unwrap_or(&t.suffix);
+        let len=if part.mode==CaptureMode::Words { word_span(remaining,part.words)? }
+            else if next.is_empty() { remaining.len() } else { remaining.find(next)? };
+        let value=&remaining[..len];
+        if value.is_empty() { return None; }
+        if part.mode != CaptureMode::Words && value.bytes().any(|b| b==b' ') { return None; }
+        let valid=match part.mode {
+            CaptureMode::Token | CaptureMode::Words => true,
+            CaptureMode::Uint => value.bytes().all(|b| b.is_ascii_digit()),
+            CaptureMode::Ipv4 => {
+                let pieces:Vec<_>=value.split('.').collect();
+                pieces.len()==4 && pieces.iter().all(|v| !v.is_empty() && v.len()<=3 && (v.len()==1 || !v.starts_with('0')) && v.bytes().all(|b| b.is_ascii_digit()) && v.parse::<u8>().is_ok())
+            },
+            CaptureMode::Hex => value.strip_prefix("0x").is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit())),
+        };
+        if !valid { return None; }
+        out.insert(part.key.clone(),json!(value));
+        remaining=&remaining[len..];
+    }
+    (remaining==t.suffix).then_some(out)
+}
+fn capture_path(p: &Parser, key: &str) -> String {
+    format!("{}{}",match p.codec { Codec::JsonObject=>"/", Codec::OrderedKv=>"token:", Codec::LiteralTemplate=>"template:" },key)
+}
+static OFFSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-][0-9]{2}:[0-9]{2}\z").unwrap());
+static SYSLOG_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([0-9]{1,2}) +([0-9]{4}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\z").unwrap());
+fn fixed_offset(s:&str)->Option<FixedOffset> {
+    if !OFFSET.is_match(s) || s=="-00:00" { return None; }
+    let h=s[1..3].parse::<i32>().ok()?; let m=s[4..6].parse::<i32>().ok()?;
+    if h>=24 || m>=60 { return None; }
+    FixedOffset::east_opt((h*3600+m*60)*if s.starts_with('-') {-1} else {1})
+}
+fn syslog_year_timestamp(s:&str,f:&Field)->Result<V,&'static str> {
+    let c=SYSLOG_YEAR.captures(s).ok_or("timestamp_context_or_format")?;
+    let month=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].iter().position(|x| *x==&c[1]).ok_or("timestamp_context_or_format")? as u32+1;
+    let num=|i:usize| c[i].parse::<u32>().map_err(|_|"invalid");
+    let year=num(3)?; if year==0 { return Err("invalid"); }
+    let date=NaiveDate::from_ymd_opt(year as i32,month,num(2)?).ok_or("invalid")?;
+    let local=date.and_hms_opt(num(4)?,num(5)?,num(6)?).ok_or("invalid")?;
+    let off=f.mapping.get("offset").and_then(|x| fixed_offset(x)).ok_or("invalid")?;
+    let utc=off.from_local_datetime(&local).single().ok_or("invalid")?.with_timezone(&Utc);
+    if !(1..=9999).contains(&utc.year()) { return Err("invalid"); }
+    Ok(json!(utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()))
+}
 fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
     if v.is_null() {
         return Err("null");
@@ -664,7 +767,7 @@ fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
     match f.operation {
         Op::NonemptyString => Ok(v.clone()),
         Op::Enum => f.mapping.get(s).map(|x| json!(x)).ok_or("unknown_enum"),
-        Op::UintBytes => {
+        Op::UintBytes | Op::UintPort | Op::UintCount => {
             if !UINT.is_match(s) {
                 return Err(if s.starts_with('-') {
                     "range"
@@ -673,11 +776,12 @@ fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
                 });
             }
             let n = s.parse::<u64>().map_err(|_| "range")?;
-            if n > MAX_INT {
+            if n > if f.operation==Op::UintPort {65535} else {MAX_INT} {
                 return Err("range");
             }
             Ok(json!(n))
         }
+        Op::SyslogYearTimestamp => syslog_year_timestamp(s,f),
         Op::UtcTimestamp => {
             if !STAMP.is_match(s) || s.ends_with("-00:00") {
                 return Err("timestamp_context_or_format");
@@ -704,20 +808,18 @@ fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
 fn failure(o: &str, matched: &[Ref], d: &str) -> V {
     result(o, matched, &[d.to_owned()], V::Null)
 }
-impl Bundle {
-    fn evaluate(&self, x: &Input) -> Res<V> {
+type Caps<'a> = BTreeMap<&'a str,(Option<V>,String)>;
+type Match<'a> = Result<(&'a Parser,Caps<'a>,Vec<Ref>),V>;
+fn parse_input<'a>(all:&'a [Parser], x:&Input)->Res<Match<'a>> {
         x.validate()?;
-        let ps: Vec<_> = self
-            .a
-            .parsers
-            .iter()
+        let ps: Vec<_> = all.iter()
             .filter(|p| p.source == x.source)
             .collect();
         if ps.is_empty() {
-            return Ok(failure("unknown_format", &[], "parser.source"));
+            return Ok(Err(failure("unknown_format", &[], "parser.source")));
         }
         if x.raw.len() > MAX_INPUT {
-            return Ok(failure("parser_error", &[], "parser.resource"));
+            return Ok(Err(failure("parser_error", &[], "parser.resource")));
         }
         let jr = strict(x.raw.as_bytes()).ok().and_then(|x| {
             x.as_object().map(|m| {
@@ -736,6 +838,7 @@ impl Bundle {
             let rec = match p.codec {
                 Codec::JsonObject => jr.clone(),
                 Codec::OrderedKv => ordered(&x.raw, p),
+                Codec::LiteralTemplate => p.template.as_ref().and_then(|t| template_capture(&x.raw,t)),
             };
             let Some(rec) = rec else { continue };
             if p.discriminators
@@ -763,15 +866,7 @@ impl Bundle {
                         c.name.as_str(),
                         (
                             rec.get(&c.key).cloned(),
-                            format!(
-                                "{}{}",
-                                if p.codec == Codec::JsonObject {
-                                    "/"
-                                } else {
-                                    "token:"
-                                },
-                                c.key
-                            ),
+                            capture_path(p,&c.key),
                         ),
                     )
                 })
@@ -782,13 +877,13 @@ impl Bundle {
         matched.sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
         if hits.len() > 1 {
             errors.insert(0, "parser.multiple".into());
-            return Ok(result("ambiguous_parser", &matched, &errors, V::Null));
+            return Ok(Err(result("ambiguous_parser", &matched, &errors, V::Null)));
         }
         if !errors.is_empty() {
-            return Ok(result("parser_error", &matched, &errors, V::Null));
+            return Ok(Err(result("parser_error", &matched, &errors, V::Null)));
         }
         if hits.is_empty() {
-            return Ok(failure(
+            return Ok(Err(failure(
                 "unknown_format",
                 &matched,
                 if ps.iter().all(|p| p.codec == Codec::JsonObject) && jr.is_none() {
@@ -796,9 +891,25 @@ impl Bundle {
                 } else {
                     "parser.no_match"
                 },
-            ));
+            )));
         }
-        let (p, caps) = hits.pop().unwrap();
+        let (p,caps)=hits.pop().unwrap();
+        Ok(Ok((p,caps,matched)))
+}
+fn parser_preview(ps:&[Parser], x:&Input)->Res<V> {
+    Ok(match parse_input(ps,x)? {
+        Err(mut v)=>{ let m=v.as_object_mut().unwrap(); m.remove("event"); m.insert("captures".into(),V::Null); v },
+        Ok((p,caps,matched))=>{
+            let values:Obj=caps.into_iter().map(|(k,(v,path))| {
+                let c=match v {Some(v)=>json!({"state":"present","path":path,"value":v}), None=>json!({"state":"missing","path":path})}; (k.to_owned(),c)
+            }).collect();
+            json!({"outcome":"unique_match","matched_parsers":matched,"diagnostics":[],"parser":p.r,"capture_schema":p.capture_schema,"captures":values})
+        }
+    })
+}
+impl Bundle {
+    fn evaluate(&self,x:&Input)->Res<V> {
+        let (p,caps,matched)=match parse_input(&self.a.parsers,x)? {Ok(m)=>m,Err(v)=>return Ok(v)};
         let Some(n) = self.a.normalizers.iter().find(|n| n.parser == p.r) else {
             return Ok(failure(
                 "normalization_error",
@@ -958,9 +1069,35 @@ impl Bundle {
         )
     }
 }
+fn load_preview(v:V)->Res<Vec<Parser>> {
+    check(shape(&v,&["format","parser_extension","rules_digest","artifact_digest","parsers"]),"preview.shape")?;
+    check(v["format"]==PARSER_PREVIEW && serde_json_canonicalizer::to_vec(&v).map_err(|_|"preview.shape")?.len()<=256*1024,"preview.version_or_resource")?;
+    let ps:Vec<Parser>=decode(v["parsers"].clone())?;
+    check(size(ps.len()) && unique(ps.iter().map(|p|p.r.id.as_str())),"preview.rules")?;
+    check(v["parser_extension"]==parser_extension(&ps) && v["artifact_digest"]==digest(&v["parsers"]),"preview.digest_or_extension")?;
+    let mut source=v["parsers"].clone();
+    for (row,p) in source.as_array_mut().unwrap().iter_mut().zip(&ps) {
+        let r=row.as_object_mut().ok_or("preview.rule")?;
+        check_template_presence(r)?;
+        check(p.r.valid(),"rule.ref")?;
+        r.remove("ref").ok_or("rule.ref")?;
+        r.insert("format".into(),json!("ares.parser/1.0.0"));
+        r.insert("id".into(),json!(p.r.id)); r.insert("version".into(),json!(p.r.version));
+        check(digest(&json!(r))==p.r.digest,"rule.digest")?;
+        validate_parser(p)?;
+    }
+    check(v["rules_digest"]==digest(&source) && serde_json_canonicalizer::to_vec(&source).map_err(|_|"preview.shape")?.len()<=128*1024,"preview.rules_digest_or_resource")?;
+    Ok(ps)
+}
 fn run() -> Res<V> {
     let args: Vec<_> = std::env::args().collect();
     check((3..=4).contains(&args.len()), "cli.usage")?;
+    if args[1]=="parse-preview" {
+        let ps=load_preview(file(&args[2])?)?;
+        let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};
+        let inputs:Vec<Input>=decode(rows)?; check(inputs.len()<=256,"input.batch_limit")?;
+        return Ok(V::Array(inputs.iter().map(|x| parser_preview(&ps,x)).collect::<Res<_>>()?));
+    }
     let b = Bundle::load(file(&args[2])?)?;
     match args[1].as_str() {
         "gate" if args.len() == 4 => b.gate(file(&args[3])?),
@@ -1010,6 +1147,75 @@ mod tests {
     }
     fn input(x: &V) -> Input {
         decode(json!({"raw":x["raw"],"source":x["source"],"scope":x["scope"],"observation_id":x["observation_id"]})).unwrap()
+    }
+    const TEMPLATE_BUNDLE: &str = include_str!("../../schemas/f07/fixtures/template-bundle.json");
+    const TEMPLATE_EXAMPLES: &str = include_str!("../../schemas/f05/fixtures/template-examples.json");
+    const TEMPLATE_RULES: &str = include_str!("../../schemas/f05/fixtures/template-rules.json");
+    fn preview_from_rules(rules: &V) -> V {
+        let source=&rules["parsers"];
+        let mut artifact=source.clone();
+        for r in artifact.as_array_mut().unwrap() {
+            let d=digest(r);
+            let o=r.as_object_mut().unwrap();
+            let id=o.remove("id").unwrap(); let version=o.remove("version").unwrap(); o.remove("format");
+            o.insert("ref".into(),json!({"id":id,"version":version,"digest":d}));
+        }
+        json!({"format":PARSER_PREVIEW,"parser_extension":TEMPLATE_EXTENSION,"rules_digest":digest(source),"artifact_digest":digest(&artifact),"parsers":artifact})
+    }
+    #[test]
+    fn literal_template_independent_preview_and_full_gate() {
+        let examples=fixture(TEMPLATE_EXAMPLES);
+        let rows=examples.as_array().unwrap();
+        let raw_rules=fixture(TEMPLATE_RULES);
+        let ps=load_preview(preview_from_rules(&raw_rules)).unwrap();
+        let first=parser_preview(&ps,&input(&rows[0])).unwrap();
+        assert_eq!(first["outcome"],"unique_match");
+        assert_eq!(first["captures"]["time"],json!({"state":"present","path":"template:time","value":"Mar  4 2024 05:06:07"}));
+        assert_eq!(first["captures"]["src_ip"]["value"],"192.0.2.1");
+        assert_eq!(first["captures"]["src_port"]["value"],"120");
+        assert_eq!(first["captures"]["tag"]["value"],"0xAbC");
+        for i in [2,3,4] {
+            let r=parser_preview(&ps,&input(&rows[i])).unwrap();
+            assert_eq!(r["outcome"],"unknown_format"); assert_eq!(r["captures"],V::Null);
+        }
+        let b=Bundle::load(fixture(TEMPLATE_BUNDLE)).unwrap();
+        assert_eq!(b.m.extensions,json!({"parser":"1.1.0","normalization":"1.1.0","taxonomy":"1.0.0"}));
+        let gate=b.gate(examples.clone()).unwrap(); assert_eq!(gate["passed"],true,"{gate}");
+        for r in rows {
+            let actual=b.evaluate(&input(r)).unwrap();
+            assert_eq!(actual["outcome"],r["expected"]["outcome"]);
+            if actual["outcome"]=="complete" {
+                assert_eq!(actual["event"]["core"],r["expected"]["core"]);
+                assert_eq!(actual["event"]["modules"],r["expected"]["modules"]);
+                assert_eq!(actual["event"]["lineage"]["core.event_time"]["path"],"template:time");
+            }
+        }
+    }
+    #[test]
+    fn literal_template_rejects_rehashed_malformed_shape_and_second_match() {
+        let r=fixture(TEMPLATE_RULES); let ex=fixture(TEMPLATE_EXAMPLES);
+        let mut ambiguous=r.clone(); let mut second=r["parsers"][0].clone(); second["id"]=json!("synthetic.net.parser.second");
+        ambiguous["parsers"].as_array_mut().unwrap().push(second);
+        let ps=load_preview(preview_from_rules(&ambiguous)).unwrap();
+        let out=parser_preview(&ps,&input(&ex[0])).unwrap(); assert_eq!(out["outcome"],"ambiguous_parser"); assert_eq!(out["captures"],V::Null);
+        for kind in ["mode","literal","words","optional","unicode"] {
+            let mut bad=r.clone(); let p=&mut bad["parsers"][0];
+            match kind {
+                "mode"=>p["template"]["parts"][0]["mode"]=json!("regex"),
+                "literal"=>p["template"]["parts"][2]["literal"]=json!(""),
+                "words"=>p["template"]["parts"][2]["literal"]=json!(":"),
+                "optional"=>p["captures"][0]["required"]=json!(false),
+                _=>p["template"]["suffix"]=json!("λ"),
+            }
+            assert!(load_preview(preview_from_rules(&bad)).is_err(),"{kind}");
+        }
+        // A launcher cannot claim old runtime compatibility by relabeling/resealing a new extension.
+        let mut b=fixture(TEMPLATE_BUNDLE); b["manifest"]["extensions"]["parser"]=json!(VERSION); seal_manifest(&mut b);
+        assert!(Bundle::load(b).is_err());
+        let valid=load_preview(preview_from_rules(&r)).unwrap();
+        let mut x=input(&ex[0]); x.raw.push('\n'); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"unknown_format");
+        let mut x=input(&ex[0]); x.raw=x.raw.replace("0xAbC","0x"); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"unknown_format");
+        let mut x=input(&ex[0]); x.raw="a".repeat(MAX_INPUT+1); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"parser_error");
     }
     #[test]
     fn f01_canonical_vectors() {
