@@ -3,7 +3,7 @@ from copy import deepcopy
 from .contracts import canonical_json, content_digest, validate_contract
 from .domains.rules import DomainError, require
 from .downstream_research import _Vault, _fref
-from .downstream_checks import _Stage, projection
+from .downstream_checks import _Stage, projection, check_samples
 from .engine_types import EngineError, NoEffect, Validation
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .normalization_knowledge import (NormalizationCatalog, SEMANTIC,LOOKUP,TRANSFORM,PROFILE,
@@ -56,12 +56,23 @@ class NormalizationAssetResearch(OwnerJournal):
                     "normalization.profile_goal")
             # Actual stage/held-out envelope checks occur against each candidate.
             require(type(controls) is dict and set(controls)=={"training","frozen"},"normalization.controls")
+            check_samples("normalization",controls["training"],controls["frozen"],contract["parser"],parser,parser)
             self._teaching=deepcopy(controls["training"])
             require(not teaching or list(teaching)==self._teaching,"normalization.teaching_mismatch")
             self._proof={"format":"ares.normalization.profile-controls/1.0.0","scope":self.scope,
                 "target":self._target,"parser_ref":contract["parser"],"profile_ref":None,
                 "training":deepcopy(controls["training"]),"frozen":deepcopy(controls["frozen"])}
         else:
+            require(type(controls) is list and 1<=len(controls)<=96,"normalization.controls")
+            for row in controls:
+                require(type(row) is dict and set(row)=={"id","category","input","expected"},"normalization.controls")
+                obs=row["input"];ex=row["expected"]
+                require(type(obs) is dict and (obs=={"state":"missing"} or
+                    (set(obs)=={"state","value"} and obs["state"]=="present" and
+                     (obs["value"] is None or type(obs["value"]) in (str,int,bool)))),"normalization.controls")
+                require(type(ex) is dict and ((set(ex)=={"outcome","reason"} and ex["outcome"]=="rejected" and type(ex["reason"]) is str)
+                    or (set(ex)=={"outcome","value"} and ex["outcome"]=="accepted" and
+                        (ex["value"] is None or type(ex["value"]) in (str,int,bool)))),"normalization.controls")
             self._teaching=deepcopy(list(teaching))
             self._proof={"format":"ares.normalization.asset-controls/1.0.0","scope":self.scope,
                          "target":self._target,"cases":deepcopy(controls)}
@@ -205,7 +216,11 @@ class NormalizationAssetResearch(OwnerJournal):
                 except _ERRORS:r={"passed":False,"positive":False,"negative":False,"boundary":False,"training_fit":False,"checks":0}
                 self._vault.put(task,f"test.{a['target']}.{a['slot']}",{"digest":content_digest(doc),"report":r})
                 return self._receipt(c,d,{**r,"reuse_available":bool(self._reusable())})
-            doc,_=self._slot(task,"draft",a["slot"]);r=self._report(doc)
+            doc,_=self._slot(task,"draft",a["slot"])
+            tested=self._vault.get(task,f"test.draft.{a['slot']}")
+            if not tested or not tested["report"]["passed"]:raise NoEffect("normalization.asset_validation")
+            try:r=self._report(doc)
+            except _ERRORS:raise NoEffect("normalization.asset_validation") from None
             wanted={"digest":content_digest(doc),"report":r}
             if not r["passed"] or self._vault.get(task,f"test.draft.{a['slot']}")!=wanted or self._reusable():
                 raise NoEffect("normalization.asset_validation")
