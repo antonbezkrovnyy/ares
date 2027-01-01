@@ -150,6 +150,9 @@ def normalization_field_shape(f: Json) -> None:
 
 
 def normalization_shape(n: Json) -> None:
+    from ..normalization_chain import CHAIN_RULE_FORMAT,chain_rule_shape
+    if n.get("format")==CHAIN_RULE_FORMAT:
+        chain_rule_shape(n);return
     shape(n, "format id version parser capture_schema fields")
     identity(n, "normalization")
     require(version(n["capture_schema"]))

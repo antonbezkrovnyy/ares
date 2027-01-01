@@ -22,6 +22,8 @@ from uuid import uuid4
 from .contracts import canonical_json, load_json, validate_id, validate_scope
 from .contracts_schema import MAX_INT
 from .domains.rules import token, version
+from .normalization_chain import CHAIN_OUTPUT_SCHEMA,catalog_pin,pin_shape
+from .normalization_primitives import primitive,parameter_kind
 
 _FAILURES = {"unknown_format", "ambiguous_parser", "parser_error", "normalization_error",
              "taxonomy_error", "missing_capability", "invalid", "incomplete", "runtime_failure"}
@@ -196,9 +198,11 @@ def _validate_result(result, pin, scope, source, observation_id, max_bytes):
     for name in ("schema_version", "class_version", "capture_schema"):
         if not isinstance(event[name], str) or not event[name]:
             raise FlowError("invalid_event_version")
-    if event["schema_version"] not in {"1.0.0","1.1.0"}:
+    if event["schema_version"] not in {"1.0.0","1.1.0",CHAIN_OUTPUT_SCHEMA}:
         raise FlowError("invalid_event_version")
-    multi=event["schema_version"]=="1.1.0"
+    chain=event["schema_version"]==CHAIN_OUTPUT_SCHEMA
+    multi=event["schema_version"]=="1.1.0" or (chain and type(event["modules"]) is list and
+          (not event["modules"] or any(type(m) is dict and "definition_ref" in m for m in event["modules"])))
     core = event["core"]
     if not isinstance(core, dict) or set(core) != {"class", "event_time", "action", "subject", "object"} or not all(
         isinstance(v, str) and v for v in core.values()
@@ -256,6 +260,7 @@ def _validate_result(result, pin, scope, source, observation_id, max_bytes):
         expected={"parser","capture","path","normalization","operation","taxonomy"}
         if key in module_paths:
             expected.add("module_definition")
+        if chain:expected.add("chain")
         if not isinstance(path,dict) or set(path)!=expected:
             raise FlowError("invalid_event_lineage")
         if any(path[name]!=event[name] for name in ("parser","normalization","taxonomy")):
@@ -264,6 +269,26 @@ def _validate_result(result, pin, scope, source, observation_id, max_bytes):
             raise FlowError("invalid_event_module_ref")
         if not all(isinstance(path[k],str) and path[k] for k in ("capture","path","operation")):
             raise FlowError("invalid_event_lineage")
+        if chain:
+            try:
+                c=path["chain"];steps=c.get("steps")
+                if type(c) is not dict or set(c)!={"catalog","steps"} or c["catalog"]!=catalog_pin() or type(steps) is not list or not 1<=len(steps)<=32:
+                    raise ValueError()
+                previous=("string",None)
+                for st in steps:
+                    if type(st) is not dict or set(st)!={"transform","dictionary","operation"}:raise ValueError()
+                    op=st["operation"];spec=primitive(op)
+                    if previous!=(spec["input"]["type"],spec["input"]["unit"]):raise ValueError()
+                    previous=(spec["output_type"],spec["unit"])
+                    pin_shape(st["transform"],"component")
+                    if st["transform"]["scope"]!=scope:raise ValueError()
+                    if parameter_kind(op)=="exact-dictionary":
+                        pin_shape(st["dictionary"],"dictionary")
+                        if st["dictionary"]["scope"]!=scope:raise ValueError()
+                    elif st["dictionary"] is not None:raise ValueError()
+                if steps[-1]["operation"]!=path["operation"]:raise ValueError()
+            except (ValueError,KeyError,TypeError,AttributeError):
+                raise FlowError("invalid_event_chain_lineage") from None
     if len(canonical_json(event)) > max_bytes:
         raise FlowError("event_size_limit")
     return outcome, diagnostics, matches, event

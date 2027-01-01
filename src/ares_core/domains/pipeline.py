@@ -9,6 +9,7 @@ from typing import Any
 from ..contracts import ContractError, load_json, validate_contract
 from ..contracts_schema import MAX_INT
 from ..normalization_primitives import maximum
+from ..normalization_chain import CHAIN_RULE_FORMAT,CHAIN_OUTPUT_SCHEMA,chain_scope,step_lineage,execute_chain
 from .rules import (DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, capture_path, ref, require, token,
                     valid_utc_offset, TAXONOMY_MULTI_FORMAT, MODULE_OUTPUT_SCHEMA, typed_module_value)
 from .literal_template import decode_literal_template
@@ -181,7 +182,7 @@ def normalize(rules: RuleSet, parsed: Json) -> Json:
         if c["state"] == "missing":
             value, reason = None, "missing"
         else:
-            value, reason = _transform(c["value"], f)
+            value, reason = (execute_chain(n,f,c["value"]) if n["format"]==CHAIN_RULE_FORMAT else _transform(c["value"], f))
         if reason:
             diagnostics.append("normalization." + f["name"] + "." + reason)
             required_failure = required_failure or f["required"]
@@ -189,6 +190,7 @@ def normalize(rules: RuleSet, parsed: Json) -> Json:
             values[f["name"]] = {"type": TYPES[f["operation"]], "unit": f["unit"], "value": value,
                                  "lineage": {"parser": parsed["parser"], "capture": f["capture"], "path": c["path"],
                                              "normalization": ref(n), "operation": f["operation"]}}
+            if n["format"]==CHAIN_RULE_FORMAT:values[f["name"]]["lineage"]["chain"]=step_lineage(n,f)
     return {"outcome": "normalization_error" if required_failure else "normalized", "diagnostics": diagnostics,
             "normalization": ref(n), "values": values}
 
@@ -307,6 +309,9 @@ def evaluate(rules: RuleSet, raw: str, scope: Json, source: str, observation_id:
     matched = p["matched_parsers"]
     if p["outcome"] != "unique_match":
         return _result(p["outcome"], matched=matched, diagnostics=p["diagnostics"])
+    chain_rules=[r for r in rules.to_dict()["normalizers"] if r["parser"]==p["parser"] and r["format"]==CHAIN_RULE_FORMAT]
+    if chain_rules and chain_scope(chain_rules[0])!=scope:
+        return _result("normalization_error",matched=matched,diagnostics=["normalization.chain_scope"])
     n = normalize(rules, p)
     if n["outcome"] != "normalized":
         return _result(n["outcome"], matched=matched, diagnostics=n["diagnostics"])
@@ -315,7 +320,7 @@ def evaluate(rules: RuleSet, raw: str, scope: Json, source: str, observation_id:
         return _result(t["outcome"], matched=matched, diagnostics=n["diagnostics"] + t["diagnostics"])
     new = "modules" in t
     event = {"scope": copy.deepcopy(scope), "source": source, "observation_id": observation_id,
-             "schema_version": MODULE_OUTPUT_SCHEMA if new else "1.0.0", "rules_digest": rules.digest, "parser": p["parser"],
+             "schema_version": CHAIN_OUTPUT_SCHEMA if chain_rules else MODULE_OUTPUT_SCHEMA if new else "1.0.0", "rules_digest": rules.digest, "parser": p["parser"],
              "capture_schema": p["capture_schema"], "normalization": n["normalization"], "taxonomy": t["taxonomy"],
              "core": t["core"], "class_version": t["class_version"], "modules": t["modules"] if new else [t["module"]], "lineage": t["lineage"]}
     return _result("complete", matched=matched, diagnostics=n["diagnostics"], event=event)

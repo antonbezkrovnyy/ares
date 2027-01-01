@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from ares_core.normalization_chain import CHAIN_RULE_FORMAT, catalog_pin
+from ares_core.normalization_primitives import OPERATIONS
 from pathlib import Path
 
 from ares_core.domains import baseline_rules, baseline_examples, demo_rules, demo_examples
@@ -116,6 +119,25 @@ DEFS["parser"]["oneOf"].append(obj(format=literal("ares.parser/1.1.0"),id=TOKEN,
     graph=obj(layers=SEQ(obj(id=TOKEN,source=source,operation=operation)),
         exports=SEQ(obj(key=TOKEN,layer=TOKEN,pointer={"type":"string"})),
         selectors=SEQ(obj(layer=TOKEN,pointer={"type":"string"},value=SCALAR),0),unmapped=literal("allow"))))
+# New explicitly versioned form; legacy structural shape is unchanged.
+_legacy=DEFS["normalization"]
+_chain=deepcopy(_legacy)
+_chain["properties"]["format"]=literal(CHAIN_RULE_FORMAT)
+uuid={"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}
+scope=obj(installation_id=uuid,tenant_id=uuid,environment_id=uuid)
+def _asset_pin(kind):
+    return obj(scope=scope,domain=literal("normalization"),kind=literal(kind),id=TOKEN,version=VERSION,
+               digest={"type":"string","pattern":"^[0-9a-f]{64}$"})
+bounds={"type":"integer","minimum":1,"maximum":32}
+_chain["properties"].update(chain_policy=obj(max_steps=bounds,max_total_steps=bounds,
+                         max_intermediate_utf8_bytes={"type":"integer","minimum":1,"maximum":4096}),
+                            primitive_catalog=literal(catalog_pin()))
+_chain["required"].extend(["chain_policy","primitive_catalog"])
+field=_chain["properties"]["fields"]["items"]
+field["properties"]["steps"]=array(obj(transform=_asset_pin("component"),dictionary={"anyOf":[_asset_pin("dictionary"),{"type":"null"}]},
+                          operation=one(*OPERATIONS),mapping=deepcopy(field["properties"]["mapping"])))
+field["required"].append("steps")
+DEFS["normalization"]={"oneOf":[_legacy,_chain]}
 SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:ares:f05:rules:1.0.0",
           "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
           "$defs": DEFS, "oneOf": [

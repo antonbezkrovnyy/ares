@@ -11,6 +11,7 @@ from .contracts import canonical_json, content_digest, validate_contract
 from .contracts_schema import MAX_INT
 from .domains.pipeline import _transform
 from .normalization_primitives import UNITS, FAILURE_REASONS
+from .normalization_chain import CHAIN_RULE_FORMAT,CHAIN_PROFILE_FORMAT,catalog_pin,policy_shape
 from .domains.rules import (DomainError, MAX_FIELDS, TYPES, normalization_field_shape,
     normalization_shape, parser_shape, ref as native_ref, require, token, version)
 from .downstream_checks import CLASSES, _Stage, check_samples, projection
@@ -24,7 +25,8 @@ PROFILE="ares.normalization.profile/1.0.0"
 ASSET_CONTROLS="ares.normalization.asset-controls/1.0.0"
 PROFILE_CONTROLS="ares.normalization.profile-controls/1.0.0"
 GATE_VERSION="normalization-reusable/1.0.0"
-_ASSETS={SEMANTIC:"capability",LOOKUP:"dictionary",TRANSFORM:"component",PROFILE:"component"}
+_ASSETS={SEMANTIC:"capability",LOOKUP:"dictionary",TRANSFORM:"component",PROFILE:"component",CHAIN_PROFILE_FORMAT:"component"}
+_PROFILE_FORMATS=(PROFILE,CHAIN_PROFILE_FORMAT)
 _ERROR_REASONS=FAILURE_REASONS
 _STAMP=re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 
@@ -78,14 +80,25 @@ def dependencies(doc,scope):
             return [_pin(doc["dictionary"],scope,kind="dictionary")]
         require(doc["dictionary"] is None,"normalization.transform_dictionary")
         _field(op,doc["parameters"]);return []
-    _shape(doc,"format","id","version","parser","capture_schema","bindings")
+    if fmt==CHAIN_PROFILE_FORMAT:
+        _shape(doc,"format","id","version","parser","capture_schema","bindings","chain_policy","primitive_catalog")
+        policy_shape(doc["chain_policy"]);require(doc["primitive_catalog"]==catalog_pin(),"normalization.chain_catalog")
+    else:_shape(doc,"format","id","version","parser","capture_schema","bindings")
     require(version(doc["capture_schema"]) and type(doc["bindings"]) is list and
             1<=len(doc["bindings"])<=MAX_FIELDS,"normalization.profile")
     pins=[_pin(doc["parser"],scope,owner="parser",kind="rule")]
     for b in doc["bindings"]:
-        _shape(b,"capture","required","semantic","transform")
+        _shape(b,"capture","required","semantic","transforms" if fmt==CHAIN_PROFILE_FORMAT else "transform")
         require(token(b["capture"]) and type(b["required"]) is bool,"normalization.profile_binding")
-        pins.extend((_pin(b["semantic"],scope,kind="capability"),_pin(b["transform"],scope,kind="component")))
+        pins.append(_pin(b["semantic"],scope,kind="capability"))
+        if fmt==CHAIN_PROFILE_FORMAT:
+            require(type(b["transforms"]) is list and 1<=len(b["transforms"])<=doc["chain_policy"]["max_steps"],
+                    "normalization.chain_resource")
+            pins.extend(_pin(t,scope,kind="component") for t in b["transforms"])
+        else:pins.append(_pin(b["transform"],scope,kind="component"))
+    if fmt==CHAIN_PROFILE_FORMAT:
+        require(sum(len(b["transforms"]) for b in doc["bindings"])<=doc["chain_policy"]["max_total_steps"]
+                and any(len(b["transforms"])>1 for b in doc["bindings"]),"normalization.chain_resource")
     return _unique_refs(pins)
 
 def _entry(resolve,pin,scope,fmt=None):
@@ -104,7 +117,7 @@ def _mapping(doc,scope,resolve):
                     if doc["operation"]=="enum" else doc["parameters"])
 
 def lower_profile(profile,scope,resolve):
-    require(type(profile) is dict and profile.get("format")==PROFILE,"normalization.profile")
+    require(type(profile) is dict and profile.get("format") in _PROFILE_FORMATS,"normalization.profile")
     dependencies(profile,scope)
     parser=_entry(resolve,profile["parser"],scope)["content"];parser_shape(parser)
     require((parser["id"],parser["version"])==(profile["parser"]["id"],profile["parser"]["version"])
@@ -112,12 +125,18 @@ def lower_profile(profile,scope,resolve):
     captures={c["name"] for c in parser["captures"]};result=[]
     for b in profile["bindings"]:
         sem=_entry(resolve,b["semantic"],scope,SEMANTIC)["content"]
-        tr=_entry(resolve,b["transform"],scope,TRANSFORM)["content"]
+        chain=profile["format"]==CHAIN_PROFILE_FORMAT
+        pins=b["transforms"] if chain else [b["transform"]]
+        docs=[_entry(resolve,p,scope,TRANSFORM)["content"] for p in pins];tr=docs[-1]
         require(b["capture"] in captures and (sem["type"],sem["unit"])==(tr["type"],tr["unit"]),
                 "normalization.semantic_transform")
-        result.append(_field(tr["operation"],_mapping(tr,scope,resolve),name=sem["field"],capture=b["capture"],required=b["required"]))
-    n={"format":"ares.normalization/1.0.0","id":profile["id"],"version":profile["version"],
+        f=_field(tr["operation"],_mapping(tr,scope,resolve),name=sem["field"],capture=b["capture"],required=b["required"])
+        if chain:f["steps"]=[{"transform":deepcopy(pin),"dictionary":deepcopy(d["dictionary"]),"operation":d["operation"],
+                              "mapping":_mapping(d,scope,resolve)} for pin,d in zip(pins,docs)]
+        result.append(f)
+    n={"format":CHAIN_RULE_FORMAT if profile["format"]==CHAIN_PROFILE_FORMAT else "ares.normalization/1.0.0","id":profile["id"],"version":profile["version"],
        "parser":native_ref(parser),"capture_schema":profile["capture_schema"],"fields":result}
+    if profile["format"]==CHAIN_PROFILE_FORMAT:n.update(chain_policy=deepcopy(profile["chain_policy"]),primitive_catalog=catalog_pin())
     normalization_shape(n);return n
 
 def _semantic_value(doc,value):
@@ -222,7 +241,9 @@ class NormalizationCatalog:
             row=self.current(item);records[key]=row;pending.extend(row["dependencies"])
         return tuple(records[k] for k in sorted(records))
     def profile(self,pin):
-        row=_entry(self.current,_pin(pin,self.scope,kind="component"),self.scope,PROFILE)
+        row=_entry(self.current,_pin(pin,self.scope,kind="component"),self.scope)
+        require(row["content"].get("format") in _PROFILE_FORMATS,"normalization.profile")
+        _entry(self.current,pin,self.scope,row["content"]["format"])
         self.closure(pin);return row,lower_profile(row["content"],self.scope,self.current)
     def discover(self,query="",*,kind,top_k=8,scan_limit=64,after=0,through=None):
         require(kind in ("capability","dictionary","component"),"normalization.asset_kind")
@@ -236,7 +257,7 @@ class NormalizationCatalog:
         for h in page.hits:
             try:
                 row=self.current(h.ref);doc=row["content"]
-                if doc.get("format")==PROFILE and doc["parser"]==parser_pin and _same_refs(
+                if doc.get("format") in _PROFILE_FORMATS and doc["parser"]==parser_pin and _same_refs(
                     _unique_refs([b["semantic"] for b in doc["bindings"]]),semantics):
                     self.profile(h.ref);hits.append(deepcopy(h.ref))
             except (DomainError,KnowledgeError):continue
@@ -247,7 +268,7 @@ class NormalizationCatalog:
         for dep in deps:self.current(dep)
         proof=self.session.read_evidence(evidence_ref)["content"]
         require(proof["scope"]==self.scope and proof["target"]==target,"normalization.controls")
-        if doc["format"]==PROFILE:
+        if doc["format"] in _PROFILE_FORMATS:
             require(proof["format"]==PROFILE_CONTROLS and proof["parser_ref"]==doc["parser"] and proof["profile_ref"] is None,
                     "normalization.controls")
             require(profile_report(lower_profile(doc,self.scope,self.current),doc,self.scope,self.current,
@@ -261,7 +282,7 @@ class NormalizationCatalog:
 def handles_reusable_normalization(context):
     entry=context.get("candidate",{});pin=entry.get("ref",{});body=entry.get("content",{})
     if pin.get("domain")!="normalization":return False
-    if pin.get("kind")=="rule":return any(r.get("content",{}).get("format")==PROFILE for r in context.get("dependencies",()))
+    if pin.get("kind")=="rule":return body.get("format")==CHAIN_RULE_FORMAT or any(r.get("content",{}).get("format") in _PROFILE_FORMATS for r in context.get("dependencies",()))
     return body.get("format") in _ASSETS
 
 def normalization_publication_gate(context,*,trusted_controls):
@@ -278,9 +299,9 @@ def normalization_publication_gate(context,*,trusted_controls):
         data=proof(entry,context["evidence"])
         require(data["scope"]==scope and data["target"]=={k:pin[k] for k in ("kind","id","version")},"normalization.controls")
         if pin["kind"]=="rule":
-            profiles=[r for r in context["dependencies"] if r["content"].get("format")==PROFILE]
+            profiles=[r for r in context["dependencies"] if r["content"].get("format") in _PROFILE_FORMATS]
             require(len(profiles)==1,"normalization.profile_dependency")
-            pr=profiles[0];profile=_entry(resolve,pr["ref"],scope,PROFILE)["content"]
+            pr=profiles[0];profile=_entry(resolve,pr["ref"],scope,pr["content"]["format"])["content"]
             require(_same_refs(entry["dependencies"],[profile["parser"],pr["ref"]]) and
                     doc==lower_profile(profile,scope,resolve),"normalization.native_lowering")
             require(not any(r["content"]["parser"]==doc["parser"] for r in context["peers"]),"normalization.peer_conflict")
@@ -288,7 +309,7 @@ def normalization_publication_gate(context,*,trusted_controls):
         else:
             require(_target(doc)=={k:pin[k] for k in ("kind","id","version")} and
                     _same_refs(entry["dependencies"],dependencies(doc,scope)),"normalization.asset_dependency")
-            profile=doc if doc["format"]==PROFILE else None;expected=None
+            profile=doc if doc["format"] in _PROFILE_FORMATS else None;expected=None
         if profile is not None:
             _shape(data,"format","scope","target","parser_ref","profile_ref","training","frozen")
             require(data["format"]==PROFILE_CONTROLS and data["parser_ref"]==profile["parser"] and data["profile_ref"]==expected,

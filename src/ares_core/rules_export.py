@@ -138,6 +138,7 @@ def export_rules(registry: BundleRegistry, pin: dict, policy: ExportPolicy, dire
     evidence = registry.evidence(pin)
     m = evidence["manifest"]
     rules = RuleSet.from_dict(registry.rules(pin)).to_dict()
+    _require(all(n["format"]=="ares.normalization/1.0.0" for n in rules["normalizers"]), "export.chain_unverified")
     examples = evidence["examples"]
     _require(content_digest(rules) == m["rules_digest"] == policy.rules_digest
              and content_digest(examples) == m["examples_digest"] == policy.examples_digest, "export.policy")

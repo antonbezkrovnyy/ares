@@ -53,6 +53,11 @@ fn catalog() -> Result<&'static Catalog, &'static str> {
     CATALOG.as_ref().map_err(|e| *e)
 }
 
+pub(crate) fn pin_digest() -> Result<String, &'static str> {
+    let value: Value = serde_json::from_str(SOURCE).map_err(|_|ERROR)?;
+    Ok(crate::digest(&value))
+}
+
 pub(crate) fn primitive(operation: &str) -> Result<&'static Primitive, &'static str> {
     catalog()?.operations.get(operation).ok_or(ERROR)
 }

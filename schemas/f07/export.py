@@ -6,6 +6,7 @@ from pathlib import Path
 from ares_core.compiler import (DOMAINS, EXTENSIONS, LIMITS, MANIFEST_FORMAT, VERSION,
                                 TEMPLATE_EXTENSION, NORMALIZATION_EXTENSION, TAXONOMY_EXTENSION, GRAPH_EXTENSION, PARSER_PREVIEW, compile_bundle)
 from ares_core.domains.rules import RuleSet, TYPES
+from ares_core.normalization_chain import CHAIN_EXTENSION,CHAIN_OUTPUT_SCHEMA,CHAIN_VALIDATOR_VERSION
 from ares_core.contracts import load_json
 
 HERE = Path(__file__).resolve().parent
@@ -36,7 +37,8 @@ def schema():
             if name in ("parser", "normalization"):
                 rule["properties"]["capture_schema"] = {"const": VERSION}
         if name == "normalization":
-            field = definition["properties"]["fields"]["items"]
+          for arm in definition.get("oneOf",[definition]):
+            field = arm["properties"]["fields"]["items"]
             field["properties"]["type"] = {"enum": sorted(set(TYPES.values()))}
             field["required"].append("type")
             field.setdefault("allOf", []).extend([
@@ -49,15 +51,15 @@ def schema():
         "format": {"const": MANIFEST_FORMAT},
         **{key: {"const": VERSION} for key in (
             "compiler_version", "ir_version", "runtime_version", "input_schema")},
-        "output_schema": {"enum": [VERSION, TAXONOMY_EXTENSION]},
-        "validator_version": {"enum": [VERSION, TAXONOMY_EXTENSION, GRAPH_EXTENSION]},
+        "output_schema": {"enum": [VERSION,TAXONOMY_EXTENSION,CHAIN_OUTPUT_SCHEMA]},
+        "validator_version": {"enum": [VERSION,TAXONOMY_EXTENSION,GRAPH_EXTENSION,CHAIN_VALIDATOR_VERSION]},
         **{key: digest for key in (
             "bundle_id", "rules_digest", "examples_digest", "validation_digest", "artifact_digest")},
         "previous_bundle_id": {"anyOf": [digest, {"type": "null"}]},
         "limits": {"const": LIMITS},
         "extensions": {"enum": [{**EXTENSIONS, "parser": p, "normalization": n, "taxonomy": t}
                                 for p in (VERSION, TEMPLATE_EXTENSION, GRAPH_EXTENSION)
-                                for n in (VERSION, NORMALIZATION_EXTENSION)
+                                for n in (VERSION,NORMALIZATION_EXTENSION,CHAIN_EXTENSION)
                                 for t in (VERSION, TAXONOMY_EXTENSION)]},
     })
     groups = {key: {"type": "array", "minItems": 1, "maxItems": 32,

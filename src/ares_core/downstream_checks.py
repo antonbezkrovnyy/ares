@@ -16,7 +16,7 @@ DOMAINS = {"normalization": "parser", "taxonomy": "normalization"}
 CLASSES = {"positive", "negative", "boundary"}
 ROLES = ("event_time", "action", "subject", "object")
 TYPES_ALLOWED = {"timestamp", "string", "integer"}
-REASONS = {"missing", "empty", "null", "type", "range", "invalid", "unknown_enum",
+REASONS = {"resource", "missing", "empty", "null", "type", "range", "invalid", "unknown_enum",
            "timestamp_context_or_format"}
 
 
@@ -354,6 +354,7 @@ def native_candidate(owner, rule, rule_id, version_, upstream, parser):
 
 def candidate_view(owner, rule, upstream, parser, cat):
     if owner == "normalization":
+        require(rule["format"]=="ares.normalization/1.0.0","candidate.chain_owner_required")
         by_name = {f["name"]: f for f in rule["fields"]}
         cap, enum = cat["capabilities"], cat["enum"]
         require(set(by_name) == {f["name"] for f in cap["fields"]}, "candidate.fields")
@@ -412,6 +413,7 @@ def _value_ok(typ, value):
 
 
 def _normalized_view(obs, n, p):
+    from .normalization_chain import CHAIN_RULE_FORMAT,step_lineage
     _shape(obs, "outcome", "diagnostics", "normalization", "values")
     require(obs["outcome"] == "normalized" and obs["normalization"] == ref(n), "observation.unconfirmed")
     fs = {f["name"]: f for f in n["fields"]}
@@ -431,6 +433,7 @@ def _normalized_view(obs, n, p):
         _shape(v, "value", "type", "unit", "lineage")
         lin = {"capture": f["capture"], "operation": f["operation"],
                "path": _path(p, f["capture"]), "parser": ref(p), "normalization": ref(n)}
+        if n["format"]==CHAIN_RULE_FORMAT:lin["chain"]=step_lineage(n,f)
         require(v["lineage"] == lin and v["type"] == TYPES[f["operation"]] and
                 v["unit"] == f["unit"] and _value_ok(v["type"], v["value"]), "observation.lineage_or_type")
         if f["operation"] == "enum":
@@ -439,6 +442,7 @@ def _normalized_view(obs, n, p):
             require(v["value"] <= 65535, "observation.lineage_or_type")
         result[k] = {key: v[key] for key in ("value", "type", "unit")}
         result[k].update(capture=lin["capture"], operation=lin["operation"])
+        if n["format"]==CHAIN_RULE_FORMAT:result[k]["chain"]=lin["chain"]
     return result
 
 

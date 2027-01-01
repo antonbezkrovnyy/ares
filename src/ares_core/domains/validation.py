@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..contracts import canonical_json, content_digest
 from .pipeline import evaluate, parse, normalize, module_lineage_key
+from ..normalization_chain import CHAIN_RULE_FORMAT,CHAIN_OUTPUT_SCHEMA,CHAIN_VALIDATOR_VERSION
 from .rules import DomainError, Json, RuleSet, ref, require, shape, token, MODULE_OUTPUT_SCHEMA, TAXONOMY_MULTI_FORMAT
 
 VALIDATOR_VERSION = "1.0.0"
@@ -13,7 +14,7 @@ CATEGORIES = {"positive", "negative", "boundary"}
 
 def validator_version(rules: RuleSet) -> str:
     rd=rules.to_dict()
-    return GRAPH_VALIDATOR_VERSION if "parser_components" in rd else MULTI_VALIDATOR_VERSION if "module_definitions" in rd else VALIDATOR_VERSION
+    return CHAIN_VALIDATOR_VERSION if any(n["format"]==CHAIN_RULE_FORMAT for n in rd["normalizers"]) else GRAPH_VALIDATOR_VERSION if "parser_components" in rd else MULTI_VALIDATOR_VERSION if "module_definitions" in rd else VALIDATOR_VERSION
 
 
 def semantic_lineage(event: Json) -> Json:
@@ -24,9 +25,10 @@ def semantic_lineage(event: Json) -> Json:
     result = {}
     for key, module_ref in paths.items():
         line = event["lineage"][key]
-        shape(line, "parser capture path normalization operation taxonomy" + (" module_definition" if module_ref else ""))
+        shape(line, "parser capture path normalization operation taxonomy" + (" module_definition" if module_ref else "")+(" chain" if event["schema_version"]==CHAIN_OUTPUT_SCHEMA else ""))
         require(all(line[k] == event[k] for k in ("parser", "normalization", "taxonomy")), "examples.lineage")
         result[key] = {k: line[k] for k in ("capture", "path", "operation")}
+        if event["schema_version"]==CHAIN_OUTPUT_SCHEMA:result[key]["chain"]=line["chain"]
         if module_ref:
             require(line["module_definition"] == module_ref, "examples.lineage")
             result[key]["module_definition"] = module_ref
@@ -67,7 +69,7 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         if graph:projection["parser_captures"]=parsed["captures"]
         if actual["event"] is not None:
             projection.update(core=actual["event"]["core"], modules=actual["event"]["modules"])
-            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA or graph:
+            if actual["event"]["schema_version"] in (MODULE_OUTPUT_SCHEMA,CHAIN_OUTPUT_SCHEMA) or graph:
                 projection["lineage"] = semantic_lineage(actual["event"])
         passed = canonical_json(projection) == canonical_json(expected)
         checks.append({"id": ex["id"], "passed": passed, "outcome": actual["outcome"]})
@@ -76,8 +78,9 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         if actual["event"] is not None:
             for key in ("parser", "normalization", "taxonomy"):
                 coverage[actual["event"][key]["id"]].add(ex["category"])
-            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA:
+            if actual["event"]["schema_version"] in (MODULE_OUTPUT_SCHEMA,CHAIN_OUTPUT_SCHEMA):
                 for module in actual["event"]["modules"]:
+                    if "definition_ref" not in module:continue
                     module_coverage[(actual["event"]["taxonomy"]["id"], module["id"])].add(ex["category"])
         elif ex["category"] == "negative":
             outcome = actual["outcome"]

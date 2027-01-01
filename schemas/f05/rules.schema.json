@@ -164,108 +164,421 @@
       "type": "object"
     },
     "normalization": {
-      "additionalProperties": false,
-      "properties": {
-        "capture_schema": {
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "type": "string"
-        },
-        "fields": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "capture": {
-                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                "type": "string"
-              },
-              "mapping": {
-                "anyOf": [
-                  {
-                    "additionalProperties": {
-                      "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                      "type": "string"
-                    },
-                    "maxProperties": 32,
-                    "type": "object"
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capture_schema": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "fields": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "capture": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
                   },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "offset": {
-                        "pattern": "^[+-][0-9]{2}:[0-9]{2}$",
-                        "type": "string"
+                  "mapping": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        },
+                        "maxProperties": 32,
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "offset": {
+                            "pattern": "^[+-][0-9]{2}:[0-9]{2}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "offset"
+                        ],
+                        "type": "object"
                       }
-                    },
-                    "required": [
-                      "offset"
-                    ],
-                    "type": "object"
+                    ]
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "nonempty-string",
+                      "utc-timestamp",
+                      "syslog-year-timestamp",
+                      "uint-bytes",
+                      "uint-port",
+                      "uint-count",
+                      "enum"
+                    ]
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "unit": {
+                    "enum": [
+                      null,
+                      "bytes"
+                    ]
                   }
-                ]
+                },
+                "required": [
+                  "name",
+                  "capture",
+                  "operation",
+                  "required",
+                  "unit",
+                  "mapping"
+                ],
+                "type": "object"
               },
-              "name": {
-                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                "type": "string"
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "format": {
+              "const": "ares.normalization/1.0.0"
+            },
+            "id": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "parser": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "format",
+            "id",
+            "version",
+            "parser",
+            "capture_schema",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capture_schema": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "chain_policy": {
+              "additionalProperties": false,
+              "properties": {
+                "max_intermediate_utf8_bytes": {
+                  "maximum": 4096,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_steps": {
+                  "maximum": 32,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_total_steps": {
+                  "maximum": 32,
+                  "minimum": 1,
+                  "type": "integer"
+                }
               },
-              "operation": {
-                "enum": [
-                  "nonempty-string",
-                  "utc-timestamp",
-                  "syslog-year-timestamp",
-                  "uint-bytes",
-                  "uint-port",
-                  "uint-count",
-                  "enum"
-                ]
+              "required": [
+                "max_steps",
+                "max_total_steps",
+                "max_intermediate_utf8_bytes"
+              ],
+              "type": "object"
+            },
+            "fields": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "capture": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "mapping": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        },
+                        "maxProperties": 32,
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "offset": {
+                            "pattern": "^[+-][0-9]{2}:[0-9]{2}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "offset"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "nonempty-string",
+                      "utc-timestamp",
+                      "syslog-year-timestamp",
+                      "uint-bytes",
+                      "uint-port",
+                      "uint-count",
+                      "enum"
+                    ]
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "steps": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "dictionary": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "digest": {
+                                  "pattern": "^[0-9a-f]{64}$",
+                                  "type": "string"
+                                },
+                                "domain": {
+                                  "const": "normalization"
+                                },
+                                "id": {
+                                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "const": "dictionary"
+                                },
+                                "scope": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "environment_id": {
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "installation_id": {
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "tenant_id": {
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "installation_id",
+                                    "tenant_id",
+                                    "environment_id"
+                                  ],
+                                  "type": "object"
+                                },
+                                "version": {
+                                  "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "scope",
+                                "domain",
+                                "kind",
+                                "id",
+                                "version",
+                                "digest"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "mapping": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {
+                                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                                "type": "string"
+                              },
+                              "maxProperties": 32,
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "offset": {
+                                  "pattern": "^[+-][0-9]{2}:[0-9]{2}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "offset"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "operation": {
+                          "enum": [
+                            "nonempty-string",
+                            "utc-timestamp",
+                            "syslog-year-timestamp",
+                            "uint-bytes",
+                            "uint-port",
+                            "uint-count",
+                            "enum"
+                          ]
+                        },
+                        "transform": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "digest": {
+                              "pattern": "^[0-9a-f]{64}$",
+                              "type": "string"
+                            },
+                            "domain": {
+                              "const": "normalization"
+                            },
+                            "id": {
+                              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                              "type": "string"
+                            },
+                            "kind": {
+                              "const": "component"
+                            },
+                            "scope": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "environment_id": {
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                },
+                                "installation_id": {
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                },
+                                "tenant_id": {
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "installation_id",
+                                "tenant_id",
+                                "environment_id"
+                              ],
+                              "type": "object"
+                            },
+                            "version": {
+                              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scope",
+                            "domain",
+                            "kind",
+                            "id",
+                            "version",
+                            "digest"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "transform",
+                        "dictionary",
+                        "operation",
+                        "mapping"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "unit": {
+                    "enum": [
+                      null,
+                      "bytes"
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "capture",
+                  "operation",
+                  "required",
+                  "unit",
+                  "mapping",
+                  "steps"
+                ],
+                "type": "object"
               },
-              "required": {
-                "type": "boolean"
-              },
-              "unit": {
-                "enum": [
-                  null,
-                  "bytes"
-                ]
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "format": {
+              "const": "ares.normalization/1.1.0"
+            },
+            "id": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "parser": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "primitive_catalog": {
+              "const": {
+                "digest": "7a72f3a0d92f2e590faf2da11fdc2a3281cd268895e2daeca77ff9b905ee028c",
+                "format": "ares.normalization.primitives/1.0.0"
               }
             },
-            "required": [
-              "name",
-              "capture",
-              "operation",
-              "required",
-              "unit",
-              "mapping"
-            ],
-            "type": "object"
+            "version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
           },
-          "maxItems": 32,
-          "minItems": 1,
-          "type": "array"
-        },
-        "format": {
-          "const": "ares.normalization/1.0.0"
-        },
-        "id": {
-          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-          "type": "string"
-        },
-        "parser": {
-          "$ref": "#/$defs/rule_ref"
-        },
-        "version": {
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "type": "string"
+          "required": [
+            "format",
+            "id",
+            "version",
+            "parser",
+            "capture_schema",
+            "fields",
+            "chain_policy",
+            "primitive_catalog"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "format",
-        "id",
-        "version",
-        "parser",
-        "capture_schema",
-        "fields"
-      ],
-      "type": "object"
+      ]
     },
     "parser": {
       "oneOf": [

@@ -9,6 +9,7 @@ from typing import Any
 
 from .contracts import ContractError, canonical_json, content_digest, load_json
 from .normalization_primitives import EXTENDED_OPERATIONS
+from .normalization_chain import CHAIN_RULE_FORMAT,CHAIN_EXTENSION,CHAIN_OUTPUT_SCHEMA
 from .domains.rules import (DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique,
                             TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, MODULE_OUTPUT_SCHEMA)
 from .domains.validation import VALIDATOR_VERSION, MULTI_VALIDATOR_VERSION, GRAPH_VALIDATOR_VERSION, validate_rules, validator_version
@@ -34,7 +35,7 @@ def _parser_extension(parsers: list[Json]) -> str:
 
 def _extensions(artifact: Json) -> Json:
     return {**EXTENSIONS, "parser": _parser_extension(artifact["parsers"]),
-            "normalization": NORMALIZATION_EXTENSION if any(
+            "normalization": CHAIN_EXTENSION if any("chain_policy" in n for n in artifact["normalizers"]) else NORMALIZATION_EXTENSION if any(
                 f["operation"] in EXTENDED_NORMALIZATION for n in artifact["normalizers"] for f in n["fields"]
             ) else VERSION, "taxonomy": TAXONOMY_EXTENSION if "module_definitions" in artifact else VERSION}
 
@@ -128,7 +129,8 @@ def _raise_source(artifact: Json) -> RuleSet:
             rule = copy.deepcopy({k: v for k, v in ir.items() if k != "ref"})
             fmt = (COMPONENT_FORMAT if domain=="parser.component" else GRAPH_FORMAT if domain=="parser" and ir.get("codec")==GRAPH_CODEC else
                    TAXONOMY_MULTI_FORMAT if domain == "taxonomy" and "modules" in ir else
-                   TAXONOMY_MODULE_FORMAT if domain == "taxonomy.module" else f"ares.{domain}/{VERSION}")
+                   TAXONOMY_MODULE_FORMAT if domain == "taxonomy.module" else
+                   CHAIN_RULE_FORMAT if domain=="normalization" and "chain_policy" in ir else f"ares.{domain}/{VERSION}")
             rule.update(format=fmt, id=identity["id"], version=identity["version"])
             if domain in ("parser", "normalization"):
                 require(rule["capture_schema"] == VERSION, "ir.capture_schema")
@@ -162,7 +164,7 @@ def validate_bundle(bundle: Json) -> Json:
         rules = _raise_source(bundle["artifact"])
         exts = _extensions(bundle["artifact"])
         require(m["extensions"] == exts and m["validator_version"] == validator_version(rules)
-                and m["output_schema"] == (MODULE_OUTPUT_SCHEMA if exts["taxonomy"] == TAXONOMY_EXTENSION else VERSION), "ir.version")
+                and m["output_schema"] == (CHAIN_OUTPUT_SCHEMA if exts["normalization"]==CHAIN_EXTENSION else MODULE_OUTPUT_SCHEMA if exts["taxonomy"] == TAXONOMY_EXTENSION else VERSION), "ir.version")
         require(rules.digest == m["rules_digest"], "ir.rules_digest")
         require(canonical_json(_lower(rules)) == canonical_json(bundle["artifact"]), "ir.artifact")
         return copy.deepcopy(bundle)
@@ -206,7 +208,7 @@ def compile_bundle(rules: RuleSet, examples: list[Json], *, previous_bundle_id: 
         manifest = {
             "format": MANIFEST_FORMAT, "compiler_version": VERSION, "ir_version": VERSION,
             "runtime_version": VERSION, "input_schema": VERSION,
-            "output_schema": MODULE_OUTPUT_SCHEMA if "module_definitions" in artifact else VERSION,
+            "output_schema": CHAIN_OUTPUT_SCHEMA if _extensions(artifact)["normalization"]==CHAIN_EXTENSION else MODULE_OUTPUT_SCHEMA if "module_definitions" in artifact else VERSION,
             "rules_digest": rules.digest, "examples_digest": report["examples_digest"],
             "validation_digest": content_digest(report), "validator_version": validator_version(rules),
             "artifact_digest": content_digest(artifact), "limits": copy.deepcopy(LIMITS),

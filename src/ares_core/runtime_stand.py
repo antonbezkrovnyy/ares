@@ -157,7 +157,28 @@ def _verify_event_artifact(result, bundle):
     _need(len(matches)==1,"stand.event_taxonomy_pin")
     t=matches[0]
     multi="modules" in t
-    _need(event["schema_version"]==("1.1.0" if multi else "1.0.0"),"stand.event_schema_pin")
+    from .normalization_chain import CHAIN_OUTPUT_SCHEMA, step_lineage
+    normalizers=[n for n in artifact["normalizers"] if n["ref"]==event["normalization"]]
+    _need(len(normalizers)==1,"stand.event_normalization_pin")
+    n=normalizers[0];chain="chain_policy" in n
+    _need(event["schema_version"]==(CHAIN_OUTPUT_SCHEMA if chain else "1.1.0" if multi else "1.0.0"),"stand.event_schema_pin")
+    if chain:
+        _need(t["normalization"]==event["normalization"] and n["parser"]==event["parser"],"stand.event_chain_pin")
+        from .domains.rules import parser_capture_path
+        parsers=[p for p in artifact["parsers"] if p["ref"]==event["parser"]]
+        _need(len(parsers)==1,"stand.event_chain_pin")
+        parser=parsers[0];captures={c["name"]:c for c in parser["captures"]}
+        fs={f["name"]:f for f in n["fields"]}
+        def verify_path(key,field):
+            f=fs[field];path=event["lineage"][key]
+            _need(path["chain"]==step_lineage(n,f) and path["capture"]==f["capture"] and path["operation"]==f["operation"] and
+                  path["path"]==parser_capture_path(parser,captures[f["capture"]]["key"]),
+                  "stand.event_chain_pin")
+        for role,field in t["core"].items():verify_path("core."+role,field)
+        verify_path("core.class",t["condition"]["field"])
+        if not multi:
+            fields={f["name"]:f["field"] for f in t["module"]["fields"]}
+            for name in event["modules"][0]["fields"]:verify_path("module."+name,fields[name])
     if not multi:
         # Legacy mixed-bundle event still has precisely its old mapping module.
         modules=event["modules"]
@@ -195,6 +216,8 @@ def _verify_event_artifact(result, bundle):
         for name,value in fields.items():
             slot=specs[name]["slot"]; f=norm_fields[by_slot[slot]]; capture=captures[f["capture"]]
             path=event["lineage"]["module/"+module["id"]+"/"+name]
+            if chain:
+                _need(path["chain"]==step_lineage(n,f),"stand.event_chain_pin")
             _need(typed_module_value(slots[slot]["type"],value) and
                   path["module_definition"]==definition["ref"] and path["capture"]==f["capture"] and
                   path["operation"]==f["operation"] and path["path"]==parser_capture_path(parser,capture["key"]),

@@ -173,6 +173,7 @@ def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, sta
         admitted = evidence["manifest"]
         rules = RuleSet.from_dict(registry.rules(pin))
         data = rules.to_dict()
+        _require(all(n["format"]=="ares.normalization/1.0.0" for n in data["normalizers"]), "handoff.chain_unverified")
         examples = evidence["examples"]
         _require(rules.digest == admitted["rules_digest"] == policy.rules_digest
                  and content_digest(examples) == admitted["examples_digest"] == policy.examples_digest
