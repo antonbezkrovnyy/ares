@@ -545,6 +545,15 @@ class RuntimeFlow:
         """Identity of this local input journal, not a transferable authorization."""
         return self.db.execute("SELECT id FROM research_stream").fetchone()[0]
 
+    def ingress_origin(self, scope, observation_id):
+        """Scoped local original delivery identity; never returns RAW or an egress grant."""
+        with self._tx():
+            row = self._row(scope, observation_id)
+            return {"scope": load_json(row["scope"]), "source": row["source"],
+                    "observation_id": row["id"], "upload_id": row["upload"],
+                    "position": row["position"], "input_digest": row["digest"],
+                    "runtime_stream_id": self.research_stream_id}
+
     def research_failures(self, scope, source, *, after=0, limit=32):
         """Bounded, scoped control-plane projection. Never releases raw or event values."""
         key = canonical_json(validate_scope(scope)), _source(source)

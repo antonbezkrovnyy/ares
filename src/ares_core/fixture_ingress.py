@@ -154,6 +154,50 @@ def _receipt(row, position):
     return result
 
 
+def read_fixture_manifest(journal, *, scope, source, upload_id, operator_id, runtime_stream_id):
+    """Read the original local owner approval by exact scoped upload identity.
+
+    Trusted single-operator caller only. No input file, RAW, external transfer
+    permission or mutable classification is returned. Missing/corrupt journals
+    fail closed; this function never creates a database.
+    """
+    scope = _scope(scope)
+    _require(token(source), "fixture.source")
+    upload_id, operator_id, runtime_stream_id = map(_uuid, (upload_id, operator_id, runtime_stream_id))
+    path = Path(journal)
+    db = None
+    try:
+        st = path.lstat()
+        _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+                 and not (st.st_mode & 0o077), "fixture.journal_unavailable")
+        db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
+        row = db.execute("SELECT manifest FROM fixture_uploads WHERE scope=? AND source=? AND upload=?",
+                         (canonical_json(scope), source, upload_id)).fetchone()
+        _require(row is not None, "fixture.manifest_missing")
+        m = load_json(row[0])
+        _require(type(m) is dict and set(m) == {"version","scope","source","upload_id","operator_id","purpose",
+                    "classification","local_processing_authorized","external_transfer_authorized","file_sha256",
+                    "file_bytes","row_count","max_file_bytes","max_rows","framing","max_row_bytes","runtime_stream_id"}
+                 and m["version"] == "ares.fixture.approval/1" and m["scope"] == scope and m["source"] == source
+                 and m["upload_id"] == upload_id and m["operator_id"] == operator_id
+                 and m["runtime_stream_id"] == runtime_stream_id and m["purpose"] == "local_fixture_ingest"
+                 and m["local_processing_authorized"] is True and m["external_transfer_authorized"] is False
+                 and m["classification"] in _CLASSIFICATIONS and m["framing"] == "lf-utf8"
+                 and _digest(m["file_sha256"]) and all(type(m[k]) is int for k in
+                     ("file_bytes","row_count","max_file_bytes","max_rows","max_row_bytes"))
+                 and 1 <= m["row_count"] <= m["max_rows"] <= MAX_ROWS
+                 and 0 <= m["file_bytes"] <= m["max_file_bytes"] <= MAX_FILE_BYTES
+                 and 1 <= m["max_row_bytes"] <= MAX_INPUT_BYTES, "fixture.manifest_invalid")
+        return m
+    except FixtureError:
+        raise
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
+        raise FixtureError("fixture.journal_unavailable") from None
+    finally:
+        if db is not None:
+            db.close()
+
+
 class FixtureIngress:
     """Persist only the approved upload manifest; delegate durable rows to RuntimeFlow.
 

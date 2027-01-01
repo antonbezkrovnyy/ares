@@ -70,7 +70,7 @@ import json,sys
 from pathlib import Path
 p=Path(sys.argv[1]); read=lambda n:json.loads((p/n).read_bytes())
 s=read("reopened.json"); dup=read("duplicate.json")
-assert s["active"]["bundle_id"]==sys.argv[2] and s["runtime"]["accepted"]==3 and s["model_dispatched"] is False
+assert s["active"]["bundle_id"]==sys.argv[2] and s["runtime"]["accepted"]==3 and type(s["model_calls_added_by_command"]) is int and s["model_calls_added_by_command"] == 0
 assert dup["new_observations"]==0 and dup["duplicate_deliveries"]==3
 assert [x["observation_id"] for x in dup["rows"]]==[x["observation_id"] for x in read("ingress.json")["rows"]]
 PY
