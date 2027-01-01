@@ -411,7 +411,7 @@ class StandResearch:
                   route.credential is None)
         _need(type(authorize_external_model) is bool and (loopback or (external and authorize_external_model)),
               "external_model_not_authorized")
-        origin_digest=self._synthetic_origin(c) if external else None
+        origin_digest=self._synthetic_origin(c) if external or worker_approval_deadline_epoch is not None else None
         _need(c["task_id"] and self.stand.session.get_task(c["task_id"])["state"] in {"REQUESTED","READY"},
               "task_not_runnable")
         oid, attempt = c["feedback"]["observation_id"], c["feedback"]["attempt"]

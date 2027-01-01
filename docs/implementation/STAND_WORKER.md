@@ -134,8 +134,10 @@ addition to the monotonic case duration. StandResearch records one-shot
 durable intent before any possible provider request. Failed or uncertain calls
 remain real F02/F04 states. An expired claim returns to queue only if no durable
 run intent, exact F02 task never started an attempt, no ledger calls and no
-pending effects. A separately initiated owner run with a different route digest or external
-authorization cannot satisfy the queued worker approval; its actual case
+pending effects. A separately initiated owner run, even on the same route, cannot satisfy the
+queued worker approval without the exact recorded route digest, absolute approval
+deadline and verified synthetic origin manifest. An older unresolved receipt
+without those proofs fails closed. The actual case
 progress remains visible, but the job needs reconciliation. Otherwise
 observe and fence needs_reconcile; never automatically resubmit, reset budget, create another task, or fallback.
 A terminal candidate awaits owner publication; known non-successful task needs

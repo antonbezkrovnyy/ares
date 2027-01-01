@@ -180,6 +180,22 @@ class StandWorkerTests(TestCase):
             self.assertEqual(observed["current_case"]["task_state"],"SUCCEEDED")
             self.assertEqual(approved.calls,[]);self.assertEqual(len(manual.calls),4)
 
+    def test_manual_same_route_is_not_worker_deadline_authorization(self):
+        with peer() as server:
+            self.fixture(server)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                with patch.dict(os.environ,{"ARES_STAND_KEY":KEY}):
+                    r=asyncio.run(svc.run(self.cid,route(server),authorize_route=True))
+                self.assertEqual(r["task_state"],"SUCCEEDED")
+                self.assertEqual(r["run"]["route_digest"],self.approval["route_digest"])
+                self.assertNotIn("worker_approval_deadline_epoch",r["run"])
+                self.assertEqual(len(server.calls),4)
+            self.cli("run","--cycles","1","--enable-loopback-provider","--max-approved-jobs","1")
+            job=self.queued()
+            self.assertEqual(job["state"],"needs_reconcile")
+            self.assertFalse(job["recorded_run_matches_approval"])
+            self.assertEqual(len(server.calls),4)
+
     def test_unknown_transport_never_reissues_after_restart(self):
         with peer("unknown") as server:
             self.fixture(server)
@@ -266,6 +282,7 @@ class StandWorkerTests(TestCase):
                     result=asyncio.run(svc.run(self.cid,r,authorize_route=True,worker_approval_deadline_epoch=self.deadline))
                 self.assertEqual(result["calls"],[])
                 self.assertEqual(result["run"]["worker_approval_deadline_epoch"],self.deadline)
+                self.assertEqual(result["run"]["synthetic_origin_manifest_digest"],self.approval["synthetic_origin_manifest_digest"])
             self.assertEqual(server.calls,[])
 
     def test_two_approved_jobs_share_one_actual_local_provider_window(self):

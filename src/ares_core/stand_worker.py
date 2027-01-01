@@ -365,7 +365,9 @@ def _case_facts(svc,j):
     uncertain=any(s not in ("settled","released") for s in states) or bool(pending)
     facts={"task_state":task["state"],"task_epoch":task["current_epoch"],"run_state":run["state"] if run else None,
            "recorded_run_matches_approval":None if run is None else
-               run.get("route_digest")==a["route_digest"] and run.get("external_model_authorized") is False,
+               run.get("route_digest")==a["route_digest"] and run.get("external_model_authorized") is False
+               and run.get("worker_approval_deadline_epoch")==a["approval_expires_at_epoch"]
+               and run.get("synthetic_origin_manifest_digest")==a["synthetic_origin_manifest_digest"],
            "ledger_calls":len(states),"settled_calls":states.count("settled"),"released_calls":states.count("released"),
            "unsettled_calls":sum(s not in ("settled","released") for s in states),
            "pending_effect_count":len(pending),"uncertain_effects":uncertain}
