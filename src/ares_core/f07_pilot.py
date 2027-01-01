@@ -78,8 +78,14 @@ class RustRuntime:
     a production streaming implementation.
     """
 
-    def __init__(self, binary: Path):
+    def __init__(self, binary: Path, *, isolated_environment=False):
         self.binary = binary.resolve()
+        if type(isolated_environment) is not bool:raise ValueError("f07.runtime_environment")
+        self._child_environment=None
+        if isolated_environment:
+            self._child_environment={"PATH":os.defpath,"LANG":"C.UTF-8","LC_ALL":"C.UTF-8"}
+            if os.name=="nt" and os.environ.get("SYSTEMROOT"):
+                self._child_environment["SYSTEMROOT"]=os.environ["SYSTEMROOT"]
 
     def _call(self, command: str, bundle: dict, value) -> dict | list:
         with TemporaryDirectory(prefix="ares-f07-ir-") as tmp:
@@ -96,7 +102,7 @@ class RustRuntime:
             try:
                 result = subprocess.run(args, input=stdin if stdin is not None else b"",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        check=True, timeout=30)
+                                        check=True, timeout=30, **({"env":self._child_environment} if self._child_environment is not None else {}))
                 return load_json(result.stdout)
             except (subprocess.SubprocessError, OSError, ValueError):
                 raise RuntimeError("f07.runtime_process_failed") from None

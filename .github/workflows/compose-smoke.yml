@@ -103,3 +103,36 @@ jobs:
             --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
             "$image" python -m ares_core.acceptance \
             --pattern extended_diverse_acceptance.py --expect-count 2
+
+  coordinated_http:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    # Actual local 18-role HTTP chain took ~607s under concurrent load.
+    # Allow native build, dependencies and CI variance; not a model/task budget.
+    timeout-minutes: 50
+    steps:
+      - name: Check out exact public source for coordinated HTTP acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          src="$RUNNER_TEMP/ares-coordinated-http"
+          git init --quiet "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - name: Build actual Rust image and run exact local wire acceptance
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-coordinated-http
+        run: |
+          set -euo pipefail
+          image="ares-coordinated-http:$GITHUB_SHA"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
+          # Docker network none still supports localhost; no external model,
+          # credentials, host mounts, egress or provider account is involved.
+          docker run --rm --pull never --network none \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            "$image" python -m ares_core.acceptance \
+            --pattern extended_coordinated_chain_http.py --expect-count 1

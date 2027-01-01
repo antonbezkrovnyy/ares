@@ -16,6 +16,14 @@ from uuid import UUID
 
 from .contracts import canonical_json,content_digest,validate_contract
 from .coordinated_http import CoordinatedLoopbackProvider, CoordinatedHTTPError, TRANSPORT
+
+def _chain_http(provider):
+    # Exact explicitly approved profile type, imported lazily to preserve the
+    # shared StageLimits admission dependency. No generic provider protocol.
+    from .coordinated_chain_http import CoordinatedChainProvider
+    return type(provider) is CoordinatedChainProvider
+
+def _http(provider):return type(provider) is CoordinatedLoopbackProvider or _chain_http(provider)
 from ._f04 import check_time,timestamp,ControlError
 from .engine import AgentEngine
 from .engine_types import Access,Limits as EngineLimits,EngineWait,EngineError,checked_ref
@@ -168,7 +176,7 @@ class _CaseBridge(ResearchBridge):
     def _prepare(self,ctx):
         try:self.c._before_handoff(self.case,self.stage)
         except CoordinationError:raise EngineWait("resource.quota_exhausted") from None
-        if type(self.c.provider) is CoordinatedLoopbackProvider:
+        if _http(self.c.provider):
             try:self.c.provider.before_intent(self.case,self.stage)
             except CoordinatedHTTPError as exc:
                 if exc.code in {"deadline","rate_deadline"}:raise EngineWait("resource.unavailable") from None
@@ -176,13 +184,19 @@ class _CaseBridge(ResearchBridge):
             except ValueError:raise EngineError("policy.denied") from None
         req,aid=super()._prepare(ctx)
         req=replace(req,deadline=min(req.deadline,self.case["deadline"]))
-        if type(self.c.provider) is CoordinatedLoopbackProvider:
+        if _http(self.c.provider):
             try:self.c.provider.request_check(req,self.case,self.stage)
             except CoordinatedHTTPError as exc:
                 if exc.code=="budget":raise EngineWait("resource.quota_exhausted") from None
                 raise EngineError("policy.denied") from None
             except ValueError:raise EngineError("policy.denied") from None
         return req,aid
+    def _resolve_current(self,entry,ctx):
+        decision=super()._resolve_current(entry,ctx)
+        if _chain_http(self.c.provider):
+            from .coordinated_chain_http import checked_chain_resolution
+            return checked_chain_resolution(self,entry,ctx,decision)
+        return decision
     def _live_material(self,request,env):
         # Can run under F04 transaction: do not acquire sidecar here.
         try:
@@ -197,14 +211,14 @@ class ResearchCoordinator:
                  authorize_case,authorize_stage,authorize_release):
         _need(isinstance(journal,CoordinationJournal) and isinstance(reconciler,ResearchReconciler)
               and isinstance(workflow,LocalWorkflow) and workflow.session is reconciler.session
-              and isinstance(material,ResearchMaterial) and type(provider) in (ResearchScriptProvider,CoordinatedLoopbackProvider) and provider.store is material
+              and isinstance(material,ResearchMaterial) and (type(provider) is ResearchScriptProvider or _http(provider)) and provider.store is material
               and isinstance(registry_reader,KnowledgeSession) and
               all(callable(x) for x in (authorize_case,authorize_stage,authorize_release)),"config")
         self.journal,self.reconciler,self.workflow,self.material,self.reader=journal,reconciler,workflow,material,registry_reader
         self.session,self.scope,self.provider=workflow.session,workflow.scope,provider;self.key=self.session.scope_key
         _need(self.scope==material.scope==registry_reader.scope and self.session.principal["effective_role"]=="owner","scope")
         self.case_policy,self.stage_policy,self.release_policy=authorize_case,authorize_stage,authorize_release
-        if type(provider) is CoordinatedLoopbackProvider:provider.attach(self)
+        if _http(provider):provider.attach(self)
 
     def _authorize(self,action,subject=None):
         self.session.require_role("owner");self.session.authorize("coordination."+action,subject=subject)
@@ -262,7 +276,7 @@ class ResearchCoordinator:
         self._authorize("case",c["feedback_ref"]["entity"])
         _need(self._now()<c["deadline"],"deadline");self._case_read_allowed(c)
         _need(self._routes({n:c["routes"][n]["ref"] for n in DOMAINS})==(c["routes"],c["shared_buckets"]),"route_changed")
-        if type(self.provider) is CoordinatedLoopbackProvider:
+        if _http(self.provider):
             try:self.provider.validate_case(c)
             except ValueError:raise CoordinationError("coordination.transport_denied") from None
         else:_need(c["transport"]=="local_script_activity_backend","transport")
@@ -284,7 +298,7 @@ class ResearchCoordinator:
            "source":origin["source"],"synthetic_authorized":True,"controller":self.session.principal,
            "routes":routes,"shared_buckets":buckets,"case_limits":total,
            "stage_limits":{n:asdict(stage_limits[n]) for n in DOMAINS},"deadline":deadline,"transport":"local_script_activity_backend"}
-        if type(self.provider) is CoordinatedLoopbackProvider:
+        if _http(self.provider):
             c.update(self.provider.descriptor())
             try:self.provider.validate_case(c,new=True)
             except ValueError:raise CoordinationError("coordination.transport_denied") from None
@@ -474,7 +488,7 @@ class ResearchCoordinator:
         if self._claimed(tid) or task["state"] not in ("READY","RUNNING","VALIDATING","VALIDATED"):return self.status(cid)
         _need(task["state"]!="READY" or task["current_epoch"]==0,"retry_requires_new_session")
         self._before_handoff(c,s)
-        if type(self.provider) is CoordinatedLoopbackProvider:
+        if _http(self.provider):
             try:self.provider.validate_case(c,require_reserved=True)
             except ValueError:raise CoordinationError("coordination.transport_denied") from None
         tref={"kind":"task","id":tid,"scope":self.scope}
@@ -506,6 +520,7 @@ class ResearchCoordinator:
             # ticks without reopening a claimed or completed tick.
             req["operation_id"]=_id("tick",{"request":req,"checkpoint_revision":cp["revision"] if cp else 0})
             receipt=backend.tick(req);_need(receipt in ("completed","stale","uncertain"),"activity")
+        if _chain_http(self.provider):self.provider.capture_stage(c,s)
         if self.session.get_task(tid)["state"] not in ("READY","RUNNING","VALIDATING","VALIDATED"):self.material.revoke_task(tid)
         return self.status(cid)
 
@@ -585,5 +600,10 @@ class ResearchCoordinator:
                 _need(type(self.provider) is CoordinatedLoopbackProvider and self.provider.descriptor()["transport_approval_digest"]==c["transport_approval_digest"],"transport")
                 result.update(transport=TRANSPORT,transport_approval_digest=c["transport_approval_digest"],
                               possible_http_handoffs=self.provider.handoffs(c))
+            elif _chain_http(self.provider):
+                desc=self.provider.descriptor();_need(desc=={k:c[k]for k in desc},"transport")
+                result.update(**desc,possible_http_handoffs=self.provider.handoffs(c),
+                              handoff_scope="all_coordinated_profile_roles",
+                              external_model_calls=0 if self.provider.route.transport=="http-loopback-test" else None)
             else:_need(type(self.provider) is ResearchScriptProvider,"transport")
             return result
