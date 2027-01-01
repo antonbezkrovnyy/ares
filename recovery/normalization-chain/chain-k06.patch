@@ -1,0 +1,51 @@
+diff --git a/src/ares_core/research_reconcile.py b/src/ares_core/research_reconcile.py
+index 83cb0cb..ab710c3 100644
+--- a/src/ares_core/research_reconcile.py
++++ b/src/ares_core/research_reconcile.py
+@@ -571,6 +571,8 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
+     The baseline may be an existing F07 bundle; its controls cannot be dropped.
+     Caller freezes the independent full suite *before* admission. No activation.
+     """
++    from .normalization_chain import CHAIN_RULE_FORMAT,CHAIN_PROFILE_FORMAT
++    from .normalization_knowledge import lower_profile
+     _check(isinstance(releases, (tuple, list)) and 0 < len(releases) <= 96 and token(source), "release.selection")
+     groups = {v: {} for v in _DOMAINS.values()}
+     previous_id = None
+@@ -603,7 +605,8 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
+             d, rule = r["domain"], rec["content"]
+             _check(type(rule) is dict, "release.native_identity")
+             valid_format = rule.get("format") == f"ares.{d}/1.0.0" or (
+-                d == "taxonomy" and rule.get("format") == "ares.taxonomy/1.1.0")
++                d == "taxonomy" and rule.get("format") == "ares.taxonomy/1.1.0") or (
++                d == "normalization" and rule.get("format") == CHAIN_RULE_FORMAT)
+             _check(d in _DOMAINS and valid_format and
+                    (r["id"], r["version"]) == (rule["id"], rule["version"]), "release.native_identity")
+             _check((d != "parser" or rule["source"] == source), "release.source")
+@@ -614,6 +617,17 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
+                        rule[upstream] == ref(rules[0]["content"]), "release.upstream")
+             else:
+                 _check(not rules, "release.upstream")
++            if d=="normalization" and rule["format"]==CHAIN_RULE_FORMAT:
++                profiles=[dep for dep in direct if dep["ref"]["kind"]=="component" and
++                    dep["ref"]["domain"]=="normalization" and dep["content"].get("format")==CHAIN_PROFILE_FORMAT]
++                _check(len(profiles)==1 and len(direct)==2,"release.chain_profile_dependency")
++                profile=profiles[0]["content"]
++                _check(profile["parser"]==rules[0]["ref"],"release.chain_profile_parser")
++                try:
++                    lowered=lower_profile(profile,scope,lambda pin:visited[_json(pin)])
++                except (ValueError,KeyError,TypeError,AttributeError):
++                    raise ReconcileError("release.chain_native_lowering") from None
++                _check(_json(lowered)==_json(rule),"release.chain_native_lowering")
+             if d == "taxonomy" and rule["format"] == "ares.taxonomy/1.1.0":
+                 from .semantic_class import SOURCE_FORMAT
+                 source_contracts=[r["content"] for r in direct if r["content"].get("format")==SOURCE_FORMAT]
+@@ -641,6 +655,9 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
+     for rule in groups["taxonomies"].values():
+         if rule["format"] == "ares.taxonomy/1.1.0":
+             _check(("taxonomy",rule["id"]) in selected, "release.module_mapping_not_selected")
++    for rule in groups["normalizers"].values():
++        if rule["format"]==CHAIN_RULE_FORMAT:
++            _check(("normalization",rule["id"]) in selected,"release.chain_profile_not_selected")
+     native_rules={group:list(items.values()) for group,items in groups.items()}
+     if selected_modules:
+         native_rules["module_definitions"]=[r["content"] for _,r in sorted(selected_modules.items())]
