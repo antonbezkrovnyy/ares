@@ -1,0 +1,55 @@
+--- a/src/ares_core/downstream_inspection.py
++++ b/src/ares_core/downstream_inspection.py
+@@ -11,6 +11,7 @@
+ from .contracts import canonical_json
+ from .domains.pipeline import _transform
+ from .domains.rules import DomainError, TYPES
++from .normalization_primitives import OPERATIONS, UNITS, primitive, native_preview
+ from .downstream_checks import (ROLES, candidate_view, native_candidate, projection, gaps)
+ from .engine_types import NoEffect
+ from .downstream_module_catalog import attachments, applicability, is_v11, slot_spec, slot_state
+@@ -33,7 +34,7 @@
+     "normalization": ("field", "capability", "lookup", "operation", "source", "profile"),
+     "taxonomy": ("field", "class", "role", "module", "module_field", "source", "profile"),
+ }
+-_OPS = ("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum")
++_OPS = OPERATIONS
+ _OUTCOMES = ("normalized", "classified", "normalization_error", "taxonomy_error", "incompatible")
+ CASE_STATUSES = ("inputs_present", "needs_input", "needs_knowledge", "invalid_input", "needs_dependency", "different_class")
+ OBSERVATION_BLOCKERS = (
+@@ -115,7 +116,7 @@
+                     for k, v in sorted(enum["mapping"].items())]
+         if kind == "operation":
+             return [_row(op, bool(matches), output_type=TYPES[op],
+-                         unit="bytes" if op == "uint-bytes" else None,
++                         unit=UNITS[op], primitive_contract=primitive(op),
+                          supported_fields=[f["name"] for _,f in matches],
+                          capability_selectors=[linked(i,f) for i,f in matches])
+                     for op in _OPS for matches in [[(i,f) for i,f in enumerate(ordered)
+@@ -195,7 +196,7 @@
+ 
+ 
+ def _compatible(field, enum, op):
+-    if TYPES[op] != field["type"] or ("bytes" if op == "uint-bytes" else None) != field["unit"]:
++    if TYPES[op] != field["type"] or UNITS[op] != field["unit"]:
+         return False
+     if "operation" in field:
+         return op == field["operation"]
+@@ -396,14 +397,15 @@
+             reason,availability = "missing","missing_input"
+         else:
+             mapping = field["mapping"] if pinned else enum["mapping"] if op == "enum" else {}
+-            value, reason = _transform(c["value"], {"operation": op, "mapping": mapping})
++            preview = native_preview(op, mapping, {"state":"present","value":c["value"]})
++            value, reason = preview["value"], preview["reason"]
+             if reason:
+                 availability="conversion_rejected"
+         data = {"status": reason or "ok", "passed": reason is None, "compatible": compatible,
+                 "capability_index":args["field"],"availability_reason":availability}
+         material = {"field": field["name"], "capture": field["capture"], "path": c.get("path"),
+                     "selector_kind":"capability","capability_index":args["field"],
+-                    "operation": op, "output_type": TYPES[op], "observed_input": deepcopy(c),
++                    "operation": op, "output_type": TYPES[op], "primitive_contract":primitive(op), "observed_input": deepcopy(c),
+                     "output": value if reason is None else None, "diagnostic": reason,"availability_reason":availability,
+                     "eligible_capabilities":[{"capability_index":i,"name":f["name"],"capture":f["capture"]}
+                         for i,f in enumerate(fields) if _compatible(f,enum,op)]}
