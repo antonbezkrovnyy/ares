@@ -1,0 +1,21 @@
+# Explicit overlay for the existing private Compose engineering stand.
+# Default persistent worker consumes durable runtime failure feedback only.
+# No provider, network, broker connection, ports or publication authority.
+services:
+  worker:
+    profiles: ["worker"]
+    image: "${ARES_STAND_PROJECT:?Use the existing private stand.env}-operator"
+    entrypoint: ["python", "-m", "ares_core.stand_worker", "--root", "/var/lib/ares"]
+    command: ["run", "--poll-seconds", "5", "--collect-limit", "32"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    network_mode: none
+    volumes:
+      - runtime-state:/var/lib/ares
+    restart: "no"
+    stop_grace_period: 30s

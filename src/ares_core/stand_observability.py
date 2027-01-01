@@ -267,6 +267,12 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
             if details_limit is not None:
                 from .stand_dashboard_data import dashboard_details
                 result["dashboard_details"]=dashboard_details(runtime,state,bundles,sb,key,source,at,result["bundle"],limit=details_limit)
+                from .stand_worker import worker_projection,_lock_observation
+                try:
+                    result["dashboard_details"]["stand_worker"]={**worker_projection(state,{"scope":scope,"source":source,"operator_id":operator},limit=details_limit),
+                        "daemon_lock":_lock_observation(root)}
+                except (sqlite3.Error,ValueError,KeyError,TypeError,OSError):
+                    result["dashboard_details"]["stand_worker"]={"available":False,"reason":"worker_metadata_unavailable","liveness":"not_probed"}
             canonical_json(result);return result
     except (StandError,ObservationError):raise
     except Exception:raise ObservationError("observe.unavailable") from None
