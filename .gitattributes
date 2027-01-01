@@ -1,2 +1,5 @@
 # Linux scripts are also executed from Windows checkouts through Docker Desktop.
 *.sh text eol=lf
+
+# Frozen fixtures are byte-identical across checkout platforms.
+schemas/**/fixtures/*.json text eol=lf

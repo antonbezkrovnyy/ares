@@ -24,7 +24,8 @@ jobs:
   smoke:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Prior 603-case suite took 1185s; allow growing full acceptance + service startup.
+    timeout-minutes: 40
     steps:
       - name: Check out public commit and verify Linux scripts under Windows-style Git conversion
         shell: bash
@@ -32,11 +33,13 @@ jobs:
           git clone -c core.autocrlf=true --no-checkout https://github.com/antonbezkrovnyy/ares.git "$RUNNER_TEMP/ares"
           cd "$RUNNER_TEMP/ares"
           git checkout --detach "$GITHUB_SHA"
-          git ls-files --eol -- 'deploy/*.sh' 'scripts/*.sh'
+          git ls-files --eol -- 'deploy/*.sh' 'scripts/*.sh' 'schemas/**/fixtures/*.json'
           python - <<'PY'
           from pathlib import Path
           scripts = [*Path('deploy').glob('*.sh'), *Path('scripts').glob('*.sh')]
           assert scripts and all(b'\r\n' not in p.read_bytes() for p in scripts)
+          fixtures = list(Path('schemas').glob('*/fixtures/*.json'))
+          assert fixtures and all(b'\r\n' not in p.read_bytes() for p in fixtures)
           PY
       - name: Run isolated Docker Compose acceptance
         shell: bash
