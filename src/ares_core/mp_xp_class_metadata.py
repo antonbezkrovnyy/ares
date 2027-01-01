@@ -16,6 +16,9 @@ from .mp_xp_export import FORMAT as XP_FORMAT,PRODUCT_VERSION,compile_xp,ENUMS,_
 from .stand_class_catalog import current_record,current_closure,source_view
 from .semantic_class import SOURCE_FORMAT,MAX_CLASS_MODULES
 from .siem_handoff import _snapshot,_stage_projection
+from .normalization_chain import CHAIN_RULE_FORMAT
+from .mp_xp_chain import chain_authority,terminal_domain
+from .mp_xp_class_gate import selected_class,matches_frozen_class
 
 FORMAT="ares.mp-siem-xp-class-metadata/1.0.0"
 APPROVAL_FORMAT="ares.mp-siem-xp-class-approval/1.0.0"
@@ -47,9 +50,16 @@ def verify_class_target_metadata(reader,bundles,pin,candidate,approval,*,approve
             m["sdk_replay_cases_digest"]==content_digest(cases) and
             m["formula_sha256"]==digest_bytes(candidate["formula"].encode("utf-8")),"xp.class_candidate")
         native=RuleSet.from_dict(bundles.rules(pin));data=native.to_dict();evidence=bundles.evidence(pin)
+        authority=None
+        if any(n["format"]==CHAIN_RULE_FORMAT for n in data["normalizers"]):
+            cp=m["chain_proof"]
+            authority=chain_authority(reader,native,pin,cp["approval"],approved_digest=cp["approval_digest"],mapping_digest=m["mapping_digest"],
+                                      stage_controls_digest=m["stage_controls_digest"],target_controls_digest=m["target_controls_digest"])
+            _require(authority.proof==cp,"xp.class_chain_proof")
+        else:_require("chain_proof" not in m,"xp.class_chain_proof")
         _require(evidence["gate"]["passed"] is True and m["rules_digest"]==native.digest==evidence["manifest"]["rules_digest"]
             and m["examples_digest"]==evidence["manifest"]["examples_digest"]
-            and compile_xp(native,mapping)==candidate["formula"],"xp.class_candidate")
+            and compile_xp(native,mapping,chain_authority=authority)==candidate["formula"],"xp.class_candidate")
         scope=a["scope"];tr=a["taxonomy_release_ref"];sr=a["source_catalog_ref"];cr=a["class_release_ref"]
         nr=a["normalization_release_ref"];mrs=a["module_release_refs"]
         _require(type(mrs) is list and 1<=len(mrs)<=MAX_CLASS_MODULES and len(set(map(canonical_json,mrs)))==len(mrs),"xp.class_refs")
@@ -78,8 +88,9 @@ def verify_class_target_metadata(reader,bundles,pin,candidate,approval,*,approve
                   action["required"] is True and set(cls["actions"])<=ENUMS["action"],"xp.class_action")
         action_field=next(f for f in n["content"]["fields"] if f["name"]==action["field"])
         condition_field=next(f for f in n["content"]["fields"] if f["name"]==src["condition"]["field"])
-        exhaustive=(condition_field["required"] is True and condition_field["operation"]=="enum" and
-            set(condition_field["mapping"].values())=={src["condition"]["equals"]} and action_field["required"] is True)
+        exhaustive=(condition_field["required"] is True and terminal_domain(condition_field)=={src["condition"]["equals"]} and action_field["required"] is True)
+        selected=selected_class(native,mapping)
+        _require(m.get("native_class_filter")==mapping.get("class_filter") and (selected is None or selected==rule),"xp.class_candidate")
         # The exact admitted owner controls provide a separate bounded check;
         # an MP event for a native no-class case cannot be called this class.
         by_id={ex["id"]:ex for ex in evidence["examples"]};outside=0;seen=set();emitted=0
@@ -95,6 +106,7 @@ def verify_class_target_metadata(reader,bundles,pin,candidate,approval,*,approve
             # owner control digests and order. No XP output is used as oracle.
             actual_stage=_stage_projection(native,ex)
             actual_target=_mapped_projection(actual_stage,mapping["fields"])
+            if selected is not None and not matches_frozen_class(native,ex,selected):actual_target=None
             _require(canonical_json(row["expected"])==canonical_json(actual_target),"xp.class_target_control_mismatch")
             stage_controls.append({"id":row["id"],"raw_sha256":row["raw_sha256"],
                                    "category":row["stage_category"],"expected":actual_stage})

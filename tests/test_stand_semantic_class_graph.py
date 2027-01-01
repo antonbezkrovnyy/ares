@@ -84,7 +84,11 @@ class GraphSemanticClass(unittest.TestCase):
         result=stand.admit_knowledge(svc.reader,[pr,nr,tr],examples,previous_pin=self.base)
         self.assertEqual(stand.active_pin(),self.base)
         self.assertTrue(all(v in result["closure"] for v in [*list(pins.values()),cr,mr,sr]))
-        # Graph source class metadata is valid, but no graph -> XP lowering
-        # is silently synthesized from the terminal captures.
+        # Graph source class metadata is valid. This nested JSON/CSV source
+        # remains outside the independent narrow XP graph profiles; never
+        # synthesize a translation from terminal captures.
         graph=RuleSet([self.p],[self.n],[t],module_definitions=[m],parser_components=self.defs)
-        with self.assertRaisesRegex(BundleError,"xp.unsupported_codec_or_format"):compile_xp(graph,{})
+        digest=graph.digest
+        with self.assertRaisesRegex(BundleError,"^xp\\.unsupported_graph$"):compile_xp(graph,{})
+        self.assertEqual(graph.digest,digest)
+        self.assertEqual(stand.active_pin(),self.base)
