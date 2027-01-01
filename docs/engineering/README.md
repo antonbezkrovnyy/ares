@@ -9,6 +9,7 @@
 | [ARES_V2_DECISION_REGISTER.md](ARES_V2_DECISION_REGISTER.md) | 86 записей A и 21 инженерный вопрос; приоритеты и риски. |
 | [ENGINEERING_ARCHITECTURE.md](ENGINEERING_ARCHITECTURE.md) | Физическая карта 41 компонента, модульные границы, topology, рабочие варианты стека. |
 | [ENGINEERING_STANDARDS_AND_PLAN.md](ENGINEERING_STANDARDS_AND_PLAN.md) | Соглашения разработки, правила ИИ-агентов, Definition of Done и очередь работ. |
+| [MVP_BASELINE_LESSONS.md](MVP_BASELINE_LESSONS.md) | Доказанные результаты R001–R038, границы MVP++ и приоритеты предметной среды V2. |
 | [COMMON_CONTRACTS.md](COMMON_CONTRACTS.md) | S01–S04: research request, message envelopes, scope, наблюдения, версии знаний. |
 | [AGENT_ENGINE.md](AGENT_ENGINE.md) | S05: агентный цикл, требования, workflow, ресурсные лимиты и восстановление. |
 | [CONTROL_AND_OPERATIONS.md](CONTROL_AND_OPERATIONS.md) | S06: стенд, конфигурация, здоровье, наблюдаемость. |

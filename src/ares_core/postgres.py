@@ -20,7 +20,8 @@ from typing import Any
 from .state import Json, StateError, StateSession
 
 _SCHEMA = re.compile(r'[a-z_][a-z0-9_]{0,62}\Z')
-_MIGRATIONS = ((1, '001_f02.sql'), (2, '002_f04_temporal.sql'), (3, '003_wire_outbox.sql'))
+_MIGRATIONS = ((1, '001_f02.sql'), (2, '002_f04_temporal.sql'), (3, '003_wire_outbox.sql'),
+               (4, '004_knowledge_feedback.sql'))
 _JSON_FIELDS = {'task_id': 'effect_task_id', 'state': 'effect_state',
                 'source_task_id': 'requirement_source_task_id'}
 _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(?,?,?,?,?)'
@@ -28,7 +29,7 @@ _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(
 # from constants); this is not a general SQLite-to-Postgres translator.
 _TABLE = re.compile(r'\b(?:f02_(?:history|operations|inbox|outbox|edges)|'
                     r'f04_(?:operations|capacity|admission|route|limit|call|retired_call|projection|delivery|recheck)|'
-                    r'temporal_tick)\b')
+                    r'k06_(?:cursors|feedback|occurrences|work|publications|requirements|assemblies)|temporal_tick)\b')
 _IGNORE = {
     'INSERT OR IGNORE INTO f04_capacity VALUES (?,?,?)':
         'INSERT INTO f04_capacity VALUES (?,?,?) ON CONFLICT(installation,class) DO NOTHING',
@@ -52,6 +53,13 @@ _PROVISIONING = frozenset({
     'b342148fd403092e4a136b0f90d0b0934f586104a36b4e39e4f8a07007e9bd9c',  # f04_recheck(scope
     '868ecbb9d6d18e4910b3ce7718a01b96a3722cc22b87d95e72a94940ec30795b',  # temporal_tick
     'fb2b329fee6e551879ade8a63302fdab82536da8187f64466f1078e112f5d8d9',  # EXISTS
+    '7a67daca2b271281b1f47609b4d1d19be37ebb09fa320749714c83f121c62c0a',  # k06_cursors
+    'b98d8a0d79e456d7552f34079f6ed137f3da933de8f49ead35eb622955278826',  # k06_feedback
+    '7d8f96832d26c1820ac0178b8644fd4988cc74d770ec411e316c4d11cbe695a6',  # k06_occurrences
+    '797c1369a26a9fa631b99c45523e6bdcd3cf2beea6fe713aa444053960a0d156',  # k06_work
+    '7d157b864cef63fbf8ea65be55899f73c722ced935f424c43f87f6e6a12eab36',  # k06_publications
+    '01c93b772d45195beac56221a2a3ce6c1bc4a102077e81cca5a5735b6f2ef69f',  # k06_requirements
+    '47a37ee93045cd70ece90db628ed2cc5a6b6d28fa52847e37e9849bd2fe4ba60',  # k06_assemblies
 })
 
 

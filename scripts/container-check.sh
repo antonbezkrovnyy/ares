@@ -19,3 +19,7 @@ python -m ares_core.pilot --vectors schemas/f01/fixtures/contract-vectors.json
 # All F07 Rust tests have already run in the builder; this runs the installed
 # Python coordinator with the separately built Rust executable.
 python -m ares_core.f07_pilot --vectors schemas/f01/fixtures/contract-vectors.json
+
+# K06 exercises actual owner tools with a scripted provider, real PostgreSQL,
+# Temporal and Rust. It does not read model credentials or send provider traffic.
+python -m ares_core.knowledge_pilot --services

@@ -1,0 +1,536 @@
+"""K06 local feedback -> scoped F02 work -> owner releases -> F07 admission.
+
+Trusted host composition, not an ingress/worker service. No model client here.
+SQLite F02 and RuntimeFlow may restart independently: the runtime's append-only
+completion cursor and the consumer receipt + local F02 task are the handoff.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Callable
+from uuid import uuid4
+
+from .contracts import canonical_json, content_digest, load_json, validate_contract, validate_id
+from .domains.rules import RuleSet, ref, token
+from .temporal_adapter import workflow_id
+
+
+class ReconcileError(ValueError):
+    """Stable control-plane errors without samples, private evidence or provider messages."""
+
+
+def _check(value, code):
+    if not value:
+        raise ReconcileError(code)
+
+
+def _json(value):
+    return canonical_json(value).decode("utf-8")
+
+
+def _id():
+    return str(uuid4())
+
+
+def _version(scope, kind, uid, digest):
+    return validate_contract("VersionRef", {"entity": {"kind": kind, "id": uid, "scope": scope},
+                                            "revision": 1, "content_digest": digest})
+
+
+def _task_ref(scope, tid):
+    return {"kind": "task", "id": validate_id(tid), "scope": scope}
+
+
+_DOMAINS = {"parser": "parsers", "normalization": "normalizers", "taxonomy": "taxonomies"}
+_ROUTE = {"unknown_format": "parser", "ambiguous_parser": "parser", "parser_error": "parser",
+          "normalization_error": "normalization", "taxonomy_error": "taxonomy"}
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS k06_cursors(scope TEXT, stream TEXT, source TEXT, seq INTEGER NOT NULL,
+            PRIMARY KEY(scope,stream,source))""",
+    """CREATE TABLE IF NOT EXISTS k06_feedback(scope TEXT, id TEXT, fingerprint TEXT NOT NULL, origin TEXT NOT NULL,
+            PRIMARY KEY(scope,id), UNIQUE(scope,fingerprint))""",
+    """CREATE TABLE IF NOT EXISTS k06_occurrences(scope TEXT, stream TEXT, observation TEXT, revision INTEGER,
+            feedback TEXT NOT NULL, resolution TEXT, PRIMARY KEY(scope,stream,observation,revision))""",
+    """CREATE TABLE IF NOT EXISTS k06_work(scope TEXT, feedback TEXT, domain TEXT, task TEXT NOT NULL,
+            plan_digest TEXT NOT NULL, PRIMARY KEY(scope,feedback,domain), UNIQUE(scope,task))""",
+    """CREATE TABLE IF NOT EXISTS k06_publications(scope TEXT, task TEXT, release TEXT NOT NULL, binding TEXT NOT NULL,
+            PRIMARY KEY(scope,task))""",
+    """CREATE TABLE IF NOT EXISTS k06_requirements(scope TEXT, parent TEXT, child TEXT, criterion TEXT,
+            requirement TEXT NOT NULL, PRIMARY KEY(scope,parent,child,criterion))""",
+    """CREATE TABLE IF NOT EXISTS k06_assemblies(scope TEXT, source TEXT, bundle TEXT, evidence TEXT NOT NULL,
+            PRIMARY KEY(scope,source,bundle))""",
+)
+
+
+@dataclass(frozen=True)
+class TaskPlan:
+    """Trusted domain task binder, never model-authored task authority."""
+    kind: str
+    input_refs: tuple = ()
+    goal_criteria: tuple | dict = ()
+
+    @classmethod
+    def for_domain(cls, domain):
+        return cls(domain.descriptor.task_types[0], tuple(domain.task_inputs), deepcopy(domain.goal_criteria))
+
+
+class ResearchReconciler:
+    """Local control-plane registration; projects durable, bounded runtime failures.
+
+    The configured SQLite or PostgreSQL F02 adapter uses one transaction for the consumer
+    cursor, feedback receipts and task outbox. It never acknowledges an external
+    broker, edits a rule, auto-activates a bundle or invokes a model.
+    """
+
+    def __init__(self, session, flow):
+        self.session, self.flow = session, flow
+        self.scope, self.key = session.scope, session.scope_key
+        self.stream = validate_id(flow.research_stream_id)
+        session.require_role("control", "operator", "scheduler")
+        session.authorize("research.reconcile")
+        with session.atomic() as db:
+            for stmt in _SCHEMA:
+                db.execute(stmt)
+
+    def _authorize(self, action, uid=None, kind="runtime_feedback"):
+        self.session.require_role("control", "operator", "scheduler")
+        self.session.authorize(action, subject={"kind": kind, "id": validate_id(uid),
+                                               "scope": self.scope} if uid else None)
+
+    def _signal(self, db, feedback_id):
+        self._authorize("feedback.read", feedback_id)
+        row = db.execute("SELECT origin FROM k06_feedback WHERE scope=? AND id=?",
+                         (self.key, feedback_id)).fetchone()
+        _check(row is not None, "feedback.not_found")
+        origin = load_json(row[0])
+        _check(origin["scope"] == self.scope and origin["stream_id"] == self.stream, "feedback.scope")
+        return _version(self.scope, "runtime_feedback", feedback_id, content_digest(origin)), origin
+
+    def _enqueue(self, db, feedback_id, domain, plan):
+        signal, origin = self._signal(db, feedback_id)
+        _check(origin["outcome"] in _ROUTE, "feedback.non_research_outcome")
+        _check(domain in _DOMAINS and isinstance(plan, TaskPlan), "feedback.plan")
+        _check(type(plan.input_refs) is tuple and isinstance(plan.goal_criteria, (tuple, list, dict)) and
+               len(plan.input_refs) <= 32 and len(plan.goal_criteria) <= 32, "feedback.plan")
+        inputs = list(deepcopy(plan.input_refs))
+        goals = deepcopy(plan.goal_criteria) if isinstance(plan.goal_criteria, dict) else list(deepcopy(plan.goal_criteria))
+        plan_digest = content_digest({"kind": plan.kind, "inputs": inputs, "goals": goals})
+        row = db.execute("SELECT task,plan_digest FROM k06_work WHERE scope=? AND feedback=? AND domain=?",
+                         (self.key, feedback_id, domain)).fetchone()
+        if row:
+            _check(row[1] == plan_digest, "feedback.plan_conflict")
+            return self.session.get_task(row[0])
+        tid = _id()
+        task = self.session.create_task(tid, owner_domain=domain, kind=plan.kind, operation_id=_id(),
+                                        trigger_ref=signal, input_refs=inputs or [signal], goal_criteria=goals)
+        db.execute("INSERT INTO k06_work VALUES(?,?,?,?,?)", (self.key, feedback_id, domain, tid, plan_digest))
+        return task
+
+    def collect(self, source, *, limit=32, task_plan: Callable | None = None):
+        """Consume one bounded page. Per delivery != per case: exact repeats share work.
+
+        Without an approved family classifier two unlike unknown rows must not
+        be called the same grammar. Coalesce only equal source/content, exact
+        bundle, outcome and diagnostics. An observation is never deduplicated
+        out of the runtime. A trusted task_plan(origin, domain) can supply pins;
+        it must be read-only and must not invoke a provider.
+        """
+        _check(token(source), "feedback.source")
+        self._authorize("feedback.consume")
+        receipts = []
+        with self.session.atomic() as db:
+            cursor = db.execute("SELECT seq FROM k06_cursors WHERE scope=? AND stream=? AND source=?",
+                                (self.key, self.stream, source)).fetchone()
+            failures = self.flow.research_failures(self.scope, source, after=cursor[0] if cursor else 0, limit=limit)
+            for f in failures:
+                self._authorize("feedback.consume", f["observation_id"], "observation")
+                pin = f["pin"]
+                _check(pin["scope"] == self.scope and pin["source_id"] == source, "feedback.scope")
+                key = {"scope": self.scope, "stream_id": self.stream, "source": source, "pin": pin,
+                       "outcome": f["outcome"], "input_digest": f["input_digest"],
+                       "diagnostics_digest": f["diagnostics_digest"], "matches_digest": f["matches_digest"]}
+                fingerprint = content_digest(key)
+                hit = db.execute("SELECT id FROM k06_feedback WHERE scope=? AND fingerprint=?",
+                                 (self.key, fingerprint)).fetchone()
+                fid = hit[0] if hit else _id()
+                if not hit:
+                    origin = {**key, "observation_id": f["observation_id"], "attempt": f["attempt"]}
+                    self._authorize("feedback.create", fid)
+                    db.execute("INSERT INTO k06_feedback VALUES(?,?,?,?)", (self.key, fid, fingerprint, _json(origin)))
+                else:
+                    _, origin = self._signal(db, fid)
+                owner = _ROUTE.get(f["outcome"])
+                if owner and task_plan and not db.execute("SELECT 1 FROM k06_work WHERE scope=? AND feedback=? AND domain=?",
+                                                          (self.key, fid, owner)).fetchone():
+                    plan = task_plan(deepcopy(origin), owner)
+                    # No approved material/goal: the durable feedback ref is work
+                    # awaiting a binding. Never mint a permanently unrunnable F02 task.
+                    if plan is not None:
+                        self._enqueue(db, fid, owner, plan)
+                self._authorize("feedback.read", fid)
+                db.execute("INSERT INTO k06_occurrences VALUES(?,?,?,?,?,NULL) ON CONFLICT(scope,stream,observation,revision) DO NOTHING",
+                           (self.key, self.stream, f["observation_id"], f["attempt"], fid))
+                receipts.append(self.lookup(f["observation_id"], f["attempt"]))
+            if failures:
+                db.execute("""INSERT INTO k06_cursors VALUES(?,?,?,?) ON CONFLICT(scope,stream,source)
+                              DO UPDATE SET seq=excluded.seq""", (self.key, self.stream, source, failures[-1]["sequence"]))
+        return receipts
+
+    def lookup(self, observation_id, attempt):
+        self._authorize("feedback.read", observation_id, "observation")
+        _check(type(attempt) is int and attempt >= 1, "feedback.attempt")
+        with self.session.atomic() as db:
+            row = db.execute("""SELECT feedback,resolution FROM k06_occurrences
+                                WHERE scope=? AND stream=? AND observation=? AND revision=?""",
+                             (self.key, self.stream, observation_id, attempt)).fetchone()
+            _check(row is not None, "feedback.not_found")
+            signal, origin = self._signal(db, row[0])
+            domain = _ROUTE.get(origin["outcome"])
+            work = db.execute("SELECT task FROM k06_work WHERE scope=? AND feedback=? AND domain=?",
+                              (self.key, row[0], domain)).fetchone()
+            task = self.session.get_task(work[0]) if work else None
+            t = _task_ref(self.scope, task["task_id"]) if task else None
+            return {"feedback_ref": signal, "observation_id": observation_id, "attempt": attempt,
+                    "owner_domain": domain, "outcome": origin["outcome"], "source": origin["source"],
+                    "status": "resolved" if row[1] else "open" if task else "awaiting_plan" if domain else "blocked",
+                    "task_ref": t, "workflow_id": workflow_id(t) if t else None,
+                    "resolution": load_json(row[1]) if row[1] else None}
+
+    def related_task(self, feedback_id, domain, plan):
+        self._authorize("feedback.enqueue", feedback_id)
+        with self.session.atomic() as db:
+            return self._enqueue(db, feedback_id, domain, plan)
+
+    def recover_pending(self, source, *, after=0, limit=32):
+        """Read-only bounded recovery walk for committed issues awaiting a plan.
+
+        This scan has its own caller cursor and never advances the intake cursor.
+        Each page may have zero pending issues; continue through `next_after`
+        while not done. Multiple occurrences can point to one feedback identity.
+        """
+        _check(token(source), "feedback.source")
+        self._authorize("feedback.consume")
+        with self.session.atomic() as db:
+            row = db.execute("SELECT seq FROM k06_cursors WHERE scope=? AND stream=? AND source=?",
+                             (self.key, self.stream, source)).fetchone()
+            high = row[0] if row else 0
+            page = self.flow.research_failures(self.scope, source, after=after, limit=limit)
+            seen, pending, last = set(), [], after
+            for entry in page:
+                if entry["sequence"] > high:
+                    break  # not committed in F02; never move a recovery cursor past it
+                last = entry["sequence"]
+                receipt = self.lookup(entry["observation_id"], entry["attempt"])
+                fid = receipt["feedback_ref"]["entity"]["id"]
+                if receipt["status"] == "awaiting_plan" and fid not in seen:
+                    pending.append(receipt)
+                    seen.add(fid)
+            return {"pending": pending, "next_after": last, "done": last >= high}
+
+    def read_input(self, observation_id, attempt, *, authorize_material):
+        """Explicit local research material access, never a model-transfer permission."""
+        signal = self.lookup(observation_id, attempt)
+        self._authorize("feedback.material", observation_id, "observation")
+        with self.session.atomic() as db:
+            _, origin = self._signal(db, signal["feedback_ref"]["entity"]["id"])
+        _check(callable(authorize_material) and authorize_material(deepcopy(signal)) is True, "feedback.material_denied")
+        return self.flow.research_input(self.scope, origin["source"], observation_id, attempt, origin["input_digest"])
+
+    def bind_publication(self, task_id, registry_session, release_ref, *, read_validated_rule):
+        """Bind a published exact native rule to the *actual* F03 terminal result.
+
+        read_validated_rule(task_id, candidate_ref) is a trusted owner read, not
+        a model or incoming claim. Registry.read requires a published version;
+        a crash after publication is recovered by repeating this read-only bind.
+        """
+        self._authorize("feedback.bind", task_id, "task")
+        _check(isinstance(release_ref, dict) and release_ref.get("scope") == self.scope
+               and registry_session.scope == self.scope, "feedback.scope")
+        task = self.session.get_task(task_id)
+        _check(task["state"] == "SUCCEEDED" and len(task["result_refs"]) == 1 and task.get("evidence_refs"),
+               "feedback.unverified_task")
+        candidate = task["result_refs"][0]
+        record = registry_session.read(release_ref)
+        r = record["ref"]
+        _check(r == release_ref and r["scope"] == self.scope and r["domain"] == task["owner_domain"] and
+               r["kind"] == "rule" and record.get("evidence"), "feedback.unverified_release")
+        native = read_validated_rule(task_id, deepcopy(candidate))
+        _check(_json(native) == _json(record["content"]), "feedback.candidate_mismatch")
+        from .knowledge_registry import to_version_ref
+        # K04 drafts *are* K01 candidate identities. Equal native instructions
+        # alone cannot substitute different evidence, catalog pins or metadata.
+        # Initial K03 drafts live in the independent Parser owner store.
+        if task["owner_domain"] != "parser" or candidate["entity"]["kind"] == "release":
+            published = candidate["entity"]["kind"] == "release"
+            _check(candidate == to_version_ref(r, published=published), "feedback.candidate_mismatch")
+        release = to_version_ref(r, published=True)
+        binding = {"candidate": candidate, "release": release, "registry_ref": r,
+                   "evidence": task["evidence_refs"], "native": ref(native)}
+        with self.session.atomic() as db:
+            self._authorize("feedback.bind", task_id, "task")
+            member = db.execute("SELECT feedback FROM k06_work WHERE scope=? AND task=?", (self.key, task_id)).fetchone()
+            _check(member is not None, "feedback.unowned_task")
+            self._signal(db, member[0])
+            prior = db.execute("SELECT binding FROM k06_publications WHERE scope=? AND task=?",
+                               (self.key, task_id)).fetchone()
+            _check(not prior or prior[0] == _json(binding), "feedback.publication_conflict")
+            db.execute("INSERT INTO k06_publications VALUES(?,?,?,?) ON CONFLICT(scope,task) DO NOTHING",
+                       (self.key, task_id, _json(r), _json(binding)))
+        return binding
+
+    def publish_terminal(self, task_id, writer, publisher, *, expected_head=None):
+        """A downstream F03 task finished an exact K01 candidate/release, not a draft slot.
+
+        F03 may validate any of several staged drafts or find a published version
+        without drafting. Pick only its immutable terminal result. A retry after
+        publication reads back the same version before binding, never another slot.
+        """
+        self._authorize("feedback.bind", task_id, "task")
+        _check(writer.scope == publisher.scope == self.scope, "feedback.scope")
+        task = self.session.get_task(task_id)
+        _check(task["state"] == "SUCCEEDED" and len(task["result_refs"]) == 1
+               and task.get("evidence_refs"), "feedback.unverified_task")
+        terminal = task["result_refs"][0]
+        selected = writer.resolve_version(terminal)
+        _check(selected["scope"] == self.scope and selected["domain"] == task["owner_domain"]
+               and selected["kind"] == "rule", "feedback.unverified_release")
+        rec = writer.read(selected) if terminal["entity"]["kind"] == "release" else writer.read_candidate(selected)
+        _check(rec["ref"] == selected and rec.get("evidence"), "feedback.unverified_release")
+        # Check ownership of the business task *before* invoking a separate publisher.
+        with self.session.atomic() as db:
+            member = db.execute("SELECT feedback FROM k06_work WHERE scope=? AND task=?", (self.key, task_id)).fetchone()
+            _check(member is not None, "feedback.unowned_task")
+            self._signal(db, member[0])
+        if rec["ordinal"] is None:
+            actual = publisher.publish(selected, expected_head=expected_head, operation_id="release." + selected["digest"])
+            _check(actual == selected, "feedback.unverified_release")
+        def exact(tid, candidate):
+            _check(tid == task_id and candidate == terminal and writer.resolve_version(candidate) == selected,
+                   "feedback.candidate_mismatch")
+            return rec["content"]
+        self.bind_publication(task_id, writer, selected, read_validated_rule=exact)
+        return selected
+
+    def require_neighbor(self, workflow, parent_id, child_id, *, capability_kind, criterion_ref):
+        """Create F02's directed requirement and park the parent without a resource slot."""
+        self._authorize("feedback.require", parent_id, "task")
+        _check(workflow.session is self.session, "feedback.workflow_scope")
+        _check(token(capability_kind), "feedback.capability")
+        criterion_ref = validate_contract("VersionRef", criterion_ref)
+        _check(criterion_ref["entity"]["scope"] == self.scope and "content_digest" in criterion_ref,
+               "feedback.criterion_scope")
+        key = (self.key, parent_id, child_id, content_digest([capability_kind, criterion_ref]))
+        with self.session.atomic() as db:
+            parent, child = self.session.get_task(parent_id), self.session.get_task(child_id)
+            _check(parent.get("trigger_ref") and parent["trigger_ref"] == child.get("trigger_ref"), "feedback.origin")
+            membership = db.execute("SELECT feedback FROM k06_work WHERE scope=? AND task IN (?,?)",
+                                    (self.key, parent_id, child_id)).fetchall()
+            _check(len(membership) == 2 and membership[0][0] == membership[1][0], "feedback.unowned_task")
+            signal, _ = self._signal(db, membership[0][0])
+            _check(signal == parent["trigger_ref"], "feedback.origin")
+            prior = db.execute("""SELECT requirement FROM k06_requirements
+                                  WHERE scope=? AND parent=? AND child=? AND criterion=?""", key).fetchone()
+            if prior:
+                return self.session.get_requirement(prior[0])
+            rid = _id()
+            req = self.session.create_requirement(rid, source_task_id=parent_id, target_task_id=child_id,
+                    requester_domain=parent["owner_domain"], target_domain=child["owner_domain"], operation_id=_id(),
+                    criteria=[{"capability_kind": capability_kind, "criterion_ref": criterion_ref}],
+                    capability_kind=capability_kind, origin_input_ref=parent["trigger_ref"])
+            workflow.wait_dependency(parent_id, rid, expected_revision=parent["revision"],
+                                     operation_id=_id(), epoch=parent["current_epoch"] if parent["active_attempt_id"] else None)
+            db.execute("INSERT INTO k06_requirements VALUES(?,?,?,?,?)", (*key, rid))
+            return req
+
+    def close_neighbor(self, workflow, requirement_id, registry_session, *, parent_recheck):
+        """The child's published release can wake a parent, never pass its task.
+
+        The requester-owned predicate receives the parent task, its *stored*
+        criterion, exact re-read release and independently pinned evidence.
+        Return True only after rerunning the parent criterion on its own input.
+        """
+        _check(workflow.session is self.session and callable(parent_recheck), "feedback.workflow_scope")
+        self._authorize("feedback.require", requirement_id, "requirement")
+        with self.session.atomic() as db:
+            req = self.session.get_requirement(requirement_id)
+            owned = db.execute("SELECT 1 FROM k06_requirements WHERE scope=? AND requirement=?",
+                               (self.key, requirement_id)).fetchone()
+            _check(owned is not None, "feedback.unowned_requirement")
+            row = db.execute("SELECT binding FROM k06_publications WHERE scope=? AND task=?",
+                             (self.key, req["target_task_id"])).fetchone()
+            _check(row is not None, "feedback.release_missing")
+            _check(registry_session.scope == self.scope, "feedback.scope")
+            binding = load_json(row[0])
+            child = self.session.get_task(req["target_task_id"])
+            _check(child["state"] == "SUCCEEDED" and child["result_refs"] == [binding["candidate"]],
+                   "feedback.unverified_task")
+            record = registry_session.read(binding["registry_ref"])
+            _check(record["ref"]["scope"] == self.scope and record["ref"]["domain"] == req["target_domain"]
+                   and ref(record["content"]) == binding["native"], "feedback.unverified_release")
+            if req["state"] != "SATISFIED":
+                _check(req["state"] == "REQUESTED", "feedback.requirement_state")
+                for state in ("ACCEPTED", "IN_PROGRESS", "VERIFICATION", "SATISFIED"):
+                    args = {"resolved_artifact_refs": [binding["release"]],
+                            "resolved_evidence_refs": binding["evidence"]} if state == "SATISFIED" else {}
+                    req = self.session.transition_requirement(requirement_id, state, expected_revision=req["revision"],
+                                                              operation_id=_id(), **args)
+            parent = self.session.get_task(req["source_task_id"])
+            if parent["state"] not in ("WAIT_DEPENDENCY", "PAUSED"):
+                return parent
+            def check(task, requirement):
+                return (requirement["resolved_artifact_refs"] == [binding["release"]]
+                        and requirement["resolved_evidence_refs"] == binding["evidence"]
+                        and parent_recheck(task, requirement["criteria"][0], deepcopy(record)) is True)
+            return workflow.signal_requirement(parent["task_id"], requirement_id, expected_revision=parent["revision"],
+                                               operation_id=_id(), recheck=check)
+
+    def admit(self, registry_session, bundles, source, releases, *, suite_digest, previous_pin):
+        """Record an independently gated assembly and its exact local closure; no activation."""
+        self._authorize("feedback.assemble")
+        assembly = admit_releases(registry_session, bundles, self.scope, source, releases,
+                                  suite_digest=suite_digest, previous_pin=previous_pin)
+        key = (self.key, source, assembly["pin"]["bundle_id"])
+        evidence = {"pin": assembly["pin"], "suite_digest": suite_digest, "previous_pin": previous_pin,
+                    "rule_refs": sorted(assembly["rule_refs"], key=_json), "closure": sorted(assembly["closure"], key=_json)}
+        with self.session.atomic() as db:
+            self._authorize("feedback.assemble")
+            prior = db.execute("SELECT evidence FROM k06_assemblies WHERE scope=? AND source=? AND bundle=?",
+                               key).fetchone()
+            _check(not prior or prior[0] == _json(evidence), "release.binding_conflict")
+            db.execute("INSERT INTO k06_assemblies VALUES(?,?,?,?) ON CONFLICT(scope,source,bundle) DO NOTHING", (*key, _json(evidence)))
+        return evidence
+
+    def activate(self, registry_session, bundles, pin, *, expected_bundle_id, operation_id):
+        """Explicit installation CAS after verifying the persisted assembly and still-current pins.
+
+        K01 and F07 have independent owners. This read preflight is not a
+        distributed transaction with a concurrent knowledge publisher.
+        """
+        self._authorize("feedback.activate")
+        _check(pin.get("scope") == self.scope and registry_session.scope == self.scope, "release.scope")
+        with self.session.atomic() as db:
+            row = db.execute("SELECT evidence FROM k06_assemblies WHERE scope=? AND source=? AND bundle=?",
+                             (self.key, pin["source_id"], pin["bundle_id"])).fetchone()
+            _check(row is not None, "feedback.unbound_bundle")
+            evidence = load_json(row[0])
+            previous = evidence["previous_pin"]
+            _check(evidence["pin"] == pin and (previous["bundle_id"] if previous else None) == expected_bundle_id,
+                   "release.binding_conflict")
+        receipt = bundles.activation_receipt(self.scope, pin["source_id"], operation_id)
+        if receipt is not None:
+            _check(receipt == {"kind": "activate", "expected_bundle_id": expected_bundle_id, "pin": pin},
+                   "release.activation_operation_conflict")
+            # Reauthorise historical access. This is readback of a past operation,
+            # not authorization to activate a now-stale bundle or move the pointer again.
+            for r in evidence["closure"]:
+                registry_session.get_metadata(r)
+            return receipt["pin"]
+        for r in evidence["closure"]:
+            _current(registry_session, r)
+        return bundles.activate(self.scope, pin["source_id"], pin["bundle_id"], expected_bundle_id, operation_id)
+
+    def replay(self, observation_id, failed_attempt, *, pin, operation_id):
+        """Explicit, same-observation replay; only an actual complete attempt resolves this occurrence."""
+        signal = self.lookup(observation_id, failed_attempt)
+        self._authorize("feedback.replay", observation_id, "observation")
+        _check(pin.get("scope") == self.scope and pin.get("source_id") == signal["source"], "feedback.scope")
+        with self.session.atomic() as db:
+            fid = signal["feedback_ref"]["entity"]["id"]
+            _, origin = self._signal(db, fid)
+            row = db.execute("SELECT evidence FROM k06_assemblies WHERE scope=? AND source=? AND bundle=?",
+                             (self.key, signal["source"], pin["bundle_id"])).fetchone()
+            _check(row is not None, "feedback.unbound_bundle")
+            evidence = load_json(row[0])
+            publications = db.execute("""SELECT w.task,p.binding FROM k06_work w LEFT JOIN k06_publications p
+                    ON p.scope=w.scope AND p.task=w.task WHERE w.scope=? AND w.feedback=?""", (self.key, fid)).fetchall()
+            _check(bool(publications) and evidence["pin"] == pin, "feedback.release_missing")
+            bindings = []
+            for task, binding in publications:
+                self.session.get_task(task)
+                _check(binding is not None, "feedback.release_missing")
+                b = load_json(binding)
+                _check(b["registry_ref"] in evidence["rule_refs"], "feedback.release_not_in_bundle")
+                bindings.append(b)
+        _check(pin["bundle_id"] != origin["pin"]["bundle_id"], "feedback.unchanged_bundle")
+        if signal["resolution"] and signal["resolution"]["operation_id"] != operation_id:
+            raise ReconcileError("feedback.already_resolved")
+        replayed = self.flow.replay(self.scope, observation_id, operation_id, expected_pin=pin)
+        if replayed["outcome"] == "complete":
+            _check(replayed["observation_id"] == observation_id and replayed["attempt"] > failed_attempt
+                   and replayed["pin"] == pin, "feedback.replay_mismatch")
+            versions = self.flow.interpretation_versions(self.scope, observation_id, replayed["attempt"])
+            _check(all(versions[b["registry_ref"]["domain"]] == b["native"] for b in bindings),
+                   "feedback.replay_rule_mismatch")
+            proof = {"operation_id": operation_id, "attempt": replayed["attempt"], "pin": pin}
+            with self.session.atomic() as db:
+                self._authorize("feedback.replay", observation_id, "observation")
+                cur = db.execute("""UPDATE k06_occurrences SET resolution=? WHERE scope=? AND stream=? AND observation=?
+                                    AND revision=? AND (resolution IS NULL OR resolution=?)""",
+                                 (_json(proof), self.key, self.stream, observation_id, failed_attempt, _json(proof)))
+                _check(cur.rowcount == 1, "feedback.resolution_conflict")
+        return replayed
+
+
+def _current(registry_session, r):
+    _check(registry_session.head(r["kind"], r["id"], domain=r["domain"]) == r, "release.stale_dependency")
+
+
+def admit_releases(registry_session, bundles, scope, source, releases, *, suite_digest, previous_pin):
+    """Read exact published closure, verify native upstream pins, compile and gate.
+
+    The baseline may be an existing F07 bundle; its controls cannot be dropped.
+    Caller freezes the independent full suite *before* admission. No activation.
+    """
+    _check(isinstance(releases, (tuple, list)) and 0 < len(releases) <= 96 and token(source), "release.selection")
+    groups = {v: {} for v in _DOMAINS.values()}
+    previous_id = None
+    if previous_pin is not None:
+        _check(previous_pin["scope"] == scope and previous_pin["source_id"] == source, "release.scope")
+        previous_id = previous_pin["bundle_id"]
+        for group, values in bundles.rules(previous_pin).items():
+            groups[group].update((r["id"], r) for r in values)
+
+    visited, visiting, selected = {}, set(), {}
+    def visit(r):
+        key = _json(r)
+        if key in visited:
+            return visited[key]
+        _check(key not in visiting and len(visited) + len(visiting) < 256, "release.closure")
+        _check(r.get("scope") == scope, "release.scope")
+        _check(registry_session.scope == scope, "release.scope")
+        visiting.add(key)
+        rec = registry_session.read(r)
+        _check(rec["ref"] == r, "release.ref")
+        _current(registry_session, r)
+        direct = [visit(dep) for dep in rec["dependencies"]]
+        if r["kind"] == "rule":
+            d, rule = r["domain"], rec["content"]
+            _check(d in _DOMAINS and rule["format"] == f"ares.{d}/1.0.0" and
+                   (r["id"], r["version"]) == (rule["id"], rule["version"]), "release.native_identity")
+            _check((d != "parser" or rule["source"] == source), "release.source")
+            upstream = {"normalization": "parser", "taxonomy": "normalization"}.get(d)
+            rules = [dep for dep in direct if dep["ref"]["kind"] == "rule"]
+            if upstream:
+                _check(len(rules) == 1 and rules[0]["ref"]["domain"] == upstream and
+                       rule[upstream] == ref(rules[0]["content"]), "release.upstream")
+            else:
+                _check(not rules, "release.upstream")
+            identity = (d, r["id"])
+            _check(identity not in selected or selected[identity] == r, "release.multiple_versions")
+            selected[identity] = r
+            groups[_DOMAINS[d]][r["id"]] = rule
+        visiting.remove(key)
+        visited[key] = rec
+        return rec
+    for r in releases:
+        _check(isinstance(r, dict) and r.get("kind") == "rule", "release.selection")
+        visit(r)
+    rules = RuleSet.from_dict({group: list(items.values()) for group, items in groups.items()})
+    pin = bundles.admit(scope, source, rules, suite_digest, previous_id)
+    # A publication can race a slow Rust gate. Leave any resulting F07 entry
+    # inactive and without a K06 assembly receipt if the requested pins changed.
+    for rec in visited.values():
+        _current(registry_session, rec["ref"])
+    return {"pin": pin, "rule_refs": list(selected.values()), "closure": [rec["ref"] for rec in visited.values()]}

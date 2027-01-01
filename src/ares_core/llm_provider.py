@@ -397,6 +397,10 @@ class OpenAIProposalProvider:
                 response.close()
             connection.close()
 
+    def _credential(self):
+        """Trusted configuration only; callers may isolate the env-derived secret from child processes."""
+        return os.environ.get(self.config.api_key_env)
+
     def _preflight(self, request):
         cfg = self.config
         _require((request.requested_model, request.route_kind, request.payer,
@@ -408,7 +412,7 @@ class OpenAIProposalProvider:
                  and Decimal(request.estimated_max_cost["amount"]) >=
                  Decimal(cfg.cost(request.estimated_input_tokens, request.estimated_output_tokens)["amount"]),
                  "resource.quota_exhausted")
-        key = os.environ.get(cfg.api_key_env)
+        key = self._credential()
         _require(bool(key) and "\r" not in key and "\n" not in key, "provider.unavailable")
         until = datetime.fromisoformat(request.deadline.replace("Z", "+00:00"))
         timeout = min(cfg.timeout_seconds, (until - self.clock()).total_seconds())

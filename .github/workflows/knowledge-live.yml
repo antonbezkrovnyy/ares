@@ -1,0 +1,128 @@
+name: K07 synthetic knowledge research (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Dry-run makes no request; live authorizes bounded synthetic research"
+        type: choice
+        options: [dry-run, live-synthetic]
+        required: true
+        default: dry-run
+      confirm_included_chat_plan:
+        description: "Owner: the selected repository endpoint/model still has included chat usage and zero marginal RUB rate"
+        type: boolean
+        required: true
+        default: false
+      activation:
+        description: "Live only: select what happens to the new private synthetic bundle after the independent gate"
+        type: choice
+        options: [not-selected, admit-only, activate-synthetic-if-passed]
+        required: true
+        default: not-selected
+
+permissions: {}
+concurrency:
+  group: ares-k07-manual-research
+  cancel-in-progress: false
+
+jobs:
+  intent:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check intent without checkout, dependencies, secrets, or provider requests
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          INCLUDED: ${{ inputs.confirm_included_chat_plan }}
+          ACTIVATION: ${{ inputs.activation }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == "dry-run" ]]; then
+            echo "Dry run: no checkout, no model requests, no local registry or bundle changes."
+            exit 0
+          fi
+          [[ "$MODE" == "live-synthetic" && "$GITHUB_ACTOR" == "antonbezkrovnyy" ]]
+          [[ "$INCLUDED" == "true" ]]
+          [[ "$ACTIVATION" == "admit-only" || "$ACTIVATION" == "activate-synthetic-if-passed" ]]
+          echo "Confirmed scope: one synthetic run, 36 HTTP calls total, 16/domain, zero marginal RUB plan."
+
+  research:
+    needs: intent
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.actor == 'antonbezkrovnyy' && github.event.repository.private == false &&
+      inputs.mode == 'live-synthetic' && inputs.confirm_included_chat_plan == true &&
+      (inputs.activation == 'admit-only' || inputs.activation == 'activate-synthetic-if-passed')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Prepare the exact public revision, pinned Python dependencies and locked Rust Runtime without provider secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          git init -q "$RUNNER_TEMP/ares"
+          cd "$RUNNER_TEMP/ares"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/ares-k07-venv"
+          "$RUNNER_TEMP/ares-k07-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --release --locked --manifest-path runtime/Cargo.toml --bin ares-runtime
+          PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.knowledge_live
+
+      - name: Run one synthetic research experiment under the expressly selected policy
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares
+        env:
+          ARES_MODEL_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          ARES_APPROVED_CHAT_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+          ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
+          ARES_ACTIVATION_POLICY: ${{ inputs.activation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/k07-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # Never echo the key, model, base URL, protected archive, or complete report.
+          # Secrets belong exclusively to the Python entrypoint, not its child processes.
+          test -n "$ARES_MODEL_API_KEY" && test -n "$ARES_APPROVED_CHAT_BASE_URL" && test -n "$ARES_APPROVED_CHAT_MODEL"
+          set +e
+          PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.knowledge_live \
+            --execute --github-confirmed-chat-plan --route customer_provider --payer customer --currency RUB \
+            --input-rate 0 --output-rate 0 --max-call-cost 0 --max-cost 0 \
+            --max-calls 36 --max-input-tokens 65536 --max-output-tokens 4096 --timeout-seconds 45 \
+            --activation-policy "$ARES_ACTIVATION_POLICY" --state-dir "$state" \
+            --runtime "$PWD/runtime/target/release/ares-runtime" > "$RUNNER_TEMP/k07-stdout.json"
+          rc=$?
+          set -e
+          unset ARES_MODEL_API_KEY ARES_APPROVED_CHAT_BASE_URL ARES_APPROVED_CHAT_MODEL
+          python3 - "$RUNNER_TEMP/k07-stdout.json" <<'PY'
+          import json, sys
+          try:
+              r = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          except (OSError, ValueError):
+              print("No complete report. Accounting is unverified. Do not re-dispatch.")
+              raise SystemExit(1)
+          a = r.get("accounting", {})
+          summary = {k:r.get(k) for k in ("status", "reason", "http_attempts", "activation_policy", "activated")}
+          summary["tasks"] = [{k:t.get(k) for k in ("domain","state","reason","model_calls","tool_calls")}
+                              for t in r.get("tasks", [])]
+          summary["accounting"] = {k:a.get(k) for k in ("currency","status","confirmed_cost",
+              "known_settled_subtotal","outstanding_reserved_cost","unsettled_calls")}
+          # Only host-generated call ids/estimates, usage and states; never prompts, rule bodies, or provider text.
+          summary["calls"] = [{k:c.get(k) for k in ("call_id","state","actual_input_tokens",
+              "actual_output_tokens","reserved_input_tokens","reserved_output_tokens")} for c in a.get("calls", [])]
+          summary["gate"] = {k:(r.get("gate") or {}).get(k) for k in ("engine","passed","checks")}
+          summary["replay"] = {k:(r.get("replay") or {}).get(k) for k in ("attempt","outcome","same_observation")}
+          summary["reuse"] = {k:(r.get("second_observation") or {}).get(k) for k in
+              ("outcome","additional_model_calls","additional_tasks","fresh_runtime_process")}
+          print(json.dumps(summary, sort_keys=True))
+          PY
+          exit "$rc"

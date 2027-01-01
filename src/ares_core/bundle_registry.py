@@ -213,6 +213,18 @@ class BundleRegistry:
     def rollback(self, scope, source_id, bundle_id, expected_bundle_id, operation_id):
         return self._change("rollback", scope, source_id, bundle_id, expected_bundle_id, operation_id)
 
+    def activation_receipt(self, scope, source_id, operation_id):
+        """Read an already committed pointer operation; never move or re-affirm an active pointer."""
+        key = _scope(scope, source_id)
+        _require(type(operation_id) is str and 0 < len(operation_id) <= 128, "operation.invalid")
+        with self._db() as db:
+            row = db.execute("SELECT kind,target,expected FROM operations WHERE scope=? AND source=? AND id=?",
+                             (*key, operation_id)).fetchone()
+            if row is None:
+                return None
+            record, _ = self._record(db, key, row[1])
+            return {"kind": row[0], "expected_bundle_id": row[2], "pin": self._pin(key, record["bundle"])}
+
     def pin(self, scope, source_id):
         key = _scope(scope, source_id)
         with self._db() as db:

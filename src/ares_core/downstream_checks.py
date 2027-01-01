@@ -1,0 +1,291 @@
+"""K04 owner-side contracts. Never parse RAW or execute a proposed program."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from .contracts import canonical_json, content_digest, validate_contract
+from .contracts_schema import MAX_INT
+from .domains import classify, normalize
+from .domains.rules import (TYPES, DomainError, RuleSet, normalization_shape, parser_shape,
+                            ref, require, taxonomy_shape, token, version)
+
+DOMAINS = {"normalization": "parser", "taxonomy": "normalization"}
+CLASSES = {"positive", "negative", "boundary"}
+ROLES = ("event_time", "action", "subject", "object")
+TYPES_ALLOWED = {"timestamp", "string", "integer"}
+REASONS = {"missing", "empty", "null", "type", "range", "invalid", "unknown_enum",
+           "timestamp_context_or_format"}
+
+
+def _shape(obj, *keys):
+    require(type(obj) is dict and set(obj) == set(keys), "research.shape")
+
+
+def _many(rows, limit=32, *, empty=False):
+    require(type(rows) is list and (bool(rows) or empty) and len(rows) <= limit, "research.size")
+    return rows
+
+
+def _fields(fields, columns):
+    _many(fields)
+    for row in fields:
+        _shape(row, *columns.split())
+        for key in ("field", "capture", "name"):
+            if key in row:
+                require(token(row[key]), "catalog.field")
+        require(row["type"] in TYPES_ALLOWED and row["unit"] in (None, "bytes")
+                and type(row["required"]) is bool, "catalog.type")
+    require(len({x["name"] for x in fields}) == len(fields), "catalog.field")
+
+
+def check_catalog(owner, docs):
+    """Pinned, owner-specific S08/S09 contracts. A search hit is never a contract."""
+    require(len(docs) == 2 and len({x["content"]["family"] for x in docs}) == 2, "catalog.invalid")
+    cat = {x["content"]["family"]: deepcopy(x["content"]) for x in docs}
+    if owner == "normalization":
+        require(set(cat) == {"capabilities", "enum"}, "catalog.invalid")
+        cap, enum = cat["capabilities"], cat["enum"]
+        _shape(cap, "format", "family", "fields")
+        require(cap["format"] == "ares.research.capability/1.0.0", "catalog.format")
+        _fields(cap["fields"], "name capture type unit required")
+        _shape(enum, "format", "family", "field", "mapping")
+        require(enum["format"] == "ares.research.dictionary/1.0.0"
+                and enum["field"] in {f["name"] for f in cap["fields"] if f["type"] == "string"}
+                and type(enum["mapping"]) is dict and 0 < len(enum["mapping"]) <= 32
+                and all(type(k) is str and 0 < len(k) <= 128 and token(v)
+                        for k, v in enum["mapping"].items()), "catalog.enum")
+    else:
+        require(set(cat) == {"class", "module"}, "catalog.invalid")
+        cls, mod = cat["class"], cat["module"]
+        _shape(cls, "format", "family", "id", "version", "condition", "roles")
+        _shape(mod, "format", "family", "id", "version", "fields")
+        for row in (cls, mod):
+            require(row["format"] == "ares.research.dictionary/1.0.0" and token(row["id"])
+                    and version(row["version"]), "catalog.format")
+        _shape(cls["roles"], *ROLES)
+        require(all(token(x) for x in cls["roles"].values()), "catalog.role")
+        _shape(cls["condition"], "field", "equals")
+        require(all(token(x) for x in cls["condition"].values()), "catalog.condition")
+        _fields(mod["fields"], "name field type unit required")
+    expected_kind = {"capabilities": "capability", "enum": "dictionary",
+                     "class": "dictionary", "module": "dictionary"}
+    for doc in docs:
+        require(doc["ref"]["domain"] == owner and doc["ref"]["kind"] ==
+                expected_kind[doc["content"]["family"]], "catalog.owner")
+        if doc["content"]["family"] in {"class", "module"}:
+            require(doc["ref"]["version"] == doc["content"]["version"], "catalog.version")
+    return cat
+
+
+def gaps(owner, upstream, cat):
+    """Deterministic deficits of the exact upstream interface, not model assertions."""
+    missing = []
+    if owner == "normalization":
+        available = {f["name"] for f in upstream["captures"]}
+        for f in cat["capabilities"]["fields"]:
+            if f["capture"] not in available:
+                missing.append({"kind": "capture.missing", "field": f["capture"]})
+    else:
+        available = {f["name"]: f for f in upstream["fields"]}
+        cls, mod = cat["class"], cat["module"]
+        needs = [(field, "timestamp" if role == "event_time" else "string", None)
+                 for role, field in cls["roles"].items()]
+        needs.extend((f["field"], f["type"], f["unit"]) for f in mod["fields"])
+        for field, typ, unit in needs:
+            f = available.get(field)
+            reason = ("field.missing" if f is None else
+                      "field.type" if TYPES[f["operation"]] != typ else
+                      "field.unit" if f["unit"] != unit else None)
+            if reason:
+                missing.append({"kind": reason, "field": field, "type": typ, "unit": unit})
+        condition = cls["condition"]
+        f = available.get(condition["field"])
+        if not f or f["operation"] != "enum" or condition["equals"] not in f["mapping"].values():
+            missing.append({"kind": "enum.unavailable", "field": condition["field"],
+                            "canonical": condition["equals"]})
+    # Stable, bounded ordering is part of the control-plane gap-slot contract.
+    return sorted({content_digest(m): m for m in missing}.values(), key=lambda x: (x["field"], x["kind"]))
+
+
+class _Stage:
+    """Private view accepted only by the restricted F05 reference interpreter."""
+    def __init__(self, p, n, t=None):
+        self.data = {"parsers": [p], "normalizers": [n], "taxonomies": [] if t is None else [t]}
+
+    def to_dict(self):
+        return deepcopy(self.data)
+
+
+def native_candidate(owner, rule, rule_id, version_, upstream, parser):
+    """Bound shape, identity, grammar and dependency checks. Does not prove quality."""
+    require(type(rule) is dict and len(canonical_json(rule)) <= 64 * 1024
+            and rule.get("id") == rule_id and rule.get("version") == version_, "candidate.identity")
+    parser_shape(parser)
+    if owner == "normalization":
+        normalization_shape(rule)
+        require(rule["parser"] == ref(upstream) and rule["capture_schema"] == upstream["capture_schema"],
+                "dependency.parser")
+    else:
+        taxonomy_shape(rule)
+        require(rule["normalization"] == ref(upstream), "dependency.normalization")
+
+
+def candidate_view(owner, rule, upstream, parser, cat):
+    if owner == "normalization":
+        by_name = {f["name"]: f for f in rule["fields"]}
+        cap, enum = cat["capabilities"], cat["enum"]
+        require(set(by_name) == {f["name"] for f in cap["fields"]}, "candidate.fields")
+        available = {f["name"] for f in upstream["captures"]}
+        for spec in cap["fields"]:
+            f = by_name[spec["name"]]
+            require(f["capture"] in available and f["capture"] == spec["capture"], "candidate.capture")
+            require(TYPES[f["operation"]] == spec["type"] and f["unit"] == spec["unit"]
+                    and f["required"] == spec["required"], "candidate.type")
+            if f["name"] == enum["field"]:
+                require(f["operation"] == "enum" and f["mapping"] == enum["mapping"], "candidate.dictionary")
+            else:
+                require(f["operation"] != "enum", "candidate.dictionary")
+        return _Stage(parser, rule)
+    cls, mod = cat["class"], cat["module"]
+    require(rule["class_id"] == cls["id"] and rule["class_version"] == cls["version"]
+            and rule["condition"] == cls["condition"], "candidate.class")
+    require(rule["core"] == cls["roles"], "candidate.roles")
+    require(rule["module"] == {"id": mod["id"], "version": mod["version"],
+                               "fields": mod["fields"]}, "candidate.module")
+    return RuleSet([parser], [upstream], [rule])
+
+
+def _path(parser, capture):
+    f = next((x for x in parser["captures"] if x["name"] == capture), None)
+    require(f is not None, "observation.capture")
+    return ("/" if parser["codec"] == "json-object" else "token:") + f["key"]
+
+
+def _value_ok(typ, value):
+    if typ == "integer":
+        return type(value) is int and 0 <= value <= MAX_INT
+    if typ == "timestamp":
+        # This is a verified normalized observation, so require canonical UTC.
+        from datetime import datetime
+        if type(value) is not str or len(value) != 20 or not value.endswith("Z"):
+            return False
+        try:
+            return datetime.fromisoformat(value[:-1] + "+00:00").isoformat(timespec="seconds").replace("+00:00", "Z") == value
+        except ValueError:
+            return False
+    return type(value) is str and bool(value)
+
+
+def _normalized_view(obs, n, p):
+    _shape(obs, "outcome", "diagnostics", "normalization", "values")
+    require(obs["outcome"] == "normalized" and obs["normalization"] == ref(n), "observation.unconfirmed")
+    fs = {f["name"]: f for f in n["fields"]}
+    vals = obs["values"]
+    require(type(vals) is dict and set(vals) <= set(fs) and
+            all(f["name"] in vals for f in n["fields"] if f["required"]), "observation.incomplete")
+    _many(obs["diagnostics"], empty=True)
+    absent = set(fs) - set(vals)
+    allowed = {f'normalization.{k}.{why}' for k in absent for why in REASONS}
+    require(set(obs["diagnostics"]) <= allowed and len(obs["diagnostics"]) == len(absent)
+            and all(any(d.startswith(f"normalization.{k}.") and
+                        d[len(f"normalization.{k}."):] in REASONS for d in obs["diagnostics"])
+                    for k in absent), "observation.diagnostics")
+    result = {}
+    for k, v in vals.items():
+        f = fs[k]
+        _shape(v, "value", "type", "unit", "lineage")
+        lin = {"capture": f["capture"], "operation": f["operation"],
+               "path": _path(p, f["capture"]), "parser": ref(p), "normalization": ref(n)}
+        require(v["lineage"] == lin and v["type"] == TYPES[f["operation"]] and
+                v["unit"] == f["unit"] and _value_ok(v["type"], v["value"]), "observation.lineage_or_type")
+        if f["operation"] == "enum":
+            require(v["value"] in f["mapping"].values(), "observation.dictionary")
+        result[k] = {key: v[key] for key in ("value", "type", "unit")}
+        result[k].update(capture=lin["capture"], operation=lin["operation"])
+    return result
+
+
+def check_envelope(owner, envelope, upstream_ref, upstream, parser):
+    _shape(envelope, "scope", "upstream_ref", "observation_id", "stage")
+    require(envelope["scope"] == upstream_ref["scope"] and envelope["upstream_ref"] == upstream_ref,
+            "observation.scope_or_version")
+    validate_contract("ID", envelope["observation_id"])
+    obs = envelope["stage"]
+    if owner == "normalization":
+        _shape(obs, "outcome", "diagnostics", "matched_parsers", "parser", "capture_schema", "captures")
+        require(obs["outcome"] == "unique_match" and obs["diagnostics"] == []
+                and obs["matched_parsers"] == [ref(parser)] and obs["parser"] == ref(parser)
+                and obs["capture_schema"] == parser["capture_schema"], "observation.unconfirmed")
+        captures = {f["name"]: f for f in parser["captures"]}
+        require(type(obs["captures"]) is dict and set(obs["captures"]) == set(captures), "observation.capture")
+        for k, item in obs["captures"].items():
+            if item.get("state") == "missing":
+                _shape(item, "state", "path")
+                require(not captures[k]["required"], "observation.capture")
+            else:
+                _shape(item, "state", "path", "value")
+                require(item["state"] == "present" and type(item["value"]) in
+                        (str, bool, int, type(None)), "observation.capture")
+            require(item["path"] == _path(parser, k), "observation.lineage_or_type")
+    else:
+        _normalized_view(obs, upstream, parser)
+
+
+def projection(owner, view, rule, upstream, parser, obs):
+    out = (normalize(view, obs) if owner == "normalization" else classify(view, obs))
+    result = {"outcome": out["outcome"], "diagnostics": out["diagnostics"]}
+    if out["outcome"] == "normalized":
+        result["fields"] = _normalized_view(out, rule, parser)
+    elif out["outcome"] == "classified":
+        require(out["taxonomy"] == ref(rule), "candidate.lineage")
+        sources = {"core." + role: src for role, src in rule["core"].items()}
+        sources["core.class"] = rule["condition"]["field"]
+        sources.update({"module." + f["name"]: f["field"] for f in rule["module"]["fields"]
+                        if f["field"] in obs["values"]})
+        require(set(out["lineage"]) == set(sources), "candidate.lineage")
+        for key, field in sources.items():
+            require(out["lineage"][key] == dict(obs["values"][field]["lineage"], taxonomy=ref(rule)),
+                    "candidate.lineage")
+        result.update(core=out["core"], module=out["module"], class_version=out["class_version"],
+                      sources={k: v["capture"] for k, v in out["lineage"].items()})
+    return result
+
+
+def check_samples(owner, training, frozen, upstream_ref, upstream, parser):
+    require(len(canonical_json([training, frozen])) <= 2 * 1024 * 1024, "research.size")
+    _many(training, 16)
+    _many(frozen, 128)
+    categories = set()
+    seen, names, stages = set(), set(), set()
+    success = "normalized" if owner == "normalization" else "classified"
+    failure = owner + "_error"
+    for e in training:
+        check_envelope(owner, e, upstream_ref, upstream, parser)
+        require(e["observation_id"] not in seen, "examples.overlap")
+        seen.add(e["observation_id"])
+        stages.add(content_digest(e["stage"]))
+    for row in frozen:
+        _shape(row, "id", "category", "upstream", "expected")
+        expected = row["expected"]
+        require(token(row["id"]) and row["id"] not in names and row["category"] in CLASSES
+                and type(expected) is dict and expected.get("outcome") in {success, failure}, "examples.invalid")
+        names.add(row["id"])
+        complete = expected["outcome"] == success
+        if not complete:
+            _shape(expected, "outcome", "diagnostics")
+        elif owner == "normalization":
+            _shape(expected, "outcome", "diagnostics", "fields")
+        else:
+            _shape(expected, "outcome", "diagnostics", "core", "module", "class_version", "sources")
+        require((row["category"] != "positive" or complete)
+                and (row["category"] != "negative" or not complete), "examples.invalid")
+        # A successful boundary, genuine negative and positive must reach this owner's stage.
+        if complete or row["category"] == "negative":
+            categories.add(row["category"])
+        e = row["upstream"]
+        check_envelope(owner, e, upstream_ref, upstream, parser)
+        stage_digest = content_digest(e["stage"])
+        require(e["observation_id"] not in seen and stage_digest not in stages, "examples.overlap")
+        stages.add(stage_digest)
+        seen.add(e["observation_id"])
+    require(categories == CLASSES, "examples.coverage")

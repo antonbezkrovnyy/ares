@@ -48,6 +48,37 @@ CREATE INDEX IF NOT EXISTS retained_scope ON obs(installation,tenant,source,rece
 """
 
 
+def _provision_feedback(db):
+    """Index terminal non-event attempts at *completion* in the same transaction.
+
+    An intake row can complete behind a later row; its insertion rowid is not
+    a valid consumption offset. This journal contains only an immutable link.
+    """
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_stream'").fetchone():
+            db.execute("CREATE TABLE research_stream(id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO research_stream VALUES(?)", (str(uuid4()),))
+            db.execute("""CREATE TABLE research_failures(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, scope BLOB NOT NULL, source TEXT NOT NULL,
+                observation TEXT NOT NULL, revision INTEGER NOT NULL,
+                UNIQUE(observation,revision), FOREIGN KEY(observation,revision) REFERENCES attempts(observation,revision))""")
+            db.execute("CREATE INDEX research_failure_scan ON research_failures(scope,source,seq)")
+            db.execute("""INSERT INTO research_failures(scope,source,observation,revision)
+                          SELECT o.scope,o.source,a.observation,a.revision FROM attempts a JOIN obs o ON o.id=a.observation
+                          WHERE a.outcome NOT IN ('received','complete') ORDER BY a.rowid""")
+            for name, event in (("insert", "INSERT"), ("update", "UPDATE OF outcome")):
+                db.execute(f"""CREATE TRIGGER research_failure_{name} AFTER {event} ON attempts
+                    WHEN NEW.outcome NOT IN ('received','complete') BEGIN
+                    INSERT OR IGNORE INTO research_failures(scope,source,observation,revision)
+                    SELECT scope,source,NEW.observation,NEW.revision FROM obs WHERE id=NEW.observation;
+                    END""")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
 class FlowError(ValueError):
     """Safe, stable reason codes; never includes raw input or private record contents."""
 
@@ -219,6 +250,7 @@ class RuntimeFlow:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(_SCHEMA)
+        _provision_feedback(self.db)
 
     def close(self):
         self.db.close()
@@ -446,7 +478,7 @@ class RuntimeFlow:
         self._expire(now)
         return self._describe(row["id"])
 
-    def replay(self, scope, observation_id, operation_id, *, raw=None):
+    def replay(self, scope, observation_id, operation_id, *, raw=None, expected_pin=None):
         """New durable attempt, same identity. Optional explicitly supplied
         exact raw permits historical reinterpretation without retaining the
         complete stream. A crash resumes the persisted replay pin.
@@ -461,6 +493,8 @@ class RuntimeFlow:
             prior = self.db.execute("SELECT * FROM attempts WHERE observation=? AND operation=?",
                                     (observation_id, operation_id)).fetchone()
             if prior:
+                if expected_pin is not None and load_json(prior["pin"]) != expected_pin:
+                    raise FlowError("replay_pin_mismatch")
                 if prior["outcome"] != "received":
                     return {"observation_id": observation_id, "attempt": prior["revision"], "outcome": prior["outcome"],
                             "pin": load_json(prior["pin"]), "diagnostics": load_json(prior["diagnostics"]),
@@ -474,6 +508,8 @@ class RuntimeFlow:
                 if now >= row["expires"]:
                     raise FlowError("replay_input_expired")
                 pin = self._pin(load_json(row["scope"]), row["source"])
+                if expected_pin is not None and load_json(pin) != expected_pin:
+                    raise FlowError("replay_pin_mismatch")
                 if row["raw"] is None:
                     if len(rb) > self.policy.max_input_bytes:
                         raise FlowError("replay_input_size_limit")
@@ -487,6 +523,66 @@ class RuntimeFlow:
                 self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)", (
                     observation_id, revision, operation_id, pin, "received", b"[]", b"[]", None, None))
         return self.process(scope, observation_id)
+
+    @property
+    def research_stream_id(self):
+        """Identity of this local input journal, not a transferable authorization."""
+        return self.db.execute("SELECT id FROM research_stream").fetchone()[0]
+
+    def research_failures(self, scope, source, *, after=0, limit=32):
+        """Bounded, scoped control-plane projection. Never releases raw or event values."""
+        key = canonical_json(validate_scope(scope)), _source(source)
+        if type(after) is not int or not 0 <= after < 2**63 or type(limit) is not int or not 1 <= limit <= 128:
+            raise FlowError("feedback_page_invalid")
+        with self._tx():
+            self._expire(self._now())
+            rows = self.db.execute("""SELECT j.seq,o.id,o.digest,a.revision,a.outcome,a.pin,a.diagnostics,a.matches
+                FROM research_failures j JOIN attempts a ON a.observation=j.observation AND a.revision=j.revision
+                JOIN obs o ON o.id=j.observation WHERE j.scope=? AND j.source=? AND j.seq>?
+                ORDER BY j.seq LIMIT ?""", (*key, after, limit))
+            entries = []
+            for r in rows:
+                stored = load_json(r["pin"])
+                # Do not forward any additional data a trusted local pin provider
+                # might retain for itself. Feedback only needs these exact F07 pins.
+                pin = {k: stored[k] for k in ("scope", "source_id", "bundle_id", "artifact_digest")}
+                entries.append({"sequence": r["seq"], "observation_id": r["id"], "attempt": r["revision"],
+                                "input_digest": r["digest"], "outcome": r["outcome"], "pin": pin,
+                                "diagnostics_digest": _hash(r["diagnostics"]), "matches_digest": _hash(r["matches"])})
+            return entries
+
+    def research_input(self, scope, source, observation_id, attempt, expected_digest):
+        """Trusted local material port; only an exact, retained failed input.
+
+        The host must authorize purpose/recipient separately before calling
+        this port. Reading never extends the retention deadline.
+        """
+        with self._tx():
+            self._expire(self._now())
+            row = self._row(scope, observation_id)
+            _source(source)
+            if type(attempt) is not int or attempt < 1 or row["source"] != source or row["digest"] != expected_digest:
+                raise FlowError("research_input_mismatch")
+            failure = self.db.execute("SELECT 1 FROM research_failures WHERE observation=? AND revision=?",
+                                      (observation_id, attempt)).fetchone()
+            if not failure or row["raw"] is None or row["availability"] != "retained":
+                raise FlowError("research_input_unavailable")
+            if _hash(row["raw"]) != expected_digest:
+                raise FlowError("research_input_mismatch")
+            return row["raw"].decode("utf-8", "strict")
+
+    def interpretation_versions(self, scope, observation_id, attempt):
+        """Exact lineage needed for feedback proof, without disclosing the event's fields."""
+        self._row(scope, observation_id)
+        if type(attempt) is not int or attempt < 1:
+            raise FlowError("interpretation_unavailable")
+        row = self.db.execute("""SELECT json_extract(event,'$.parser'),json_extract(event,'$.normalization'),
+                                 json_extract(event,'$.taxonomy') FROM attempts
+                                 WHERE observation=? AND revision=? AND outcome='complete'""",
+                              (observation_id, attempt)).fetchone()
+        if row is None:
+            raise FlowError("interpretation_unavailable")
+        return {d: load_json(v) for d, v in zip(("parser", "normalization", "taxonomy"), row)}
 
     def history(self, scope, observation_id):
         self._row(scope, observation_id)

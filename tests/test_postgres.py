@@ -216,10 +216,10 @@ class PostgreSQLStatic(unittest.TestCase):
 
     def test_local_provisioning_manifest_matches_executed_components(self):
         from hashlib import sha256
-        from ares_core import gateway, orchestration, scheduler, temporal_adapter
+        from ares_core import gateway, orchestration, scheduler, temporal_adapter, research_reconcile
         from ares_core.postgres import _PROVISIONING
         actual = {sha256(' '.join(ddl.split()).encode()).hexdigest()
-                  for module in (gateway, orchestration, scheduler, temporal_adapter)
+                  for module in (gateway, orchestration, scheduler, temporal_adapter, research_reconcile)
                   for ddl in module._SCHEMA}
         self.assertEqual(actual, _PROVISIONING)
 

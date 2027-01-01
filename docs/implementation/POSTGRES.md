@@ -32,7 +32,7 @@ with PostgreSQLStateStore(os.environ['ARES_POSTGRES_DSN'], schema='ares_f02') as
     snapshot = owner.recover_task(task_id)
 ```
 
-Миграции `001_f02.sql`, `002_f04_temporal.sql` и `003_wire_outbox.sql` включены в Python-пакет,
+Миграции `001_f02.sql`, `002_f04_temporal.sql`, `003_wire_outbox.sql` и `004_knowledge_feedback.sql` включены в Python-пакет,
 регистрируются по номеру и SHA-256 в `f02_migrations` и применяются одной транзакцией.
 Повторный запуск не изменяет данные. Пропущенная, неизвестная или изменённая миграция
 блокирует запуск адаптера. Нельзя изменять уже применённый файл миграции.
