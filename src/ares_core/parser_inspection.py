@@ -6,7 +6,7 @@ new user-selected identity. The Parser owner supplies the same scoped accessors 
 from __future__ import annotations
 
 from .domains.rules import MAX_FIELDS, MAX_INPUT_BYTES, MAX_RULES, capture_path
-from .parser_controls import CATEGORIES, ensure
+from .parser_controls import CATEGORIES, MAX_CONTROLS, OUTCOMES, ensure
 
 _FORMATS = ("ordered-kv", "json-object", "literal-template")
 _UNSUPPORTED = ("csv", "cef", "kv-flex", "grok", "pipeline", "xml", "syslog-envelope")
@@ -37,7 +37,15 @@ _EXPLANATIONS = {
     "capture_gap": ("validation", "repair", "A capture contract mismatch was observed.", "Review candidate capture definitions; report a capability gap if unsupported."),
     "unsupported_codec": ("capability", "request_capability", "The required format is outside the supported profile or bounds.", "Report the missing capability; no arbitrary interpreter is available."),
     "tool.invalid_arguments": ("schema", "inspect", "Tool arguments did not satisfy the closed schema.", "Read the registered argument contract; correct the specific selector."),
-    "tool.rejected": ("validation", "inspect", "The owner rejected a tool call without an effect.", "Check task slots, inputs and preconditions before a different call."),
+    "tool.rejected": ("validation", "inspect", "The owner rejected a tool call without an effect.", "Check workspace, actual task slots, inputs and preconditions before a different call."),
+    "parser.slot_unbound": ("identity", "inspect", "The requested catalog, draft or proposal position has no authorized binding.", "Read workspace. Catalog and draft positions are separate. To create a candidate use action=propose with a fresh draft slot and the full rule. Evaluate only a committed draft or bound catalog position."),
+    "parser.sample_missing": ("input", "request_evidence", "The selected zero-based training sample is unavailable.", "Read training_count in workspace or case_status. Only probe or run existing indices; request authorized evidence or defer if absent."),
+    "parser.base_invalid": ("identity", "inspect", "Repair did not select a distinct existing draft base.", "Use workspace to select an existing draft base and a new free draft position."),
+    "parser.slot_invalid": ("schema", "inspect", "The selected slot is outside its bounded namespace.", "Use actual workspace positions, not guessed IDs."),
+    "parser.stale_proposal": ("identity", "inspect", "The protected proposal was not bound to this exact step.", "Do not replay the old action. Use a fresh slot and inline propose if a new hypothesis is justified."),
+    "parser.stale_base": ("identity", "inspect", "The repair base no longer matches its exact precondition.", "Read the exact current draft position and choose a fresh hypothesis or defer."),
+    "parser.stale_candidate": ("identity", "inspect", "The candidate no longer matches its exact precondition.", "Read the authorized position and evaluate only the exact candidate."),
+    "parser.unsupported_signal": ("validation", "inspect", "No owner-observed basis supports the requested typed signal.", "Inspect actual outcomes and choose a grounded report or defer, not a fabricated signal."),
     "tool.repeated_failed_mutation": ("validation", "defer", "An unchanged failed mutation was repeated.", "Change the evidence-backed hypothesis or report the unresolved limitation."),
     "validation.failed": ("validation", "repair", "Independent owner validation did not pass.", "Inspect candidate status and repair; never force finish."),
     "proposal.invalid_output": ("schema", "inspect", "The proposed response did not satisfy its approved schema.", "Review the allowed rule fields and tool selectors; submit a different valid response."),
@@ -71,7 +79,23 @@ def _array(values):
 _BOOL = {"type": "boolean"}
 _SLOT = {"target": _enum("catalog", "draft"), "slot": _number(7)}
 _NEXT_SCHEMA = _enum(*_NEXT)
-NAMES = frozenset("parser." + t for t in ("capabilities", "inspect_format", "inspect_component", "case_status", "explain"))
+_MISMATCH_REASONS = ("outcome", "different_rule", "captures", "residual")
+_SLOT_LIST = {"type": "array", "items": _number(7), "maxItems": 8, "uniqueItems": True}
+NAMES = frozenset("parser." + t for t in ("capabilities", "workspace", "inspect_format", "inspect_component", "case_status", "explain"))
+
+
+def evaluation_fields():
+    return {"failed_outcomes": _array(OUTCOMES), "mismatch_reasons": _array(_MISMATCH_REASONS),
+            "overlap_controls": _number(MAX_CONTROLS)}
+
+
+def evaluation_observations(report):
+    """Exact bounded aggregate over actual failed controls; no IDs or values."""
+    failed = [r for r in report["rows"] if not r["passed"]]
+    return {"failed_outcomes": [v for v in OUTCOMES if any(r["outcome"] == v for r in failed)],
+            "mismatch_reasons": [v for v in _MISMATCH_REASONS if any(r["reason"] == v for r in failed)],
+            "overlap_controls": sum(r["outcome"] == "ambiguous_parser" for r in failed)}
+
 
 
 def inspection_specs():
@@ -82,6 +106,9 @@ def inspection_specs():
           "max_fields": _number(MAX_FIELDS), "max_rules": _number(MAX_RULES),
           "reusable_component_authoring": _BOOL, "pipeline_execution": _BOOL,
           "external_reference_search": _BOOL, "semantic_rank_available": _BOOL}),
+        ("workspace", "read", ("parser.observe", "parser.catalog"), {},
+         {"catalog_slots": _SLOT_LIST, "draft_slots": _SLOT_LIST, "free_draft_slots": _SLOT_LIST,
+          "training_count": _number(16), "observed_signals": _array(_SIGNALS)}),
         ("inspect_format", "read", ("parser.observe",), {"codec": _enum(*_FORMATS, *_UNSUPPORTED)},
          {"supported": _BOOL, "max_bytes": _number(MAX_INPUT_BYTES), "flat_only": _BOOL,
           "discriminator_required": _BOOL, "ordered_fields": _BOOL, "quoted_values": _BOOL,
@@ -93,8 +120,8 @@ def inspection_specs():
           "required": _BOOL, "next": _NEXT_SCHEMA}),
         ("case_status", "read", ("parser.observe", "parser.catalog"), _SLOT,
          {"present": _BOOL, "training_count": _number(16), "control_categories": _array(CATEGORIES),
-          "validation": _enum("not_run", "passed", "failed"), "failed_controls": _number(64),
-          "observed_signals": _array(_SIGNALS), "next": _NEXT_SCHEMA}),
+          "validation": _enum("not_run", "passed", "failed"), "failed_controls": _number(MAX_CONTROLS),
+          "observed_signals": _array(_SIGNALS), **evaluation_fields(), "next": _NEXT_SCHEMA}),
         ("explain", "read", ("parser.observe",), {"code": _enum(*_EXPLANATIONS)},
          {"category": _enum("validation", "format", "identity", "resource", "input", "capability", "schema", "policy", "effect"),
           "next": _NEXT_SCHEMA, "retry_unchanged": _BOOL}),
@@ -120,6 +147,45 @@ def _candidate(domain, task_id, args):
     return domain.candidate_for_slot(task_id, args["slot"], target=args["target"])
 
 
+def _unique_refs(refs):
+    result = []
+    for ref in refs:
+        if ref not in result:
+            result.append(ref)
+    return result
+
+
+def _workspace(domain, task_id):
+    """Inventory exact scoped positions, not model-supplied guesses.
+
+    Include protected proposal refs only as immutable preconditions. A slot
+    with a bound proposal but no committed draft is not free and must not be
+    advertised as a candidate. Catalog aliases are reauthorized as metadata.
+    """
+    from .parser_research import _ref
+    catalog, drafts, free, signals = [], [], [], []
+    refs, evidence = [], []
+    for slot in range(8):
+        published = domain.candidate_for_slot(task_id, slot, target="catalog")
+        draft = domain.candidate_for_slot(task_id, slot, target="draft")
+        proposal = domain._get(task_id, "proposal", slot, optional=True)
+        if published is not None:
+            catalog.append(slot); refs.append(published); evidence.append(published)
+        if draft is not None:
+            domain._rule(task_id, "draft", slot)
+            drafts.append(slot); refs.append(draft); evidence.append(draft)
+        if proposal is not None:
+            refs.append(_ref(domain.scope, "parser_proposal", proposal))
+        if draft is None and proposal is None:
+            free.append(slot)
+    for reason in _SIGNALS:
+        observed = domain._get(task_id, "signal", reason, optional=True)
+        if observed is not None:
+            signals.append(reason); refs.append(observed); evidence.append(observed)
+    return {"catalog_slots": catalog, "draft_slots": drafts, "free_draft_slots": free,
+            "training_count": len(domain._training), "observed_signals": signals}, tuple(_unique_refs(refs)), _unique_refs(evidence)
+
+
 def _status_refs(domain, task_id, args, candidate):
     refs = []
     test = domain._get(task_id, "inspection_evaluation", _slot_key(args), optional=True)
@@ -128,7 +194,8 @@ def _status_refs(domain, task_id, args, candidate):
         receipt = domain.evidence(task_id, test["report"])
         report = receipt["report"]
         expected = {"passed": report["passed"], **report["checks"],
-                    "failed": sum(not row["passed"] for row in report["rows"])}
+                    "failed": sum(not row["passed"] for row in report["rows"]),
+                    **evaluation_observations(report)}
         ensure(receipt["candidate"] == candidate and receipt["inputs"] == domain.task_inputs and
                all(test["data"].get(key) == value for key, value in expected.items()),
                "parser.inspection_stale")
@@ -143,9 +210,11 @@ def _status_refs(domain, task_id, args, candidate):
 
 
 def inspection_preconditions(domain, task, tool_id, args):
-    if tool_id not in ("parser.inspect_component", "parser.case_status"):
+    if tool_id not in ("parser.inspect_component", "parser.case_status", "parser.workspace"):
         return ()
     with domain._lock:
+        if tool_id == "parser.workspace":
+            return _workspace(domain, task["task_id"])[1]
         candidate = _candidate(domain, task["task_id"], args)
         refs = [candidate] if candidate else []
         if tool_id == "parser.case_status":
@@ -156,7 +225,10 @@ def inspection_preconditions(domain, task, tool_id, args):
 
 def recheck_inspection_observation(domain, task_id, tool_id, args):
     """A cached view cannot extend a catalog material grant. No mutation."""
-    if tool_id not in ("parser.inspect_component", "parser.case_status"):
+    if tool_id not in ("parser.inspect_component", "parser.case_status", "parser.workspace"):
+        return
+    if tool_id == "parser.workspace":
+        _workspace(domain, task_id)  # current scoped authorization, not stale grant
         return
     candidate = _candidate(domain, task_id, args)
     if candidate is not None:
@@ -174,6 +246,10 @@ def inspection_dispatch(domain, call):
                 "semantic_rank_available": domain._semantic is not None}
         material = {"limitations": "Flat F05 codecs and bounded literal-template framing only. Reusable atom/composite/pipeline execution and arbitrary code are not supported.",
                     "search": "Local scoped registry; semantic rank, if configured, is not proof of applicability."}
+    elif name == "parser.workspace":
+        data, expected, refs = _workspace(domain, tid)
+        ensure(expected == tuple(call.precondition_refs), "parser.inspection_stale")
+        material = {"note": "Task-local inventory at this receipt. Catalog and draft slots are distinct. Only committed drafts can run/evaluate; never reuse a proposal slot. Probe/run indices start at zero and are below training_count. No samples or held-out answers are disclosed by inventory."}
     elif name == "parser.inspect_format":
         codec = args["codec"]
         supported = codec in _FORMATS
@@ -184,7 +260,7 @@ def inspection_dispatch(domain, call):
         if is_json:
             material = {"contract": "A strict flat object, exact declared keys, required discriminator(s); duplicate keys, nested captures, trailing garbage and invalid scalar types are rejected."}
         elif codec == "ordered-kv":
-            material = {"contract": "One bare first value followed by ordered single-space key=value fields. No quoting, nesting, extra or duplicate keys; explicitly optional captures preserve missing state."}
+            material = {"contract": "One bare first value followed by ordered single-space key=value fields. No value discriminators: a published ordered-kv rule can match both value families with the same layout. No quoting, nesting, extra or duplicate keys; explicitly optional captures preserve missing state. A new more specific grammar cannot suppress an already matching peer; investigate actual overlap and request owner review or defer if necessary."}
         elif codec == "literal-template":
             material = {"contract": "Printable ASCII, exact ordered literal boundaries, required captures only. Template parts have literal/key/mode/words and an exact suffix. Modes token, uint, ipv4, hex use words=1; words mode consumes a fixed count of 2..32 words with internal ASCII spaces. Exact first delimiter, no backtracking or regex; preserve raw text and require full consumption. PRI-looking syslog is an inspection hint, not an entire syslog standard decoder."}
         else:
@@ -245,9 +321,11 @@ def inspection_dispatch(domain, call):
                     "control_categories": categories, "validation": "not_run" if test is None else
                     "passed" if test["data"]["passed"] else "failed",
                     "failed_controls": 0 if test is None else test["data"]["failed"], "observed_signals": signals,
+                    **({"failed_outcomes": [], "mismatch_reasons": [], "overlap_controls": 0}
+                       if test is None else {k: test["data"][k] for k in evaluation_fields()}),
                     "next": "request_evidence" if not domain._training or len(categories) != len(CATEGORIES)
                     else ("search" if args["target"] == "catalog" else "draft") if rule is None
                     else "evaluate" if test is None
                     else "finish_candidate" if test["data"]["passed"] else "repair"}
-            material = {"note": "Case status is a local receipt summary, not a release or terminal verdict. Finish revalidates through the owner; signals are historical observations."}
+            material = {"note": "Case status is for the exact selected target and slot, not another draft. Signals are historical. A failed overlap count means multiple actual matches on controls; a repair must preserve positive controls and all peers. If no unique hypothesis is justified under current peer authority, report the observed obstacle or defer. Finish revalidates through the owner."}
     return data, refs, material if domain._allow_synthetic else None, None, None

@@ -73,7 +73,7 @@ _PHASES = {
 }
 _TOOLS = {
     "parser": {"search", "get", "read", "probe", "run", "evaluate", "draft", "repair", "feedback",
-               "capabilities", "inspect_format", "inspect_component", "case_status", "explain"},
+               "capabilities", "workspace", "inspect_format", "inspect_component", "case_status", "explain"},
     "normalization": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap",
                       "catalog_find", "catalog_get", "operation_preview", "case_status", "explain"},
     "taxonomy": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap",
@@ -101,6 +101,15 @@ _REASONS = {
     "insufficient_information", "unsupported_format", "missing_dependency", "research.finish_incomplete",
     "trace.unavailable", "unknown",
 }
+_LOCAL_FEEDBACK_REJECTIONS = {"feedback.corpus_copy", "feedback.invalid_text", "feedback.binding_conflict",
+                              "feedback.evidence_unavailable", "feedback.denied"}
+_OBSERVATION_BLOCKERS = {"interface.required_capability_missing", "observation.required_value_missing",
+                         "observation.required_role_missing", "observation.condition_value_missing",
+                         "observation.unknown_enum", "observation.invalid_value", "observation.class_mismatch"}
+_CASE_STATUSES = {"inputs_present","needs_input","needs_knowledge","invalid_input","needs_dependency","different_class"}
+_GUIDANCE = {"continue","supply_observed_value","clarify_dictionary","inspect_invalid_value",
+             "request_upstream_capability","defer_different_class"}
+_PREVIEW_REASONS = {"operation_available","wrong_capability","owner_context_missing","missing_input","conversion_rejected"}
 _ENUM_FIELDS = {
     "mode": {"source", "metadata", "semantic", "all", "available", "missing"},
     "target": {"draft", "catalog"},
@@ -121,7 +130,11 @@ _ENUM_FIELDS = {
     "evidence": {"task_inputs", "catalog", "observation", "validation", "draft"},
     "status": {"open", "verified", "rejected", "resolved", "requested", "recorded", "proposed", "reported", "found", "not_found",
                "inputs_present", "needs_input", "different_class", "ok", "missing", "empty", "null", "type", "range", "invalid",
-               "unknown_enum", "timestamp_context_or_format", "unavailable"},
+               "unknown_enum", "timestamp_context_or_format", "unavailable"} | _CASE_STATUSES,
+    "case_status": _CASE_STATUSES,
+    "guidance": _GUIDANCE,
+    "availability_reason": _PREVIEW_REASONS,
+    "validation_scope": {"frozen_controls"},
     "component": {"rule", "capture", "discriminator", "literal", "atom", "composite", "pipeline"},
     "operation": {"nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"},
     "next": {"probe", "search", "inspect", "draft", "evaluate", "repair", "finish_candidate", "request_evidence",
@@ -131,18 +144,19 @@ _ENUM_FIELDS = {
 _ARG_NUMBERS = {"slot", "base", "hit", "sample", "index", "feedback_slot", "after", "limit", "field"}
 _RESULT_NUMBERS = {"count", "fields", "captures", "matched", "bytes", "residual_bytes", "failed", "observations",
                    "entries", "deficits", "accepted", "rejected", "checks", "slot", "total", "open", "feedback_slot", "occurrences", "next_after", "max_input_bytes", "max_bytes", "max_fields", "max_rules",
-                   "discriminators", "training_count", "failed_controls", "present", "missing_required", "missing_optional", "diagnostics"}
+                   "discriminators", "training_count", "failed_controls", "overlap_controls", "present", "missing_required", "missing_optional", "diagnostics", "interface_gaps", "unknown_values",
+                   "capability_index", "training_accepted", "training_rejected"}
 _RESULT_FLAGS = {"scan_complete", "published", "passed", "positive", "negative", "boundary", "compatible",
                  "complete", "found", "drafted", "repaired", "staged", "requested", "recorded", "reported",
                  "blocking", "created", "supported", "flat_only", "discriminator_required", "ordered_fields", "quoted_values",
                  "optional_fields", "present", "required", "retry_unchanged", "reusable_component_authoring",
-                 "pipeline_execution", "external_reference_search", "semantic_rank_available", "available"}
+                 "pipeline_execution", "external_reference_search", "semantic_rank_available", "available", "training_fit"}
 _MISMATCHES = {"outcome", "different_rule", "captures", "residual", "schema", "dependency",
                "positive", "negative", "boundary"}
 # The owner implementation derives these closed reason codes, never prose.
 _DIAGNOSTICS = {
     "candidate.fields", "candidate.field_missing", "candidate.field_extra", "candidate.capture",
-    "candidate.type", "candidate.unit", "candidate.required", "candidate.dictionary",
+    "candidate.type", "candidate.unit", "candidate.required", "candidate.dictionary", "candidate.operation",
     "candidate.class", "candidate.condition", "candidate.roles", "candidate.module",
     "candidate.module_field", "candidate.module_order", "candidate.invalid_contract",
     "candidate.incompatible", "control.outcome", "control.diagnostics", "control.field_set",
@@ -200,7 +214,7 @@ def _reason(value, domain=None, *, scalable=False):
     if value is None:
         return None
     reasons = _REASONS if scalable else _REASONS - _SCALABLE_REASONS
-    return _choice(value, reasons | _REJECTIONS.get(domain, set())) or "unknown"
+    return _choice(value, reasons | _REJECTIONS.get(domain, set()) | _LOCAL_FEEDBACK_REJECTIONS) or "unknown"
 
 
 def _put(out, key, value):
@@ -225,7 +239,17 @@ def _projection(value, *, args=False, scalable=False):
     if not args and isinstance(slots, list) and len(slots) <= 32 and all(_number(x, 32) is not None for x in slots):
         out["slots"] = slots[:]
     if not args:
+        blockers=value.get("blockers")
+        if isinstance(blockers,list) and len(blockers)<=len(_OBSERVATION_BLOCKERS) and all(
+                isinstance(x,str) and x in _OBSERVATION_BLOCKERS for x in blockers):
+            out["blockers"]=sorted(set(blockers))
+        for key in ("catalog_slots", "draft_slots", "free_draft_slots"):
+            values = value.get(key)
+            if isinstance(values, list) and len(values) <= 8 and all(_number(x, 7) is not None for x in values):
+                out[key] = values[:]
         for key, allowed in (("formats", {"ordered-kv","json-object","literal-template"}),
+                             ("failed_outcomes", _ENUM_FIELDS["outcome"]),
+                             ("mismatch_reasons", _MISMATCHES),
                              ("control_categories", {"positive","negative","boundary"}),
                              ("observed_signals", _ENUM_FIELDS["reason"])):
             values = value.get(key)
@@ -259,6 +283,13 @@ def _turn(name, row, sequence, *, scalable=False):
     _put(out, "state", _choice(row.get("state"), _CALL_STATES))
     _put(out, "reason", _reason(row.get("reason"), name, scalable=scalable))
     _put(out, "receipt", _choice(row.get("receipt"), {"success", "rejected", "unverified", "pending", "not_applicable"}))
+    # A sealed local feedback-binding denial is NOT a dispatched F03 tool
+    # receipt. It is meaningful only for a settled feedback action with no
+    # invocation/effect/result provenance (do not launder unknowns).
+    if (out.get("state")=="settled" and out.get("decision",{}).get("action")=="report_feedback"
+            and out.get("receipt")=="not_applicable" and not any(k in out for k in
+                ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+        _put(out,"local_rejection",_choice(row.get("local_rejection"),_LOCAL_FEEDBACK_REJECTIONS))
     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
         _put(out, key, _number(row.get(key)))
     for key in ("actual_cost", "estimated_max_cost"):
@@ -291,7 +322,8 @@ def analyze(name, turns, state=None):
             continue
         if tool in _FEEDBACK_TOOLS or kind in {"report_feedback", "defer"}:
             feedback.append({"sequence": seq, "context": {**args, **data},
-                             "disposition": row.get("receipt", "not_applicable"), **({"reason":action["reason"]} if "reason" in action else {})})
+                             "disposition": row.get("receipt", "not_applicable"), **({"reason":action["reason"]} if "reason" in action else {}),
+                             **({"local_rejection":row["local_rejection"]} if "local_rejection" in row else {})})
         if row.get("receipt") != "success":
             continue
         if tool in {"evaluate", "test"} and data.get("passed") is False:
@@ -549,10 +581,21 @@ def _owner_observation(name, tool, material):
                     _put(meta, "available", _flag(f.get("available")))
                     _put(meta, "required", _flag(f.get("required")))
                     _put(meta, "state", _choice(f.get("state"),{"present","missing"}))
+                    _put(meta, "registered", _flag(f.get("registered")))
+                    _put(meta, "capability_index", _number(f.get("capability_index"),32))
+                    _put(meta, "diagnostic_code", _choice(f.get("diagnostic_code"),_OBSERVATION_BLOCKERS))
+                    _put(meta, "source_capture", _metadata_name(f.get("source_capture")))
+                    linked=f.get("capability_selectors")
+                    if isinstance(linked,list) and len(linked)<=32:
+                        meta["capability_selectors"]=[{k:v for k,v in q.items() if
+                            (k=="capability_index" and _number(v,31) is not None) or
+                            (k in ("name","capture") and _metadata_name(v))} for q in linked if isinstance(q,dict)]
                     out["selectors"].append(meta)
     if tool == name + ".operation_preview":
         for k in ("field","capture","path","operation","output_type"):
             _put(out, k, _metadata_name(material.get(k)))
+        _put(out,"capability_index",_number(material.get("capability_index"),31))
+        _put(out,"availability_reason",_choice(material.get("availability_reason"),_PREVIEW_REASONS))
     return out
 
 
@@ -710,6 +753,15 @@ class ResearchTrace:
                         row["receipt"] = "pending" if not effect else "unverified"
                     else:
                         row["receipt"] = "not_applicable"
+                    # Resolve a previously settled feedback binding attempt
+                    # from the trusted private K05 resolution, before any F03
+                    # invocation. No effect => no invocation/result IDs.
+                    if not effect and a.get("action")=="report_feedback" and m["resolved"] is not None:
+                        resolved=load_json(m["resolved"])
+                        if (isinstance(resolved,dict) and set(resolved)=={"feedback_rejected"} and
+                                resolved["feedback_rejected"] in _LOCAL_FEEDBACK_REJECTIONS):
+                            row["receipt"]="not_applicable"
+                            row["local_rejection"]=resolved["feedback_rejected"]
                     if effect:
                         desc = tools.get(a.get("tool_id"))
                         rec = owner.get_effect(effect["operation_id"])
@@ -761,6 +813,7 @@ class ResearchTrace:
                 row.pop("summary", None)
                 row.pop("mismatches", None)
                 row.pop("diagnostic_codes", None)
+                row.pop("local_rejection", None)
                 row["receipt"] = "unverified"
             ordered.append((n, entry.get("created_at", ""), cid, row))
         pending = cp.get("pending") or {}

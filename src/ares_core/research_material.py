@@ -242,11 +242,16 @@ class ResearchMaterial:
                              (value, self._scope, call_id))
             require(self._row(call_id)["resolved"] == value, "artifact.stale_validation")
 
+    def _resolution(self, call_id):
+        """Internal settled-call disposition read. Never invokes any tool."""
+        value = self._row(call_id)["resolved"]
+        return None if value is None else load_json(value)
+
     def _history(self, task_ref, route, *, limit=HISTORY_WINDOW):
         require(type(limit) is int and 1 <= limit <= MAX_TASK_MODEL_CALLS, "resource.quota_exhausted")
         self.grant(task_ref, route)
         with self._lock:
-            rows = self._db.execute("""SELECT step,call,result,result_ref FROM k05_turn
+            rows = self._db.execute("""SELECT step,call,result,result_ref,resolved FROM k05_turn
                 WHERE scope=? AND task=? AND resolved IS NOT NULL ORDER BY n DESC LIMIT ?""",
                 (self._scope, task_ref["id"], limit)).fetchall()
         result = []
@@ -255,6 +260,15 @@ class ResearchMaterial:
             require(content_digest(a) == load_json(r["result_ref"])["version"]["content_digest"],
                     "integrity.failed")
             # Never repeat generated rule text, invalid output or arbitrary model prose in a transcript.
-            result.append({"call_id": r["call"], "step_id": r["step"],
-                           **{k: copy.deepcopy(a[k]) for k in ("action", "tool_id", "args", "slot", "target", "reason") if k in a}})
+            item = {"call_id": r["call"], "step_id": r["step"],
+                    **{k: copy.deepcopy(a[k]) for k in ("action", "tool_id", "args", "slot", "target", "reason") if k in a}}
+            if a["action"] == "report_feedback":
+                from .research_feedback import FEEDBACK_REJECTIONS
+                resolution = load_json(r["resolved"])
+                if type(resolution) is dict and "feedback_rejected" in resolution:
+                    code = resolution["feedback_rejected"]
+                    require(set(resolution) == {"feedback_rejected"} and type(code) is str
+                            and code in FEEDBACK_REJECTIONS, "integrity.failed")
+                    item["local_rejection"] = code  # safe code, not a domain invocation/result or raw text
+            result.append(item)
         return result

@@ -27,7 +27,8 @@ from .knowledge_search import EmbeddingPin, KnowledgeSearch, SQLiteVectors, Sear
 from .research_feedback import FEEDBACK_TOOLS, FeedbackError, FeedbackJournal, descriptors as feedback_descriptors
 from .tool_rejection import rejection_reason
 from .parser_inspection import (NAMES as INSPECTION_TOOLS, inspection_specs, inspection_preconditions,
-                                inspection_dispatch, recheck_inspection_observation, record_evaluation)
+                                inspection_dispatch, recheck_inspection_observation, record_evaluation,
+                                evaluation_fields, evaluation_observations)
 from .parser_controls import (CATEGORIES, MAX_CONTROLS, OUTCOMES, ParserResearchError, check_rule,
                               ensure, evaluate_parser, freeze_controls, probe_format, record_bytes, run_parser)
 
@@ -98,7 +99,8 @@ def _descriptor(scope, semantic=False):
         ("run", "validate", ("parser.observe",), {**_TARGET_SLOT, "sample": _int(15)},
          {"outcome": _enum(*OUTCOMES), "matched": _int(32), "captures": _int(32), "residual_bytes": _int(8192)}),
         ("evaluate", "validate", ("parser.observe",), _TARGET_SLOT,
-         {"passed": _BOOL, "positive": _BOOL, "negative": _BOOL, "boundary": _BOOL, "failed": _int(MAX_CONTROLS)}),
+         {"passed": _BOOL, "positive": _BOOL, "negative": _BOOL, "boundary": _BOOL,
+          "failed": _int(MAX_CONTROLS), **evaluation_fields()}),
         ("draft", "draft_mutation", ("parser.draft",), {"slot": _SLOT}, {"slot": _SLOT, "repaired": _BOOL}),
         ("repair", "draft_mutation", ("parser.draft",), {"slot": _SLOT, "base": _SLOT},
          {"slot": _SLOT, "repaired": _BOOL}),
@@ -523,7 +525,9 @@ class ParserResearchDomain:
                     signal = "ambiguous"
             else:
                 report = evaluate_parser(rule, self._controls, competing_rules=self._peers)
-                data = {"passed": report["passed"], **report["checks"], "failed": sum(not r["passed"] for r in report["rows"])}
+                data = {"passed": report["passed"], **report["checks"],
+                        "failed": sum(not r["passed"] for r in report["rows"]),
+                        **evaluation_observations(report)}
                 # Never disclose the frozen rows, values, identifiers or answer key to the model.
                 faults = sorted({r["reason"] for r in report["rows"] if not r["passed"]})
                 material = {"mismatches": faults}

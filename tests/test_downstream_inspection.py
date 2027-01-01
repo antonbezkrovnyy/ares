@@ -59,7 +59,8 @@ class Inspection(unittest.TestCase):
         self.assertTrue(data["found"])
         self.assertEqual(material["entry"]["spec"]["capture"], "bytes")
         data, material = self.visible(d, task, gw, "operation_preview")
-        self.assertEqual(data, {"status": "ok", "passed": True, "compatible": True})
+        self.assertEqual(data, {"status": "ok", "passed": True, "compatible": True,
+                                "capability_index": 4, "availability_reason":"operation_available"})
         self.assertEqual((material["observed_input"]["value"], material["output"]), ("128", 128))
         data, material = self.visible(d, task, gw, "explain")
         self.assertTrue(data["compatible"])

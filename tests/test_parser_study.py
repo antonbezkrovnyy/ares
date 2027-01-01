@@ -173,8 +173,8 @@ def gap_policy(view, *, report=False):
                     "args": {"slot": 0, "category": "format", "problem": "ambiguous_match",
                              "remedy": "owner_review", "blocking": True, "evidence": "validation"},
                     "feedback": {
-                        "problem": "Both families fit the same token layout; this codec cannot discriminate by a field value.",
-                        "requested": "Provide a bounded value-aware applicability operation, then rerun both family control suites."}}
+                        "problem": "Both families fit the published rule, so a separate matching rule creates ambiguity.",
+                        "requested": "Review incumbent applicability and rerun both family control suites before enabling another rule."}}
         slot = obs(view, "report_feedback")["data"]["feedback_slot"]
         if not obs(view, "list_open_feedback"):
             return tool("list_open_feedback", after=0, limit=4)

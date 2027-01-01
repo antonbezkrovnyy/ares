@@ -288,7 +288,8 @@ def _decider(target,scenario):
                     idx=[x["name"] for x in sorted(cap,key=lambda f:f["name"])].index(enum)
                     return _action(name,"operation_preview",sample=0,field=idx,operation="enum")
                 d=obs("operation_preview")["data"]
-                _need(d=={"compatible":True,"passed":False,"status":"unknown_enum"},"acceptance.unknown_enum")
+                _need(d["compatible"] is True and d["passed"] is False and d["status"]=="unknown_enum" and
+                      d["availability_reason"]=="conversion_rejected","acceptance.unknown_enum")
                 category,problem="knowledge","unknown_semantics"
                 feedback={"problem":"The observed operation has no approved vocabulary mapping.",
                           "requested":"Clarify its meaning and authorize a dictionary update."}

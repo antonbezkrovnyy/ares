@@ -82,11 +82,42 @@ def validate_feedback_text(value):
     return deepcopy(value)
 
 
-def reject_corpus_copy(text, corpora):
-    """Refuse known literal sample/held-out values, including nested string leaves.
+# These are public fixed runtime/contract literals, not the outcome of a
+# particular held-out case. Never add dynamic field/path/value strings here.
+_PUBLIC_OUTCOMES = frozenset({
+    "unique_match", "unknown_format", "ambiguous_parser", "parser_error", "candidate_rejected",
+    "normalization_error", "normalized", "taxonomy_error", "classified",
+})
+_PUBLIC_DIAGNOSTICS = frozenset({
+    "parser.multiple", "parser.decode", "parser.no_match",
+    "normalization.unconfirmed_parser", "normalization.profile_missing",
+    "taxonomy.unconfirmed_normalization", "taxonomy.no_class", "taxonomy.multiple_classes",
+    "taxonomy.missing_capability",
+})
+_PUBLIC_CONTROL_CATEGORIES = frozenset(("positive", "negative", "boundary"))
+FEEDBACK_REJECTIONS = frozenset({
+    "feedback.invalid_text", "feedback.corpus_copy", "feedback.binding_conflict",
+    "feedback.evidence_unavailable", "feedback.denied",
+})
 
-    The trusted installation must separately confirm this is synthetic material.
-    This conservative exact-text screen is not general semantic redaction.
+
+def feedback_rejection(exc):
+    """Return a catalogue code only. Never forward arbitrary exception text."""
+    if isinstance(exc, FeedbackError) and len(exc.args) == 1:
+        value = exc.args[0]
+        if type(value) is str and value in FEEDBACK_REJECTIONS:
+            return value
+    return "feedback.denied"
+
+
+def reject_corpus_copy(text, corpora, *, owner=None):
+    """Refuse copied literal samples/held-out values, not fixed protocol metadata.
+
+    Domain constructors validated the exact training/controls envelopes. Exempt
+    only public fixed literals at those *top-level typed metadata positions*.
+    An event value, path, residual, dynamic diagnostic or unexpected tree that
+    happens to contain the very same string still receives the strict screen.
+    This is conservative exact-copy protection, not general semantic redaction.
     """
     value = validate_feedback_text(text)
     candidate = " ".join(value.values()).casefold()
@@ -102,9 +133,60 @@ def reject_corpus_copy(text, corpora):
             for child in part.values():
                 visit(child)
 
-    visit(corpora, root=True)
-    return value
+    def projection(obj):
+        if type(obj) is not dict:
+            visit(obj)
+            return
+        for field, item in obj.items():
+            if field == "outcome" and type(item) is str and item in _PUBLIC_OUTCOMES:
+                continue
+            if field == "diagnostics" and type(item) is list:
+                for code in item:
+                    if type(code) is not str or code not in _PUBLIC_DIAGNOSTICS:
+                        visit(code)
+                continue
+            # Do not recursively classify metadata by key name: fields, captures,
+            # values, lineage and arbitrary raw trees are still private data.
+            visit(item)
 
+    def envelope(obj):
+        if type(obj) is not dict or set(obj) != {"scope", "upstream_ref", "observation_id", "stage"}:
+            visit(obj, root=True)
+            return
+        for field, item in obj.items():
+            if field == "stage":
+                projection(item)
+            else:
+                visit(item)
+
+    # Only the trusted domain binding supplies this owner and canonical tuple.
+    # Any nonstandard calling shape keeps the older, stricter generic screen.
+    if owner not in ("parser", "normalization", "taxonomy") or type(corpora) not in (tuple, list) or len(corpora) != 2:
+        visit(corpora, root=True)
+        return value
+    training, controls = corpora
+    if type(training) not in (tuple, list) or type(controls) not in (tuple, list):
+        visit(corpora, root=True)
+        return value
+    for row in training:
+        if owner == "parser":
+            visit(row, root=True)
+        else:
+            envelope(row)
+    input_key = "raw" if owner == "parser" else "upstream"
+    for row in controls:
+        if type(row) is not dict or set(row) != {"id", "category", input_key, "expected"}:
+            visit(row, root=True)
+            continue
+        visit(row["id"])
+        if type(row["category"]) is not str or row["category"] not in _PUBLIC_CONTROL_CATEGORIES:
+            visit(row["category"])
+        if owner == "parser":
+            visit(row[input_key])
+        else:
+            envelope(row[input_key])
+        projection(row["expected"])
+    return value
 
 def _enum(xs): return {"type": "string", "enum": list(xs)}
 def _int(lo, hi): return {"type": "integer", "minimum": lo, "maximum": hi}
@@ -183,7 +265,7 @@ class FeedbackJournal:
 
     def bind(self, task, step, slot, text, *, authorized, corpora):
         _need(authorized is True and type(slot) is int and 0 <= slot <= _MAX_BIND)
-        value = reject_corpus_copy(text, corpora)
+        value = reject_corpus_copy(text, corpora, owner=self.owner)
         b = {"task": task, "step": validate_contract("ID", step), "slot": slot, "feedback": value}
         key = (*self._key(task), slot)
         self.db.execute("INSERT OR IGNORE INTO k09_feedback_binding VALUES(?,?,?,?,?,?)", (*key, _json(b)))

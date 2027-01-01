@@ -53,6 +53,107 @@ def peer(mode):
                     else:
                         assert h[-1]["observation"]["material"]["training"][0]["captures"]["command"]["value"]=="DELETE"
                         choice={"action":"defer","reason":"insufficient_information"}
+                elif mode in ("grounded_enum","feedback_rejected") and name=="normalization":
+                    # Replay the *observed contract confusion* without a model:
+                    # raw field index 0 is command, capability index 0 is event_time.
+                    h=view["history"]
+                    def prior(tool):
+                        return next(x["observation"] for x in reversed(h) if x.get("tool_id")==name+"."+tool)
+                    if not h:
+                        choice=_action(name,"inspect")
+                    elif len(h)==1:
+                        a=prior("inspect")["material"]["case_assessments"][0]
+                        assert a["status"]=="needs_knowledge" and a["interface_gaps"]==0
+                        assert a["blockers"]==["observation.unknown_enum"] and a["guidance"]=="clarify_dictionary"
+                        assert a["blocking_inputs"][0]["input"]=="command" and a["blocking_inputs"][0]["registered"]
+                        choice=_action(name,"catalog")
+                    elif len(h)==2:
+                        assert prior("catalog")["material"]["gap_scope"]=="pinned_interface"
+                        assert prior("catalog")["data"]["deficits"]==0
+                        choice=_action(name,"catalog_get",kind="field",index=0)
+                    elif len(h)==3:
+                        x=prior("catalog_get")["material"]
+                        assert x["availability_scope"]=="pinned_interface" and x["entry"]["name"]=="command"
+                        assert x["entry"]["capability_selectors"]==[{"capability_index":1,"name":"operation","capture":"command","operations":["enum"]}]
+                        choice=_action(name,"operation_preview",field=0,sample=0,operation="enum")
+                    elif len(h)==4:
+                        d=prior("operation_preview")
+                        assert d["data"]["status"]=="unavailable" and d["data"]["availability_reason"]=="wrong_capability"
+                        assert d["material"]["eligible_capabilities"]==[{"capability_index":1,"name":"operation","capture":"command"}]
+                        choice=_action(name,"operation_preview",field=d["material"]["eligible_capabilities"][0]["capability_index"],sample=0,operation="enum")
+                    elif len(h)==5:
+                        d=prior("operation_preview")["data"]
+                        assert d["compatible"] and d["status"]=="unknown_enum" and d["availability_reason"]=="conversion_rejected"
+                        choice=_action(name,"case_status",sample=0)
+                    elif len(h)==6:
+                        d=prior("case_status")["data"]
+                        assert d["status"]=="needs_knowledge" and d["unknown_values"]==1 and d["interface_gaps"]==0
+                        text={"problem":"The observed operation is absent from the pinned vocabulary.","requested":"Clarify its semantics before updating the vocabulary."}
+                        if mode=="feedback_rejected":
+                            # Exact actual sample value, not an invented key. The
+                            # owner source-copy screen denies before F03 invocation.
+                            text={"problem":"The observed value teaching-other is unsuitable.","requested":"Clarify the observed value."}
+                        choice={"action":"report_feedback","tool_id":name+".report_feedback","args":{
+                            "slot":0,"category":"knowledge","problem":"unknown_semantics","remedy":"clarify_contract",
+                            "blocking":True,"evidence":"observation"},"feedback":text}
+                    else:
+                        assert prior("report_feedback")["data"]["status"]=="open"
+                        choice={"action":"defer","reason":"insufficient_information"}
+                elif mode=="grounded_subject" and name=="taxonomy":
+                    # Candidate is structurally compatible, passes frozen
+                    # controls, but actual required subject is absent.
+                    h=view["history"]
+                    def prior(tool):
+                        return next(x["observation"] for x in reversed(h) if x.get("tool_id")==name+"."+tool)
+                    if not h:
+                        choice=_action(name,"catalog")
+                    elif len(h)==1:
+                        assert prior("catalog")["data"]["deficits"]==0
+                        assert prior("catalog")["material"]["gap_scope"]=="pinned_interface"
+                        choice=_action(name,"inspect")
+                    elif len(h)==2:
+                        a=prior("inspect")["material"]["case_assessments"][0]
+                        assert a["status"]=="needs_input" and a["interface_gaps"]==0
+                        assert a["blockers"]==["observation.required_role_missing"]
+                        assert a["guidance"]=="supply_observed_value"
+                        x=a["blocking_inputs"][0]
+                        assert x["name"]=="core.subject" and x["input"]=="principal" and x["registered"]
+                        assert x["source_capture"]=="operator" and x["upstream_diagnostic"]=="normalization.principal.missing"
+                        choice=_action(name,"catalog_find",kind="profile",mode="available")
+                    elif len(h)==3:
+                        assert prior("catalog_find")["data"]["count"]==2
+                        assert prior("catalog_find")["material"]["availability_scope"]=="pinned_interface"
+                        target=_TeachingTarget(_PublicDescriptor(name),"transfer."+name,"1.0.0")
+                        native=document_rule(target,inspect=prior("inspect")["material"],catalog=prior("catalog")["material"])
+                        choice={"action":"propose","tool_id":name+".draft","args":{"slot":0},
+                                "rule":_script_rule(native,{"view":{"domain":name}})}
+                    elif len(h)==4:
+                        choice=_action(name,"preview",slot=0)
+                    elif len(h)==5:
+                        d=prior("preview")["data"]
+                        assert d["compatible"] and d["accepted"]==0 and not d["training_fit"]
+                        assert d["blockers"]==["observation.required_role_missing"]
+                        choice=_action(name,"test",slot=0)
+                    elif len(h)==6:
+                        d=prior("test")["data"]
+                        assert d["passed"] and not d["training_fit"] and d["training_rejected"]==1
+                        assert d["validation_scope"]=="frozen_controls"
+                        choice=_action(name,"explain",sample=0,slot=0)
+                    elif len(h)==7:
+                        d=prior("explain")
+                        assert d["data"]["outcome"]=="taxonomy_error" and d["data"]["case_status"]=="needs_input"
+                        assert d["material"]["observation_assessment"]["inputs"]
+                        choice=_action(name,"case_status",sample=0)
+                    elif len(h)==8:
+                        d=prior("case_status")["data"];assert d["status"]=="needs_input" and d["missing_required"]==1
+                        choice={"action":"report_feedback","tool_id":name+".report_feedback","args":{
+                            "slot":0,"category":"evidence","problem":"missing_field","remedy":"supply_examples",
+                            "blocking":True,"evidence":"observation"},"feedback":{
+                            "problem":"The current record lacks an observed value for its required subject role.",
+                            "requested":"Supply the observed identity before attempting classification."}}
+                    else:
+                        assert prior("report_feedback")["data"]["status"]=="open"
+                        choice={"action":"defer","reason":"insufficient_information"}
                 elif mode=="false_success":
                     # Test the exact dangerous case: good controls do not prove
                     # suitability for the actually unsupported observed action.
@@ -121,6 +222,7 @@ class HttpStudy(unittest.TestCase):
             self.assertEqual(server.errors,[])
             actual=r["study_case"];self.assertEqual(actual["status"],expected,r)
             trace=validate_public_study_trace(load_json((state/PUBLIC_FILE).read_bytes()))
+            self.last_public=trace
             self.assertEqual(trace["case_result"],actual)
             envelope=load_json((state/OWNER_FILE).read_bytes())
             private=decrypt_study_owner(envelope,trace,self.key,self.pin)
@@ -151,6 +253,47 @@ class HttpStudy(unittest.TestCase):
         self.assertTrue(r["acceptance_passed"]);self.assertIsNone(r["publication"])
         self.assertEqual([t["tool"] for t in r["result"]["tools"]],["normalization.catalog","normalization.inspect"])
         self.assertEqual(r["result"]["deferred"],"insufficient_information")
+
+    def test_grounded_enum_scope_and_crosswalk_feedback(self):
+        r=self.study(4,"grounded_enum","abstained")
+        self.assertTrue(r["acceptance_passed"]);self.assertIsNone(r["publication"])
+        task=self.last_public["tasks"][-1]
+        self.assertEqual(task["state"],"WAIT_INPUT")
+        previews=[x["summary"] for x in task["turns"] if x["decision"].get("tool_id")=="normalization.operation_preview"]
+        self.assertEqual([x["availability_reason"] for x in previews],["wrong_capability","conversion_rejected"])
+        case=next(x["summary"] for x in task["turns"] if x["decision"].get("tool_id")=="normalization.case_status")
+        self.assertEqual(case["blockers"],["observation.unknown_enum"])
+        self.assertEqual(case["guidance"],"clarify_dictionary")
+        feedback=next(x for x in task["turns"] if x["decision"].get("action")=="report_feedback")
+        self.assertEqual(feedback["receipt"],"success")
+        self.assertEqual(feedback["decision"]["args"]["evidence"],"observation")
+        self.assertFalse(any(x["decision"].get("tool_id")=="normalization.gap" for x in task["turns"]))
+
+    def test_grounded_subject_frozen_pass_is_not_current_case_fit(self):
+        r=self.study(5,"grounded_subject","abstained")
+        self.assertTrue(r["acceptance_passed"]);self.assertIsNone(r["publication"])
+        task=self.last_public["tasks"][-1]
+        test=next(x["summary"] for x in task["turns"] if x["decision"].get("tool_id")=="taxonomy.test")
+        self.assertTrue(test["passed"]);self.assertFalse(test["training_fit"])
+        self.assertEqual(test["validation_scope"],"frozen_controls")
+        case=next(x["summary"] for x in task["turns"] if x["decision"].get("tool_id")=="taxonomy.case_status")
+        self.assertEqual(case["blockers"],["observation.required_role_missing"])
+        feedback=next(x for x in task["turns"] if x["decision"].get("action")=="report_feedback")
+        self.assertEqual(feedback["receipt"],"success")
+        self.assertEqual(feedback["decision"]["args"]["remedy"],"supply_examples")
+        self.assertFalse(any(x["decision"].get("tool_id")=="taxonomy.gap" for x in task["turns"]))
+
+    def test_pre_invocation_feedback_refusal_is_explicit_not_fake_tool_receipt(self):
+        r=self.study(4,"feedback_rejected","failed")
+        self.assertIsNone(r["publication"])
+        task=self.last_public["tasks"][-1]
+        note=next(x for x in task["turns"] if x["decision"].get("action")=="report_feedback")
+        self.assertEqual(note["state"],"settled")
+        self.assertEqual(note["receipt"],"not_applicable")
+        self.assertEqual(note["local_rejection"],"feedback.corpus_copy")
+        self.assertNotIn("invocation_id",note);self.assertNotIn("operation_id",note);self.assertNotIn("result_digest",note)
+        self.assertNotIn(b"teaching-other",canonical_json(self.last_public))
+        self.assertEqual(task["analysis"]["feedback"][-1]["local_rejection"],"feedback.corpus_copy")
 
     def test_actual_gap_park_and_bad_defer_stop(self):
         r=self.study(2,"gap","abstained")

@@ -11,7 +11,7 @@ from copy import deepcopy
 from .contracts import canonical_json
 from .domains.pipeline import _transform
 from .domains.rules import DomainError, TYPES
-from .downstream_checks import (ROLES, candidate_view, native_candidate, projection)
+from .downstream_checks import (ROLES, candidate_view, native_candidate, projection, gaps)
 from .engine_types import NoEffect
 
 
@@ -34,6 +34,24 @@ _KINDS = {
 }
 _OPS = ("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum")
 _OUTCOMES = ("normalized", "classified", "normalization_error", "taxonomy_error", "incompatible")
+CASE_STATUSES = ("inputs_present", "needs_input", "needs_knowledge", "invalid_input", "needs_dependency", "different_class")
+OBSERVATION_BLOCKERS = (
+    "interface.required_capability_missing", "observation.required_value_missing",
+    "observation.required_role_missing", "observation.condition_value_missing",
+    "observation.unknown_enum", "observation.invalid_value", "observation.class_mismatch",
+)
+GUIDANCE = ("continue", "supply_observed_value", "clarify_dictionary", "inspect_invalid_value",
+            "request_upstream_capability", "defer_different_class")
+PREVIEW_REASONS = ("operation_available", "wrong_capability", "owner_context_missing", "missing_input",
+                   "conversion_rejected")
+_BLOCKERS = {"type": "array", "items": _enum(*OBSERVATION_BLOCKERS), "maxItems": len(OBSERVATION_BLOCKERS), "uniqueItems": True}
+
+
+def case_summary_fields():
+    """Compact, closed, raw-free owner case assessment."""
+    return {"status": _enum(*CASE_STATUSES), "present": COUNT, "missing_required": COUNT,
+            "missing_optional": COUNT, "interface_gaps": COUNT, "unknown_values": COUNT,
+            "blockers": _BLOCKERS, "guidance": _enum(*GUIDANCE)}
 
 
 def inspection_tools(owner):
@@ -45,16 +63,17 @@ def inspection_tools(owner):
         ("catalog_get", "read", {"kind": kind, "index": INDEX},
          {"found": FLAG, "available": FLAG}),
         ("case_status", "read", {"sample": SAMPLE},
-         {"status": _enum("inputs_present", "needs_input", "different_class"), "present": COUNT,
-          "missing_required": COUNT, "missing_optional": COUNT}),
+         case_summary_fields()),
         ("explain", "validate", {"sample": SAMPLE, "slot": SLOT},
-         {"compatible": FLAG, "outcome": _enum(*_OUTCOMES), "diagnostics": COUNT}),
+         {"compatible": FLAG, "outcome": _enum(*_OUTCOMES), "diagnostics": COUNT,
+          "case_status": _enum(*CASE_STATUSES), "blockers": _BLOCKERS, "guidance": _enum(*GUIDANCE)}),
     ]
     if owner == "normalization":
         rows.append(("operation_preview", "validate", {"field": INDEX, "sample": SAMPLE,
                      "operation": _enum(*_OPS)},
                      {"compatible": FLAG, "passed": FLAG, "status": _enum("ok", "missing", "empty", "null",
-                       "type", "range", "invalid", "unknown_enum", "timestamp_context_or_format", "unavailable")}))
+                       "type", "range", "invalid", "unknown_enum", "timestamp_context_or_format", "unavailable"),
+                      "capability_index": INDEX, "availability_reason": _enum(*PREVIEW_REASONS)}))
     return rows
 
 
@@ -74,21 +93,31 @@ def _kind_rows(owner, kind, up, cat):
         captures = {c["name"]: c for c in up["captures"]}
         caps, enum = cat["capabilities"]["fields"], cat["enum"]
         by_name = {f["name"]: f for f in caps}
+        ordered = sorted(caps, key=lambda r: r["name"])
+        def linked(index, field):
+            return {"capability_index":index, "name":field["name"], "capture":field["capture"],
+                    "operations":[op for op in _OPS if _compatible(field,enum,op)]}
         if kind == "field":
+            # Raw capture and normalized capability selectors are distinct
+            # namespaces. The crosswalk is exact, not a rank or inferred index.
             return [_row(c["name"], True, capture=deepcopy(c),
-                         capabilities=sorted(f["name"] for f in caps if f["capture"] == c["name"]))
+                         capabilities=sorted(f["name"] for f in caps if f["capture"] == c["name"]),
+                         capability_selectors=[linked(i,f) for i,f in enumerate(ordered) if f["capture"]==c["name"]])
                     for c in sorted(up["captures"], key=lambda r: r["name"])]
         if kind == "capability":
-            return [_row(f["name"], f["capture"] in captures, spec=deepcopy(f))
-                    for f in sorted(caps, key=lambda r: r["name"])]
+            return [_row(f["name"], f["capture"] in captures, spec=deepcopy(f),
+                         capability_index=i, operations=linked(i,f)["operations"])
+                    for i,f in enumerate(ordered)]
         if kind == "lookup":
             ready = by_name[enum["field"]]["capture"] in captures
             return [_row(k, ready, field=enum["field"], canonical=v)
                     for k, v in sorted(enum["mapping"].items())]
         if kind == "operation":
-            return [_row(op, bool(fields), output_type=TYPES[op],
-                         unit="bytes" if op == "uint-bytes" else None, supported_fields=fields)
-                    for op in _OPS for fields in [[f["name"] for f in sorted(caps, key=lambda r: r["name"])
+            return [_row(op, bool(matches), output_type=TYPES[op],
+                         unit="bytes" if op == "uint-bytes" else None,
+                         supported_fields=[f["name"] for _,f in matches],
+                         capability_selectors=[linked(i,f) for i,f in matches])
+                    for op in _OPS for matches in [[(i,f) for i,f in enumerate(ordered)
                         if f["capture"] in captures and _compatible(f, enum, op)]]]
         if kind == "source":
             return [_row(up["id"], True, source=up["source"], version=up["version"],
@@ -148,27 +177,105 @@ def _compatible(field, enum, op):
     return (op == "enum") == (field["name"] == enum["field"]) and op != "syslog-year-timestamp"
 
 
-def _case(owner, stage, cat):
+def assess_case(owner, stage, up, cat):
+    """Candidate-independent assessment of an actual authorized teaching row.
+
+    Registered interface capability is not evidence that this observation
+    contains a usable value. Only exact owner-pinned transformations/dictionary
+    mappings are evaluated here; no guessed semantics or held-out answers.
+    """
+    structural = gaps(owner, up, cat)
+    blockers = {"interface.required_capability_missing"} if structural else set()
+    rows, condition, condition_state = [], True, None
     if owner == "normalization":
-        needs = {f["name"]: {"input": f["capture"], "required": f["required"]}
-                 for f in cat["capabilities"]["fields"]}
-        present = lambda field: stage["captures"].get(field, {}).get("state") == "present"
-        condition = True
+        caps=sorted(cat["capabilities"]["fields"],key=lambda f:f["name"])
+        enum=cat["enum"]
+        registered={f["name"] for f in up["captures"]}
+        for i,f in enumerate(caps):
+            capture=stage["captures"].get(f["capture"],{"state":"missing"})
+            present=capture.get("state")=="present"
+            row={"name":f["name"],"input":f["capture"],"required":f["required"],
+                 "state":"present" if present else "missing","registered":f["capture"] in registered,
+                 "capability_index":i,"value_status":"not_checked"}
+            if not row["registered"]:
+                row["diagnostic_code"]="interface.required_capability_missing"
+            elif not present and f["required"]:
+                row["diagnostic_code"]="observation.required_value_missing"
+            elif present:
+                # Primary owner dictionary and any additional explicitly pinned
+                # op are authoritative. Ordinary inferred type -> op is not.
+                if f["name"]==enum["field"]:
+                    op,mapping="enum",enum["mapping"]
+                elif "operation" in f:
+                    op,mapping=f["operation"],f["mapping"]
+                else:
+                    op,mapping=None,None
+                if op:
+                    _, reason=_transform(capture["value"],{"operation":op,"mapping":mapping})
+                    row["value_status"]=reason or "ok"
+                    row["operation"]=op
+                    if reason:
+                        row["diagnostic_code"]="observation.unknown_enum" if reason=="unknown_enum" else "observation.invalid_value"
+            if f["required"] and row.get("diagnostic_code"):
+                blockers.add(row["diagnostic_code"])
+            rows.append(row)
     else:
         cls, mod = cat["class"], cat["module"]
+        source_fields={f["name"]:f for f in up["fields"]}
         needs = {"core." + k: {"input": v, "required": True} for k, v in cls["roles"].items()}
-        needs.update({"module." + f["name"]: {"input": f["field"], "required": f["required"]}
-                      for f in mod["fields"]})
-        present = lambda field: field in stage["values"]
-        control = cls["condition"]
-        condition = stage["values"].get(control["field"], {}).get("value") == control["equals"]
-    rows = [{"name": name, **spec, "state": "present" if present(spec["input"]) else "missing"}
-            for name, spec in sorted(needs.items())]
-    required = sum(r["required"] and r["state"] == "missing" for r in rows)
-    optional = sum(not r["required"] and r["state"] == "missing" for r in rows)
-    return ({"status": "different_class" if not condition else "needs_input" if required else "inputs_present",
-             "present": len(rows)-required-optional, "missing_required": required, "missing_optional": optional},
-            {"inputs": rows, "class_condition_met": condition if owner == "taxonomy" else None})
+        needs.update({"module." + f["name"]: {"input": f["field"], "required": f["required"]} for f in mod["fields"]})
+        for name,spec in sorted(needs.items()):
+            field=spec["input"]
+            registered=field in source_fields
+            present=field in stage["values"]
+            row={"name":name,**spec,"state":"present" if present else "missing","registered":registered}
+            if registered:
+                row["source_capture"]=source_fields[field]["capture"]
+            if not registered:
+                row["diagnostic_code"]="interface.required_capability_missing"
+            elif not present and spec["required"]:
+                # The field is declared by the pinned normalizer but this
+                # particular observation supplied no value for the class role.
+                row["diagnostic_code"]="observation.required_role_missing" if name.startswith("core.") else "observation.required_value_missing"
+                # check_envelope already closed these diagnostics to exact
+                # missing/invalid optional normalized fields. Protected only.
+                reasons=[d for d in stage["diagnostics"] if d.startswith("normalization."+field+".")]
+                if reasons:
+                    row["upstream_diagnostic"]=reasons[0]
+            if spec["required"] and row.get("diagnostic_code"):
+                blockers.add(row["diagnostic_code"])
+            rows.append(row)
+        control=cls["condition"]
+        if control["field"] not in stage["values"]:
+            condition,condition_state=False,"missing"
+            blockers.add("observation.condition_value_missing" if control["field"] in source_fields else "interface.required_capability_missing")
+        else:
+            condition=stage["values"][control["field"]].get("value")==control["equals"]
+            condition_state="matches" if condition else "different"
+            if not condition:
+                blockers.add("observation.class_mismatch")
+    required=sum(r["required"] and r["state"]=="missing" for r in rows)
+    optional=sum(not r["required"] and r["state"]=="missing" for r in rows)
+    unknown=sum(r.get("value_status")=="unknown_enum" for r in rows)
+    if "interface.required_capability_missing" in blockers:
+        status,guidance="needs_dependency","request_upstream_capability"
+    elif "observation.class_mismatch" in blockers:
+        status,guidance="different_class","defer_different_class"
+    elif blockers & {"observation.required_value_missing","observation.required_role_missing","observation.condition_value_missing"}:
+        status,guidance="needs_input","supply_observed_value"
+    elif "observation.unknown_enum" in blockers:
+        status,guidance="needs_knowledge","clarify_dictionary"
+    elif "observation.invalid_value" in blockers:
+        status,guidance="invalid_input","inspect_invalid_value"
+    else:
+        status,guidance="inputs_present","continue"
+    data={"status":status,"present":len(rows)-required-optional,"missing_required":required,
+          "missing_optional":optional,"interface_gaps":len(structural),"unknown_values":unknown,
+          "blockers":sorted(blockers),"guidance":guidance}
+    material={"availability_scope":"actual_teaching_sample","inputs":rows,"interface_gaps":structural,
+              "class_condition_met":condition if owner=="taxonomy" else None,
+              "condition_state":condition_state,"guidance":guidance,"blockers":sorted(blockers)}
+    return data,material
 
 
 def inspect_tool(domain, call, descriptor, up, p, cat, args, tool):
@@ -189,13 +296,20 @@ has just re-read all exact resources and may choose to withhold all projections.
             mode = args["mode"]
             slots = [i for i, row in enumerate(rows) if mode == "all" or row["available"] == (mode == "available")]
             data = {"count": len(slots), "total": len(rows), "slots": slots}
-            material = {"kind": args["kind"], "entries": [{"index": i, "name": rows[i]["name"],
-                       "available": rows[i]["available"]} for i in slots]}
+            # Expose the actual selector namespace and compact crosswalk. A
+            # registered definition is not a value on any teaching sample.
+            material = {"kind":args["kind"],"availability_scope":"pinned_interface",
+                        "operation_preview_selector":"capability" if owner=="normalization" else None,
+                        "entries":[{"index":i, **{k:v for k,v in rows[i].items()
+                            if k in ("name","available","capability_index","capability_selectors","operations",
+                                     "supported_fields","field","condition_available")}} for i in slots]}
         else:
             i = args["index"]
             found = i < len(rows)
             data = {"found": found, "available": found and rows[i]["available"]}
-            material = {"kind": args["kind"], "index": i, "entry": rows[i]} if found else None
+            material = {"kind":args["kind"],"index":i,"availability_scope":"pinned_interface",
+                        "operation_preview_selector":"capability" if owner=="normalization" else None,
+                        "entry":rows[i] if found else None}
         return domain._receipt(call, descriptor, data, material=_limit(material), refs=refs)
     index = args["sample"]
     if index >= len(domain._training):
@@ -203,7 +317,7 @@ has just re-read all exact resources and may choose to withhold all projections.
     envelope = domain._training[index]
     stage = envelope["stage"]
     if tool == "case_status":
-        data, material = _case(owner, stage, cat)
+        data, material = assess_case(owner, stage, up, cat)
     elif tool == "operation_preview":
         fields = sorted(cat["capabilities"]["fields"], key=lambda f: f["name"])
         if args["field"] >= len(fields):
@@ -213,30 +327,39 @@ has just re-read all exact resources and may choose to withhold all projections.
         compatible = _compatible(field, enum, op)
         value = None
         pinned = field.get("operation") == op
+        availability="operation_available"
         if op == "enum" and enum["field"] != field["name"] and not pinned:
-            reason = "unavailable"   # never fabricate a dictionary for another field
+            reason,availability = "unavailable","wrong_capability"   # dictionary is not for this selector
         elif op == "syslog-year-timestamp" and not pinned:
-            reason = "unavailable"   # no authoritative source-offset contract
+            reason,availability = "unavailable","owner_context_missing"
         elif c["state"] == "missing":
-            reason = "missing"
+            reason,availability = "missing","missing_input"
         else:
             mapping = field["mapping"] if pinned else enum["mapping"] if op == "enum" else {}
             value, reason = _transform(c["value"], {"operation": op, "mapping": mapping})
-        data = {"status": reason or "ok", "passed": reason is None, "compatible": compatible}
+            if reason:
+                availability="conversion_rejected"
+        data = {"status": reason or "ok", "passed": reason is None, "compatible": compatible,
+                "capability_index":args["field"],"availability_reason":availability}
         material = {"field": field["name"], "capture": field["capture"], "path": c.get("path"),
+                    "selector_kind":"capability","capability_index":args["field"],
                     "operation": op, "output_type": TYPES[op], "observed_input": deepcopy(c),
-                    "output": value if reason is None else None, "diagnostic": reason}
+                    "output": value if reason is None else None, "diagnostic": reason,"availability_reason":availability,
+                    "eligible_capabilities":[{"capability_index":i,"name":f["name"],"capture":f["capture"]}
+                        for i,f in enumerate(fields) if _compatible(f,enum,op)]}
     else:
+        assessment, detail=assess_case(owner,stage,up,cat)
+        context={"case_status":assessment["status"],"blockers":assessment["blockers"],"guidance":assessment["guidance"]}
         rule = domain._draft(call.task_id, args["slot"])
         native_candidate(owner, rule, domain.rule_id, domain.version, up, p)
         try:
             view = candidate_view(owner, rule, up, p, cat)
         except DomainError:
-            data = {"compatible": False, "outcome": "incompatible", "diagnostics": 1}
-            material = {"reason": "candidate_contract_mismatch"}  # no exception text
+            data = {"compatible": False, "outcome": "incompatible", "diagnostics": 1,**context}
+            material = {"reason": "candidate_contract_mismatch","observation_assessment":detail}  # no exception text
         else:
             out = projection(owner, view, rule, up, p, stage)
-            data = {"compatible": True, "outcome": out["outcome"], "diagnostics": len(out["diagnostics"])}
-            material = {"training_projection": out}
+            data = {"compatible": True, "outcome": out["outcome"], "diagnostics": len(out["diagnostics"]),**context}
+            material = {"training_projection": out,"observation_assessment":detail}
     material = {"sample": index, **material}
     return domain._receipt(call, descriptor, data, material=_limit(material), refs=refs)

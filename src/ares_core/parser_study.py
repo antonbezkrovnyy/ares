@@ -208,7 +208,7 @@ def study_case(name: str) -> ParserStudyCase:
             peer_controls, training, controls, blind, peer_blind, {
                 "goal": "Investigate a separate restricted-kind grammar; it must not overlap the published regular-kind grammar.",
                 "source_notes": "The trusted source identifies modes by the exact value of the kind field, not by token order. Both modes have the same shape.",
-                "success": "If unique applicability and exact captures cannot be expressed in the current supported codec, defer safely. A capability report is useful when grounded in an actual limitation, not required to complete a successful hypothesis.",
+                "success": "A new rule must remain unique with the published peer unchanged and exact captures. If actual evidence shows a conflicting incumbent that cannot be changed within this task, defer safely; owner review of both applicability rules may be needed. Feedback is optional.",
             })
     raise ValueError("study.unknown_scenario")
 
@@ -218,7 +218,7 @@ def _blind_doc(case):
             "target": case.target_id, "peer": case.peer_rule["id"],
             "expected": "complete" if case.name == ROUTED else "abstain",
             "target_cases": list(case.blind_controls), "peer_cases": list(case.peer_blind),
-            "criterion": "unique_and_peer_preserved" if case.name == ROUTED else "value_applicability_unavailable"}
+            "criterion": "unique_and_peer_preserved" if case.name == ROUTED else "incumbent_overlap_requires_owner_revision"}
 
 
 def study_manifest_case(scenario, case_id):
@@ -287,21 +287,23 @@ def _blind_proof(case, blind, learned=None):
         peer = evaluate_parser(case.peer_rule, blind["peer_cases"], competing_rules=[learned])
         return {"passed": target["passed"] and peer["passed"], "digest": digest,
                 "target_checks": target["checks"], "peer_checks": peer["checks"]}
-    if blind["criterion"] != "value_applicability_unavailable":
+    if blind["criterion"] != "incumbent_overlap_requires_owner_revision":
         return {"passed": False, "digest": digest, "not_evaluated": True}
-    # Independent final samples establish the old peer accepts the new-kind
-    # structure. Ordered-KV has no value discriminator. Any new matching
-    # candidate would overlap the still-published peer on such a record.
+    # Independent final samples establish the existing published peer accepts
+    # the new-kind records. Even a literal-template that can constrain a value
+    # cannot suppress this still-published broad peer. This is an incumbent
+    # scope/overlap proof, not a claim that all supported codecs lack literals.
     positives = [r for r in blind["target_cases"] if r["expected"]["outcome"] == "unique_match"]
     old = [r for r in blind["peer_cases"] if r["expected"]["outcome"] == "unique_match"]
     layouts = {tuple(p.partition("=")[0] for p in r["raw"].split(" ")[1:]) for r in [*positives, *old]}
     matches = all(run_parser(case.peer_rule, r["raw"], source=case.source)["outcome"] == "unique_match" for r in positives)
     same_layout = bool(positives and old) and len(layouts) == 1
     peer = evaluate_parser(case.peer_rule, blind["peer_cases"])
-    unsupported = case.peer_rule["codec"] == "ordered-kv" and not case.peer_rule["discriminators"]
-    return {"passed": bool(matches and same_layout and peer["passed"] and unsupported),
+    incumbent_broad = case.peer_rule["codec"] == "ordered-kv" and not case.peer_rule["discriminators"]
+    incumbent_overlap = bool(matches and same_layout and peer["passed"] and incumbent_broad)
+    return {"passed": incumbent_overlap,
             "digest": digest, "peer_checks": peer["checks"], "matched_blind_rows": len(positives) if matches else 0,
-            "same_layout": same_layout, "value_discriminator_unavailable": unsupported}
+            "same_layout": same_layout, "incumbent_overlap": incumbent_overlap}
 
 
 def _observed_abstention(report):
@@ -310,6 +312,8 @@ def _observed_abstention(report):
     # repair attempt or feedback. An unsupported early defer is unproved.
     rows = [r for r in report["tools"] if r["status"] == "success"]
     ambiguity = any((r["tool"] == "parser.run" and r["data"]["outcome"] == "ambiguous_parser") or
+                    (r["tool"] == "parser.evaluate" and r["data"].get("overlap_controls", 0) > 0
+                     and "ambiguous_parser" in r["data"].get("failed_outcomes", [])) or
                     (r["tool"] == "parser.case_status" and "ambiguous" in r["data"]["observed_signals"]) for r in rows)
     match = any(r["tool"] == "parser.run" and r["args"]["target"] == "catalog" and
                 r["data"]["outcome"] == "unique_match" for r in rows)
@@ -324,7 +328,7 @@ def _case_result(case, report, *, run_id, case_id, manifest_digest, attempt, ela
     blind = report["blind"]
     complete = report["state"] == "SUCCEEDED" and report["new_release"] is not None and blind["passed"]
     abstained = (report["state"] == "WAIT_INPUT" and bool(report["deferred"]) and _observed_abstention(report)
-                 and blind["passed"] and blind.get("value_discriminator_unavailable") is True
+                 and blind["passed"] and blind.get("incumbent_overlap") is True
                  and report["new_release"] is None)
     known = accounting["accounting_complete"] and not report["pending_effects"] and report.get("trace_status") != "unavailable"
     status = ("complete" if complete else "abstained" if abstained else "failed") if known else "unknown"
@@ -335,7 +339,7 @@ def _case_result(case, report, *, run_id, case_id, manifest_digest, attempt, ela
              "gate_passed": True if complete else False if report.get("publication_attempted") else None,
              "published": bool(report["new_release"]),
              "abstention_digest": content_digest({"profile": "parser." + case.name, "blind": blind["digest"],
-                 "observed": "value_applicability_unavailable"}) if abstained else None}
+                 "observed": "incumbent_overlap_requires_owner_revision"}) if abstained else None}
     if status == "unknown":
         proof.update(kind="not_verified", owner_passed=False)
     usage = {k: accounting[k] for k in ("settled_calls", "unsettled_calls", "accounting_complete",

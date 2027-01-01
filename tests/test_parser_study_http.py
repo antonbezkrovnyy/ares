@@ -20,7 +20,7 @@ from ares_core.engine_types import EngineError
 from ares_core.study_metrics import manifest_digest, validate_case_result
 from ares_core.study_route import StudyRoute, _StudyHTTPProvider
 from ares_core.study_trace import decrypt_study_owner, validate_public_study_trace
-from test_parser_study import gap_policy, routed_policy
+from test_parser_study import gap_policy, routed_policy, obs, tool, proposal, from_observed_samples
 
 KEY = "LOCAL_MOCK_STUDY_ONLY"
 MODEL = "loopback-teaching-parser"
@@ -175,6 +175,77 @@ class HttpStudyTests(unittest.TestCase):
         self.assertIsNone(result["new_release"])
         self.assertTrue(owner["explicit_feedback"])
         self.assertNotIn("Both families fit", json.dumps(public))
+
+    def test_trace_regression_bad_selector_then_real_failed_overlap_honest_defer(self):
+        # A loopback callback deliberately reproduces an in-schema but
+        # unavailable sample selector. It uses only observed workspace/peer/
+        # training material, and an actual failed evaluate, without mandatory
+        # compare/run/feedback/finish phases or blind answers.
+        def decide(view):
+            history = view["history"]
+            if not history:
+                return tool("probe", sample=2)
+            if not obs(view, "explain", code="parser.sample_missing"):
+                assert history[-1]["observation"]["reason_code"] == "parser.sample_missing"
+                return tool("explain", code="parser.sample_missing")
+            workspace = obs(view, "workspace")
+            if not workspace:
+                return tool("workspace")
+            state = workspace["data"]
+            assert state["training_count"] == 2
+            if not obs(view, "search"):
+                return tool("search", mode="source")
+            prior, = obs(view, "search")["data"]["slots"]
+            if not obs(view, "read", slot=prior):
+                return tool("read", slot=prior)
+            if not obs(view, "probe", sample=0):
+                return tool("probe", sample=0)
+            draft = obs(view, "draft")
+            if not draft:
+                # Fresh position from a real inventory; arbitrary numerical
+                # coincidence with catalog slots is neither required nor useful.
+                slot = state["free_draft_slots"][-1]
+                hypothesis = from_observed_samples(obs(view, "read", slot=prior)["material"],
+                                                   [obs(view, "probe", sample=0)["material"]])
+                return proposal(slot, hypothesis)
+            slot = draft["data"]["slot"]
+            if slot not in state["draft_slots"] or prior not in state["catalog_slots"]:
+                return tool("workspace")
+            assert slot not in state["free_draft_slots"]
+            evaluated = obs(view, "evaluate", target="draft", slot=slot)
+            if not evaluated:
+                return tool("evaluate", target="draft", slot=slot)
+            actual = evaluated["data"]
+            assert not actual["passed"] and actual["overlap_controls"] > 0
+            assert "ambiguous_parser" in actual["failed_outcomes"]
+            assert "outcome" in actual["mismatch_reasons"]
+            # Independent blind owner proof establishes incumbent overlap.
+            # No fabricated feedback, another unchanged mutation or finish.
+            return {"action": "defer", "reason": "missing_dependency"}
+
+        result, public, _ = self.run_case(VALUE_GAP, decide)
+        self.assertEqual(result["case_result"]["status"], "abstained", result)
+        self.assertTrue(result["case_result"]["proof"]["blind_passed"])
+        self.assertTrue(result["blind"]["incumbent_overlap"])
+        self.assertIsNone(result["new_release"])
+        self.assertEqual(result["feedback"], [])
+        rows = public["tasks"][0]["turns"]
+        self.assertTrue(any(r.get("reason") == "parser.sample_missing" and r.get("receipt")=="rejected" for r in rows))
+        self.assertTrue(any(r.get("summary",{}).get("overlap_controls",0)>0
+                            and "ambiguous_parser" in r["summary"]["failed_outcomes"] for r in rows))
+        self.assertEqual(rows[-1]["decision"], {"action":"defer","reason":"missing_dependency"})
+        self.assertTrue(all(r["state"]=="settled" for r in rows))
+
+    def test_naked_draft_is_invalid_wire_and_not_an_owner_effect(self):
+        result, public, _ = self.run_case(VALUE_GAP, lambda v: tool("draft", slot=0))
+        self.assertEqual((result["case_result"]["status"], result["state"], result["http_attempts"]),
+                         ("failed", "BLOCKED", 1))
+        self.assertIsNone(result["new_release"])
+        [turn] = public["tasks"][0]["turns"]
+        self.assertEqual(turn["decision"]["action"], "invalid")
+        self.assertEqual(turn["state"], "settled")
+        self.assertNotIn("effect_digest", turn)
+        self.assertEqual(result["case_result"]["usage"]["unsettled_calls"], 0)
 
     def test_uncertain_http_not_retried_and_final_accounting_unknown(self):
         result, _public, _owner = self.run_case(ROUTED, routed_policy, unknown=True)

@@ -35,23 +35,39 @@ its actual status, failures, missing evidence and candidate checks, not merely t
 Use another observation, compare candidates, or use a fresh draft slot to repair a failed hypothesis.
 Do not repeat an unchanged mutation after a confirmed no-effect rejection; obtain new evidence,
 change the intended action, or defer. Never replay an uncertain prior effect.
-For action=propose pass only authorable rule fields plus the registered draft/repair tool's arguments.
-Your earlier proposal may appear as hypothesis beside its verified draft observation. Inspect it
-when repairing. The owner injects identities/dependency pins. Never guess identifiers for unavailable versions.
-For action=tool use the declared arguments only. If offered, stage the checked candidate. Finish
-only with an owner candidate slot after successful independent checks. Finish does not publish,
-activate, or resolve a human decision. If information is insufficient, use a domain feedback tool
-or defer. No shell, external searches, URLs, arbitrary writing, delegation, extra models or data
+For draft or repair use ONLY action=propose with tool_id, args and the complete authorable rule.
+A plain action=tool cannot bind a hypothesis; a failed/unbound draft is not a candidate. A proposal's
+args.slot is a fresh draft position; repair needs the existing draft base when offered. After SUCCESS,
+run/preview and evaluate/test that exact returned draft slot. Catalog slots and draft slots are
+separate namespaces even when their numbers coincide; use the target field accordingly. Your
+earlier proposal may appear as hypothesis beside a verified draft observation. Inspect it when
+repairing. The owner injects identity/dependency pins. Never guess identifiers. Parser workspace
+shows bound catalog slots, committed drafts, unused draft slots and actual training_count. Probe/run
+sample index is zero-based and must be below that count; do not guess another index.
+For action=tool use only declared args. If offered, stage the checked candidate. Frozen checks do
+not alone prove the current training sample is solved; inspect actual run/preview or case status.
+Finish only with an actual owner candidate slot after successful independent checks. Finish does not
+publish, activate, or resolve a human decision. If there is no justified next hypothesis, choose
+action=defer with only reason: insufficient_information, unsupported_format, or missing_dependency.
+No other stop action or argument is valid; do not manufacture success or repeatedly test an unchanged candidate. No shell, external searches, URLs, arbitrary writing, delegation, extra models or data
 exports. A missing older observation was compacted or is no longer authorized; retrieve it through
 the applicable owner tool if needed. Never request a held-out expected answer. When an observed obstacle warrants explicit feedback
 and the report_feedback tool is offered, choose action=report_feedback with the registered finite
-args and feedback={problem,requested}, each a short factual sentence. In problem identify the
-goal, attempted tool and observed failure when known; if a needed tool is absent or its contract
+args and feedback={problem,requested}, each a short factual sentence (1 through 180 characters,
+no source values). The feedback args.slot is a separate fresh binding position 0..7, not a draft or
+returned feedback_slot. evidence selects the latest actual result of its kind: search/read/catalog
+tools -> catalog; probe/run/preview/case_status/explain -> observation; evaluate/test -> validation;
+draft/repair/stage -> draft; task_inputs only if no relevant result is available. A failed observation
+can warrant an observation report even when frozen validation passed. In problem identify the goal,
+attempted tool and observed failure when known; if a needed tool is absent or its contract
 is overbroad or unclear, name that specific obstacle. In requested describe the needed tool
 contract, context, evidence, capability, transform or other concrete remedy. Report observed
 validation loops honestly. No hidden reasoning, guesses, credentials or copied source records.
 Feedback is optional, never proof of candidate validity. Use the ordinary gap/require action
-for upstream requirements when the domain supports it."""
+for an actual upstream interface gap when supported; a registered interface with a missing observed
+value or unknown enum is not necessarily such a gap. If a feedback binding is locally rejected
+and another decision is explicitly available, use the finite local_rejection reason to change the
+binding/evidence or defer; no unchanged retry. Never report a task's missing answer as a fact."""
 _TOOL_HELP = {
     "catalog": "Inspect the owner semantic or class catalog and bounded knowledge gaps.",
     "gap": "Record a typed requirement for the selected upstream gap; do not invent missing knowledge.",
@@ -60,13 +76,13 @@ _TOOL_HELP = {
     "read": "Read an authorized domain artifact from the selected result position.",
     "read_hit": "Inspect the selected result from the owner's pinned local catalog page.",
     "inspect": "Inspect the pinned upstream interface and authorized training records, never the held-out suite.",
-    "probe": "Probe a permitted training sample and inspect framing, field shape and source evidence.",
+    "probe": "Probe one actual zero-based authorized training sample; use workspace/case_status training_count, never guess an out-of-range index. Shape is a hint, not applicability.",
     "run": "Run a candidate on a permitted training sample; interpret its actual output.",
     "preview": "Preview the selected candidate on authorized training evidence.",
-    "test": "Run the owner's independent frozen controls; inspect pass flags and bounded failure reasons.",
-    "evaluate": "Evaluate the exact candidate and inspect the independent control outcomes.",
-    "draft": "Create a private candidate in a fresh task slot. Inline propose binds your rule to this step.",
-    "repair": "Create a revised candidate in a fresh slot, relative to the earlier candidate; never replace a slot.",
+    "test": "Run independent frozen controls; inspect pass flags, training_fit/training_accepted/training_rejected and preview/case_status when offered; validation_scope=frozen_controls. Passing controls alone do not solve missing current sample values.",
+    "evaluate": "Evaluate one exact committed draft or bound catalog slot. Inspect failed categories, observed outcome kinds, mismatch reasons and overlap count; a successful receipt may be a failed validation.",
+    "draft": "Use action=propose, tool_id=the exact registered domain.draft, args.slot=fresh draft position, rule=complete authorable hypothesis. Plain tool calls do not create a bound hypothesis.",
+    "repair": "Use action=propose with full revised rule, fresh draft slot and existing earlier draft base. Never overwrite or reuse a bound proposal position.",
     "stage": "Stage a checked candidate with the owner. This does not publish or activate it.",
     "feedback": "Record a typed evidence gap or request for an adjacent owner, not a fabricated finding.",
     "report_feedback": "Record one observed obstacle, a concise explanation, and a concrete requested remedy. Use action=report_feedback with private feedback.problem and feedback.requested; report is not a prerequisite or a requirement resolution.",
@@ -77,11 +93,12 @@ _TOOL_HELP = {
     "capabilities": "Inspect the actual native parser capabilities and limits; unsupported formats are not promises of support.",
     "inspect_format": "Inspect whether a codec is supported by the native runtime and what evidence is needed.",
     "inspect_component": "Read an exact scoped catalog or draft rule component without exposing held-out evidence.",
-    "catalog_find": "Enumerate stable exact pinned owner catalog slots filtered by kind and availability; not global search.",
-    "catalog_get": "Read a slot of that kind from the pinned owner catalog.",
-    "operation_preview": "Try the selected native operation on an authorized training sample; conversion is not compatibility or proof.",
-    "case_status": "Inspect the selected case's actual available evidence and status; not a certification or an answer key.",
-    "explain": "Request a bounded explanation of the selected issue or training candidate; not held-out expected values.",
+    "workspace": "Parser task-local inventory: bound catalog positions, committed draft positions, unused draft slots, immutable training_count and historical signals. Use actual positions; not catalog applicability.",
+    "catalog_find": "Enumerate exact owner catalog slots by kind. field indexes upstream captures/normalized fields; capability indexes registered target operations. Registration/availability is not an observed value.",
+    "catalog_get": "Read exact slot of its kind; capability_index links upstream field to registered target operation.",
+    "operation_preview": "Select capability field index from kind=capability or linked capability_index, not upstream field index. Try the operation on actual training; inspect compatible, status and availability_reason (not merely registration).",
+    "case_status": "Inspect the exact selected target/slot or teaching observation. A historical signal differs from selected validation. Inspect blockers, guidance, interface_gaps and unknown_values when offered; distinguish registered-but-missing value, unknown enum and actual interface gap.",
+    "explain": "Request bounded explanation of an actual selected issue/receipt code or training blocker; use exact reason such as parser.slot_unbound, not guessed evidence or held-out answers.",
 }
 _ALLOWED = frozenset({"read", "validate", "draft_mutation"})
 _SHAPE = {"parser": parser_shape, "normalization": normalization_shape, "taxonomy": taxonomy_shape}
@@ -130,11 +147,15 @@ def research_response_schema(env):
             feedback_text = {"type": "string", "minLength": 1, "maxLength": 180}
             variants.append(_object(action=_literal("report_feedback"), **common,
                                     feedback=_object(problem=feedback_text, requested=copy.deepcopy(feedback_text))))
+        elif t["name"] in {domain + ".draft", domain + ".repair"} and t["effect"] == "draft_mutation":
+            # K05 always binds model-authored rules on this exact settled step.
+            # Offering a second plain tool variant invites an unbound mutation.
+            # Direct F03 trusted callers still retain the ordinary bound tools.
+            if _can_propose(t["name"], env):
+                rule = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
+                variants.append(_object(action=_literal("propose"), **common, rule=rule))
         else:
             variants.append(_object(action=_literal("tool"), **common))
-        if _can_propose(t["name"], env):
-            rule = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
-            variants.append(_object(action=_literal("propose"), **common, rule=rule))
     variants += [_object(action=_literal("finish"), slot={"type": "integer", "minimum": 0, "maximum": 7}),
                  _object(action=_literal("defer"), reason=_literal(*sorted(_DEFER)))]
     if domain == "parser":
@@ -200,8 +221,12 @@ def _action(raw, env, *, native_allowed=False):
             # Validate lexical constraints before keeping the protected action.
             # The owner separately checks task-local authorization/sample leakage
             # and exact binding before writing the durable feedback receipt.
-            from .research_feedback import validate_feedback_text
-            a["feedback"] = validate_feedback_text(a["feedback"])
+            from .research_feedback import FeedbackError, feedback_rejection, validate_feedback_text
+            try:
+                a["feedback"] = validate_feedback_text(a["feedback"])
+            except FeedbackError as exc:
+                # Discard the rejected text before the protected turn store.
+                return {"action": "invalid", "reason": feedback_rejection(exc)}
         return a
     except Exception:
         return {"action": "invalid", "reason": "proposal.invalid_output"}
@@ -565,10 +590,26 @@ class ResearchBridge(GatewayDecisionAdapter):
                         "policy.denied")
                 bind = getattr(self.domain, "bind_feedback", None)
                 require(callable(bind), "policy.denied")
+                from .research_feedback import FEEDBACK_REJECTIONS, feedback_rejection
+                existing = self.store._resolution(ctx.call_id)
+                if existing == {}:
+                    return {}  # historical unclassified local refusal; do not reinterpret it
+                if type(existing) is dict and "feedback_rejected" in existing:
+                    # A confirmed model turn already received a local no-effect
+                    # disposition. Never rebind a refused note after restart.
+                    code = existing["feedback_rejected"]
+                    require(set(existing) == {"feedback_rejected"} and type(code) is str
+                            and code in FEEDBACK_REJECTIONS, "integrity.failed")
+                    return {}
                 try:
                     bind(self.task["id"], ctx.step_id, a["args"]["slot"], copy.deepcopy(a["feedback"]))
-                except (ValueError, EngineError):
-                    self.store._record_resolution(ctx.call_id, {})
+                    # Select and authorize the exact current evidence basis before
+                    # returning a tool decision. F03 must still repeat its own
+                    # normal basis/fence checks at the owner transaction boundary.
+                    self.domain.preconditions(self.w.session.get_task(self.task["id"]), t.tool_id,
+                                              t.input.check(a["args"], "tool.invalid_arguments"))
+                except (ValueError, EngineError) as exc:
+                    self.store._record_resolution(ctx.call_id, {"feedback_rejected": feedback_rejection(exc)})
                     return {}
             decision = Decision.tools(ToolCall(t.tool_id, copy.deepcopy(a["args"])))
         elif a["action"] == "finish":

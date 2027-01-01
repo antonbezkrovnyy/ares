@@ -166,7 +166,8 @@ class ResearchGatewayTests(unittest.TestCase):
         self.assertEqual((end.state,end.model_calls,end.tool_calls),("SUCCEEDED",7,6))
         self.assertEqual(len(p.views),7); self.assertEqual({v["research_id"] for v in p.views},{h.tid})
         self.assertEqual(p.views[4]["history"][-1]["observation"]["data"],
-            {"passed":False,"negative":True,"positive":True,"boundary":False,"failed":1})
+            {"passed":False,"negative":True,"positive":True,"boundary":False,"failed":1,
+             "failed_outcomes":["unknown_format"],"mismatch_reasons":["outcome"],"overlap_controls":0})
         self.assertTrue(p.views[6]["history"][-1]["observation"]["data"]["passed"])
         self.assertEqual(p.views[4]["history"][-2]["hypothesis"],proposal(False))
         self.assertEqual(p.views[6]["history"][-2]["hypothesis"],proposal(True))
@@ -197,6 +198,25 @@ class ResearchGatewayTests(unittest.TestCase):
         entry,=h.calls(); self.assertEqual((entry["state"],entry["accounting_status"]),("unknown","unknown"))
         self.assertNotIn("actual_cost",entry); self.assertGreater(entry["reserved_input_tokens"],0)
         h.wf.reconcile(h.tid); self.assertEqual(len(p.views),1)
+    def test_provider_authoring_wire_excludes_plain_draft_repair_all_domains(self):
+        from jsonschema import Draft202012Validator
+        from ares_core.research_gateway import research_response_schema
+        for domain in ("parser", "normalization", "taxonomy"):
+            tools = [{"name": domain+"."+name, "effect":"draft_mutation",
+                      "input":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7}},
+                               "required":["slot"],"additionalProperties":False}} for name in ("draft","repair")]
+            for authoring in (None, {"domain":domain}):
+                schema=research_response_schema({"view":{"domain":domain,"tools":tools},"authoring":authoring})
+                variants=schema["properties"]["decision"]["anyOf"]
+                for name in ("draft","repair"):
+                    plain={"decision":{"action":"tool","tool_id":domain+"."+name,"args":{"slot":0}}}
+                    self.assertFalse(Draft202012Validator(schema).is_valid(plain))
+                    bindings=[v for v in variants if v["properties"].get("tool_id",{}).get("enum")==[domain+"."+name]]
+                    self.assertEqual(len(bindings), int(authoring is not None))
+                    if bindings:
+                        self.assertEqual(bindings[0]["properties"]["action"]["enum"],["propose"])
+                        self.assertIn("rule",bindings[0]["required"])
+
     def test_known_invalid_action_charged_and_safe_correction_preserves_history(self):
         marker="invalid-output-that-must-never-be-persisted"; views=[]
         def script(v):

@@ -22,7 +22,7 @@ from .downstream_checks import (CLASSES, DOMAINS, candidate_view, check_catalog,
                                 candidate_diagnostics, catalog_visible_fields, control_mismatch_codes,
                                 native_candidate, projection)
 from .downstream_examples import document_cases, document_catalog, document_rule
-from .downstream_inspection import inspection_tools, inspect_tool
+from .downstream_inspection import inspection_tools, inspect_tool, assess_case, OBSERVATION_BLOCKERS
 from .engine_types import (Decision, DomainDescriptor, EngineError, NoEffect, Schema, ToolCall,
                            ToolDescriptor, ToolResult, Validation, checked_ref)
 from .knowledge_registry import KnowledgeError, to_version_ref
@@ -62,9 +62,14 @@ def _descriptors(owner, scope):
         ("read_hit", "read", {"kind": KIND, "hit": SLOT, "focus": FOCUS}, {"found": FLAG}),
         ("draft", "draft_mutation", {"slot": SLOT}, {"slot": SLOT, "drafted": FLAG}),
         ("repair", "draft_mutation", {"slot": SLOT, "base": SLOT}, {"slot": SLOT, "drafted": FLAG}),
-        ("preview", "validate", {"slot": SLOT}, {"compatible": FLAG, "accepted": NUM, "rejected": NUM}),
+        ("preview", "validate", {"slot": SLOT}, {"compatible": FLAG, "accepted": NUM, "rejected": NUM,
+            "training_fit": FLAG, "blockers": {"type":"array","items":{"type":"string","enum":list(OBSERVATION_BLOCKERS)},
+                 "maxItems":len(OBSERVATION_BLOCKERS),"uniqueItems":True}}),
         ("test", "validate", {"slot": SLOT}, {"passed": FLAG, "positive": FLAG, "negative": FLAG,
-                                             "boundary": FLAG, "checks": NUM}),
+                                             "boundary": FLAG, "checks": NUM, "training_fit": FLAG, "training_accepted": NUM,
+                                             "training_rejected": NUM, "validation_scope":{"type":"string","enum":["frozen_controls"]},
+                                             "blockers":{"type":"array","items":{"type":"string","enum":list(OBSERVATION_BLOCKERS)},
+                                                  "maxItems":len(OBSERVATION_BLOCKERS),"uniqueItems":True}}),
         ("stage", "draft_mutation", {"slot": SLOT}, {"slot": SLOT, "staged": FLAG}),
         ("gap", "draft_mutation", {"index": {"type": "integer", "minimum": 0, "maximum": 63}},
          {"requested": FLAG}),
@@ -142,6 +147,47 @@ def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, vis
     return {"passed": all(groups.values()), **groups, "checks": len(frozen),
             "suite_digest": content_digest(frozen), "native_digest": content_digest(rule),
             "validator": PUB_GATE, "failed_cases": failures}
+
+
+def _training_report(owner, rule, upstream, parser, cat, training, *, visible_fields=()):
+    """Separate observation applicability; NOT the frozen validation verdict."""
+    try:
+        view=candidate_view(owner,rule,upstream,parser,cat)
+        notes=[]
+    except DomainError:
+        view=None
+        notes=candidate_diagnostics(owner,rule,upstream,cat,visible_fields=visible_fields) or [{"code":"candidate.incompatible"}]
+    feedback,blockers=[],set()
+    hits=0
+    for i,row in enumerate(training):
+        assessment,detail=assess_case(owner,row["stage"],upstream,cat)
+        blockers.update(assessment["blockers"])
+        result=None
+        if view is not None:
+            try:
+                result=projection(owner,view,rule,upstream,parser,row["stage"])
+            except (DomainError, ContractError, ValueError, KeyError, TypeError):
+                pass
+        accepted=result is not None and result["outcome"]==STAGES[owner]
+        hits+=int(accepted)
+        feedback.append({"sample":i,"observation_id":row["observation_id"],"projection":result,
+                         "accepted":accepted,"observation_assessment":detail})
+    return {"compatible":view is not None,"accepted":hits,"rejected":len(training)-hits,
+            "training_fit":bool(training) and hits==len(training),"blockers":sorted(blockers)}, feedback, notes
+
+
+def _inspection_material(owner,up,cat,training):
+    # Compact direct guidance avoids forcing extra reads; detailed owner-local
+    # status remains available on case_status for any permitted sample.
+    material={"source_rule":up,"training":[e["stage"] for e in training]}
+    assessments=[]
+    for i,e in enumerate(training):
+        data,detail=assess_case(owner,e["stage"],up,cat)
+        missing=[r for r in detail["inputs"] if r["required"] and r.get("diagnostic_code")]
+        assessments.append({"sample":i,**data,"blocking_inputs":missing[:4],"omitted_blocking_inputs":max(0,len(missing)-4)})
+    with_assessments={**material,"case_assessments":assessments}
+    return with_assessments if len(canonical_json(with_assessments))<=24_576 else {
+        **material,"case_assessments":{"omitted":"size_limit","use":"case_status"}}
 
 
 def verify_staged(ctx, *, trusted_controls):
@@ -543,12 +589,13 @@ class DownstreamResearchDomain:
                 return self._receipt(call, d, {"observations": len(self._training),
                     "fields": len(up["captures" if self.owner == "normalization" else "fields"])},
                     refs=(to_version_ref(self._upref, published=True),),
-                    material={"source_rule": up, "training": [e["stage"] for e in self._training]})
+                    material=_inspection_material(self.owner,up,cat,self._training))
             if tool == "catalog":
                 deficits = gaps(self.owner, up, cat)
                 return self._receipt(call, d, {"entries": len(cat), "deficits": len(deficits)},
                     refs=tuple(to_version_ref(r, published=True) for r in self._catrefs),
-                    material={"contracts": cat, "upstream_gaps": deficits})
+                    material={"contracts": cat, "upstream_gaps": deficits, "gap_scope":"pinned_interface",
+                              "does_not_assess_sample_values":True})
             if tool == "search":
                 kind = args["kind"]
                 focus = args.get("focus", "all")
@@ -568,7 +615,9 @@ class DownstreamResearchDomain:
                 return self._receipt(call, d, {"count": len(refs), "complete": snapshot["complete"]},
                     material={"hits": [({"slot": i, **h} if h["ref"] in self._model_refs else
                                         {"slot": i, "disclosed": False})
-                                       for i, h in enumerate(snapshot["hits"])]},
+                                       for i, h in enumerate(snapshot["hits"])],
+                              "search_scope":"owner_catalog_kind","pinned_contract_kinds":sorted({r["kind"] for r in self._catrefs}),
+                              "does_not_assess_sample_values":True},
                     refs=[to_version_ref(r, published=True) for r in refs],
                     reads=[{"mode": "metadata", "ref": r} for r in refs])
             if tool == "read_hit":
@@ -625,23 +674,9 @@ class DownstreamResearchDomain:
             rule = self._draft(task, slot)
             native_candidate(self.owner, rule, self.rule_id, self.version, up, p)
             if tool == "preview":
-                feedback, notes = [], []
-                try:
-                    view = candidate_view(self.owner, rule, up, p, cat)
-                except DomainError:
-                    view = None
-                    fields = catalog_visible_fields(self.owner, cat) if self._material else ()
-                    notes = candidate_diagnostics(self.owner, rule, up, cat, visible_fields=fields)
-                    if not notes:
-                        notes = [{"code": "candidate.incompatible"}]
-                if view is not None:
-                    for row in self._training:
-                        proj = projection(self.owner, view, rule, up, p, row["stage"])
-                        feedback.append({"observation_id": row["observation_id"], "projection": proj})
-                hits = sum(x.get("projection", {}).get("outcome") == STAGES[self.owner] for x in feedback)
-                return self._receipt(call, d, {"compatible": view is not None, "accepted": hits,
-                    "rejected": len(self._training) - hits},
-                    material={"training_feedback": feedback, "candidate_diagnostics": notes})
+                visible=catalog_visible_fields(self.owner,cat) if self._material else ()
+                data,feedback,notes=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=visible)
+                return self._receipt(call,d,data,material={"training_feedback":feedback,"candidate_diagnostics":notes})
             diagnostics = {} if tool == "test" and self._material else None
             fields = catalog_visible_fields(self.owner, cat) if diagnostics is not None else ()
             report = _report(self.owner, rule, up, p, cat, self._frozen,
@@ -650,9 +685,17 @@ class DownstreamResearchDomain:
                                {"report": report, "target": self.goal_criteria, "inputs": self.task_inputs})
             if tool == "test":
                 self._vault.put(task, f"tested.{slot}", {"ref": report_ref, "report": report})
-                return self._receipt(call, d, {k: report[k] for k in ("passed", "positive", "negative",
-                                                                      "boundary", "checks")},
-                                     material=diagnostics, refs=(report_ref,))
+                # The same immutable frozen verdict/proof remains authoritative
+                # for staging. Report actual teaching applicability separately;
+                # a passed frozen suite never implies the present observation fits.
+                train,feedback,_=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=fields)
+                material={**(diagnostics or {}),"validation_scope":"frozen_controls",
+                          "training_feedback":[{"sample":x["sample"],"accepted":x["accepted"],
+                              "observation_assessment":x["observation_assessment"]} for x in feedback]}
+                data={k:report[k] for k in ("passed","positive","negative","boundary","checks")}
+                data.update(training_fit=train["training_fit"],training_accepted=train["accepted"],
+                            training_rejected=train["rejected"],validation_scope="frozen_controls",blockers=train["blockers"])
+                return self._receipt(call,d,data,material=material,refs=(report_ref,))
             if tool == "stage":
                 tested = self._vault.get(task, f"tested.{slot}")
                 if not report["passed"] or not tested or tested["ref"] != report_ref:

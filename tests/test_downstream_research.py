@@ -175,9 +175,21 @@ class Research(unittest.TestCase):
         testr = next(x["result_ref"] for c in gw.contexts for x in c.results if x["tool_id"].endswith("test"))
         self.assertFalse(d.model_summary(t["task_id"], testr)["passed"])
         diagnostics = d.model_material(t["task_id"], testr)
-        self.assertEqual(diagnostics, {"candidate_diagnostics": [
+        # Recovery tools deliberately added teaching-sample feedback. Preserve
+        # the exact pre-existing diagnostic vocabulary and no held-out output,
+        # and assert the additive contract rather than an obsolete whole dict.
+        self.assertEqual(set(diagnostics), {"candidate_diagnostics", "control_mismatch_codes",
+                                           "validation_scope", "training_feedback"})
+        self.assertEqual(diagnostics["candidate_diagnostics"], [
             {"code": "candidate.type", "field": "size_bytes"},
-            {"code": "candidate.unit", "field": "size_bytes"}], "control_mismatch_codes": []})
+            {"code": "candidate.unit", "field": "size_bytes"}])
+        self.assertEqual(diagnostics["control_mismatch_codes"], [])
+        self.assertEqual(diagnostics["validation_scope"], "frozen_controls")
+        self.assertEqual([(row["sample"], row["accepted"]) for row in diagnostics["training_feedback"]],
+                         [(0, False), (1, False)])
+        self.assertTrue(all(set(row) == {"sample", "accepted", "observation_assessment"}
+                            for row in diagnostics["training_feedback"]))
+        self.assertEqual(d.model_summary(t["task_id"], testr)["training_rejected"], 2)
         self.assertNotIn("doc-user", json.dumps(diagnostics))
         self.assertNotIn("overflow", json.dumps(diagnostics))
         recovered = self.create("normalization")
