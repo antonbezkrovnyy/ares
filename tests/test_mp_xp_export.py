@@ -19,6 +19,18 @@ def evaluate_ast(rules,mapping,raw):
     def ev(e):
         if e.kind=="literal":return e.value
         if e.kind=="var":return env[e.value]
+        if e.kind=="item":return env["_"]
+        if e.kind=="list_at":return ev(e.args[0])[e.value]
+        if e.kind in ("map","filter"):
+            sequence=ev(e.args[0]);assert type(sequence)is list and "_" not in env
+            out=[]
+            for item in sequence:
+                env["_"]=item
+                try:value=ev(e.args[1])
+                finally:del env["_"]
+                if e.kind=="map":out.append(value)
+                elif value:out.append(item)
+            return out
         if e.kind=="not":return not ev(e.args[0])
         if e.kind=="bin":
             a,b=map(ev,e.args);op=e.value
@@ -42,7 +54,16 @@ def evaluate_ast(rules,mapping,raw):
         if name=="find_substr":
             pos=args[0].find(args[1]);return pos if pos>=0 else None
         if name=="replace":
-            s,repl,pattern=args;assert pattern in ("[ -~]","[0-9]","[a-f]","[A-F]");return re.sub(pattern,repl,s)
+            s,repl,pattern=args
+            if len(pattern)==1:
+                assert pattern.isascii() and (pattern.isalnum() or pattern in "= -._:/+@,")
+                return s.replace(pattern,repl)
+            assert pattern=="[ -~]" or re.fullmatch(r"\[[A-Za-z0-9]-[A-Za-z0-9]\]",pattern)
+            return re.sub(pattern,repl,s)
+        if name=="split":return args[0].split(args[1])
+        if name=="join":return args[1].join(args[0])
+        if name=="unique":return list(dict.fromkeys(args[0]))
+        if name=="hex_to_string":return bytes.fromhex(args[0]).decode("utf-8")
         if name=="strip_all":
             s,prefix,postfix=args;assert prefix==" " and postfix is None;return s.lstrip(" ")
         if name=="number":

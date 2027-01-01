@@ -172,6 +172,14 @@ class XPChains(TestCase):
                 with self.subTest(ex["id"]):self.assertEqual(evaluate_ast(self.rules,self.mapping,ex["raw"]),T["expected"])
     def test_missing_denied_pins_and_wrong_controls_fail_closed(self):
         with self.assertRaisesRegex(BundleError,"chain_authority_required"):compile_xp(self.rules,self.mapping)
+        # An otherwise shape-valid chain cannot use the independent ordered-KV
+        # lowering, even with an authority obtained from the original literal
+        # source. Byte-domain and class missing-value proofs are not portable.
+        data=self.rules.to_dict();p,n,t=[data[k][0] for k in ("parsers","normalizers","taxonomies")]
+        p.pop("template");p["codec"]="ordered-kv";n["parser"]=ref(p);t["normalization"]=ref(n)
+        alternate=RuleSet.from_dict(data);m={**self.mapping,"parser":ref(p),"normalization":ref(n)}
+        with self.assertRaisesRegex(BundleError,"xp.unsupported_codec_or_format"):
+            compile_xp(alternate,m,chain_authority=self.authority())
         with self.assertRaisesRegex(BundleError,"chain_unverified"):build_siem_handoff(self.bundles,self.pin,self.policy.handoff,self.stage)
         bad=deepcopy(self.approval);bad["profile_release_ref"]=self.nref
         with self.assertRaises(BundleError):build_candidate(self.bundles,self.pin,self.policy,self.stage,self.mapping,self.target,knowledge_reader=self.reader,chain_approval=bad)
