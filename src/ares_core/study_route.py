@@ -44,6 +44,56 @@ class SharedRateGate(Protocol):
     def on_handoff(self) -> None: ...
 
 
+def _validate_route(route, admission_type, representation_guard):
+    """Shared explicit route contract; each exact caller owns its representation guard."""
+    self = route
+    c, a = self.config, self.admission
+    _need(type(c) in (ProviderConfig, ResearchProviderConfig) and type(a) is admission_type and
+          self.synthetic_authorized is True and type(self.customer_authorized) is bool and
+          type(self.included_plan_authorized) is bool and self.allowed_endpoint == c.endpoint and
+          a.acceptance_policy == OWNER_EVIDENCE and a.io_timeout_seconds == c.timeout_seconds,
+          "authorization")
+    representation_guard(a)
+    _need(all(type(n) is int and 1 <= n <= (1 << 53) - 1 for n in (self.max_input_total, self.max_output_total)),
+          "token_totals")
+    _need(self.credential is None or callable(self.credential), "credential")
+    _need(self.run_rate_gate is None or (callable(getattr(self.run_rate_gate, "before_intent", None)) and
+          callable(getattr(self.run_rate_gate, "on_handoff", None)) and
+          callable(getattr(self.run_rate_gate, "remaining", None))), "rate_gate")
+    _need(c.payer != "customer" or self.customer_authorized, "customer_not_authorized")
+    u = urlsplit(c.endpoint)
+    loopback = u.hostname in {"127.0.0.1", "::1"}
+    _need(not c.allow_loopback_http or (loopback and u.scheme == "http"), "endpoint")
+    _need(c.route_kind != "customer_local" or loopback, "endpoint")
+    total, per = validate_contract("Money", self.max_cost), validate_contract("Money", self.max_call_cost)
+    _need(total["currency"] == per["currency"] == c.currency and
+          Decimal(c.cost(a.input_tokens, a.output_tokens)["amount"]) <= Decimal(per["amount"]) <= Decimal(total["amount"]),
+          "cost")
+    if self.included_plan_authorized:
+        _need(c.route_kind == "customer_provider" and c.payer == "customer" and u.scheme == "https" and
+              not c.allow_loopback_http and all(Decimal(x) == 0 for x in (
+                  c.input_rate, c.output_rate, total["amount"], per["amount"])), "included_plan")
+    else:
+        _need(c.route_kind == "customer_local" or all(Decimal(x) > 0 for x in (c.input_rate, c.output_rate)),
+              "explicit_prices")
+    if self.owner_public_key is None:
+        _need(self.owner_fingerprint is None, "trace_recipient")
+    else:
+        _need(self.owner_fingerprint is not None, "trace_recipient")
+        validate_recipient(self.owner_public_key, self.owner_fingerprint)
+    object.__setattr__(self, "max_cost", deepcopy(total))
+    object.__setattr__(self, "max_call_cost", deepcopy(per))
+
+
+def _legacy_study_representation(a):
+    # A scalable F03 does not silently enlarge an existing study/1 artifact
+    # or accounting denominator. A future study trace version can opt in.
+    _need(a.calls <= MAX_STUDY_TURNS and
+          (a.task_model_calls is None or a.task_model_calls <= STUDY_V1_TASK_MODELS) and
+          (a.task_tool_calls is None or a.task_tool_calls <= STUDY_V1_TASK_TOOLS),
+          "trace_v1_capacity")
+
+
 @dataclass(frozen=True)
 class StudyRoute:
     """Explicit, owner-attested one-profile route, cost policy and trace recipient.
@@ -68,47 +118,7 @@ class StudyRoute:
     run_rate_gate: SharedRateGate | None = field(repr=False, compare=False)
 
     def __post_init__(self):
-        c, a = self.config, self.admission
-        _need(type(c) in (ProviderConfig, ResearchProviderConfig) and type(a) is ExperimentAdmission and
-              self.synthetic_authorized is True and type(self.customer_authorized) is bool and
-              type(self.included_plan_authorized) is bool and self.allowed_endpoint == c.endpoint and
-              a.acceptance_policy == OWNER_EVIDENCE and a.io_timeout_seconds == c.timeout_seconds,
-              "authorization")
-        # A scalable F03 does not silently enlarge an existing study/1 artifact
-        # or accounting denominator. A future study trace version can opt in.
-        _need(a.calls <= MAX_STUDY_TURNS and
-              (a.task_model_calls is None or a.task_model_calls <= STUDY_V1_TASK_MODELS) and
-              (a.task_tool_calls is None or a.task_tool_calls <= STUDY_V1_TASK_TOOLS),
-              "trace_v1_capacity")
-        _need(all(type(n) is int and 1 <= n <= (1 << 53) - 1 for n in (self.max_input_total, self.max_output_total)),
-              "token_totals")
-        _need(self.credential is None or callable(self.credential), "credential")
-        _need(self.run_rate_gate is None or (callable(getattr(self.run_rate_gate, "before_intent", None)) and
-              callable(getattr(self.run_rate_gate, "on_handoff", None)) and
-              callable(getattr(self.run_rate_gate, "remaining", None))), "rate_gate")
-        _need(c.payer != "customer" or self.customer_authorized, "customer_not_authorized")
-        u = urlsplit(c.endpoint)
-        loopback = u.hostname in {"127.0.0.1", "::1"}
-        _need(not c.allow_loopback_http or (loopback and u.scheme == "http"), "endpoint")
-        _need(c.route_kind != "customer_local" or loopback, "endpoint")
-        total, per = validate_contract("Money", self.max_cost), validate_contract("Money", self.max_call_cost)
-        _need(total["currency"] == per["currency"] == c.currency and
-              Decimal(c.cost(a.input_tokens, a.output_tokens)["amount"]) <= Decimal(per["amount"]) <= Decimal(total["amount"]),
-              "cost")
-        if self.included_plan_authorized:
-            _need(c.route_kind == "customer_provider" and c.payer == "customer" and u.scheme == "https" and
-                  not c.allow_loopback_http and all(Decimal(x) == 0 for x in (
-                      c.input_rate, c.output_rate, total["amount"], per["amount"])), "included_plan")
-        else:
-            _need(c.route_kind == "customer_local" or all(Decimal(x) > 0 for x in (c.input_rate, c.output_rate)),
-                  "explicit_prices")
-        if self.owner_public_key is None:
-            _need(self.owner_fingerprint is None, "trace_recipient")
-        else:
-            _need(self.owner_fingerprint is not None, "trace_recipient")
-            validate_recipient(self.owner_public_key, self.owner_fingerprint)
-        object.__setattr__(self, "max_cost", deepcopy(total))
-        object.__setattr__(self, "max_call_cost", deepcopy(per))
+        _validate_route(self, ExperimentAdmission, _legacy_study_representation)
 
     def study_model_ceiling(self):
         a = self.admission
