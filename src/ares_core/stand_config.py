@@ -35,13 +35,13 @@ _SCHEMA = (
     "CREATE TABLE meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL)",
     "CREATE TABLE revisions(id TEXT PRIMARY KEY, body TEXT NOT NULL, config_digest TEXT NOT NULL)",
     """CREATE TABLE observations(sequence INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL,
-       desired TEXT, actual_config_digest TEXT NOT NULL, matched TEXT, status TEXT NOT NULL, body TEXT NOT NULL,
+       desired TEXT, actual_config_digest TEXT NOT NULL, matched TEXT, status TEXT NOT NULL, body TEXT NOT NULL, body_digest TEXT NOT NULL,
        FOREIGN KEY(desired) REFERENCES revisions(id), FOREIGN KEY(matched) REFERENCES revisions(id))""",
     """CREATE TABLE current_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL,
        desired TEXT, last_match TEXT, latest_observation INTEGER,
        FOREIGN KEY(desired) REFERENCES revisions(id), FOREIGN KEY(last_match) REFERENCES revisions(id),
        FOREIGN KEY(latest_observation) REFERENCES observations(sequence))""",
-    "CREATE TABLE operations(id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, receipt TEXT NOT NULL)",
+    "CREATE TABLE operations(id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, receipt TEXT NOT NULL, receipt_digest TEXT NOT NULL)",
 )
 _TABLES = frozenset(("meta", "revisions", "observations", "current_state", "operations"))
 
@@ -254,29 +254,59 @@ class StandConfig:
         _need(state is not None, "schema")
         return state
 
-    @staticmethod
-    def _revision(db, ref):
+    def _revision(self, db, ref):
         _digest(ref)
         row = db.execute("SELECT body,config_digest FROM revisions WHERE id=?", (ref,)).fetchone()
         _need(row is not None, "revision_not_found")
         body = load_json(row["body"])
-        _need(content_digest(body) == ref and body["config_digest"] == row["config_digest"]
+        _need(type(body) is dict and set(body)=={"format","scope","source","author","parent","operation_id","created_at_epoch",
+              "config_digest","config","origin","approved_file_sha256"} and body["format"] == REVISION and body["scope"] == self.scope
+              and body["source"] == self.source and body["author"] == self.operator_id and
+              content_digest(body) == ref and body["config_digest"] == row["config_digest"]
               and content_digest(body["config"]) == row["config_digest"], "revision_integrity")
+        _document(body["config"],self.scope,self.source,self.operator_id)
+        _operation_id(body["operation_id"]); _generation(body["created_at_epoch"])
+        if body["parent"] is not None: _digest(body["parent"])
+        _need(body["origin"] in ("current_local","owner_document","approved_file") and
+              (body["approved_file_sha256"] is not None)==(body["origin"]=="approved_file"), "revision_integrity")
+        if body["approved_file_sha256"] is not None: _digest(body["approved_file_sha256"])
         return body
+
+    def _observation(self, db, sequence):
+        row = db.execute("SELECT * FROM observations WHERE sequence=?", (sequence,)).fetchone()
+        _need(row is not None, "schema")
+        body = load_json(row["body"])
+        _need(type(body) is dict and set(body)=={"format","scope","source","operation_id","observed_at_epoch","generation",
+              "desired_revision","observed_revision","desired_config_digest","actual_config_digest","config_matches_desired",
+              "actual_runtime_digest","actual_config_runtime_digest","binary_status","status","readiness","executor_dispatched"}
+              and content_digest(body)==row["body_digest"] and body["format"]==OBSERVATION and body["scope"]==self.scope
+              and body["source"]==self.source and body["generation"]==row["generation"] and body["desired_revision"]==row["desired"]
+              and body["observed_revision"]==row["matched"] and body["actual_config_digest"]==row["actual_config_digest"]
+              and body["status"]==row["status"] and body["readiness"]=="not_probed" and body["executor_dispatched"] is False,
+              "observation_integrity")
+        if body["status"]=="matching":
+            _need(body["desired_revision"] is not None and body["observed_revision"]==body["desired_revision"]
+                  and body["config_matches_desired"] is True and body["actual_config_digest"]==body["desired_config_digest"]
+                  and self._revision(db, body["desired_revision"])["config_digest"]==body["actual_config_digest"]
+                  and body["binary_status"]=="matches_actual_config"
+                  and body["actual_runtime_digest"]==body["actual_config_runtime_digest"], "observation_integrity")
+        return {"observation_sequence": sequence, "observation_digest": row["body_digest"], **body}
 
     @staticmethod
     def _request(db, operation_id, action, request):
         op = _operation_id(operation_id)
         digest = content_digest({"action": action, "request": request})
-        previous = db.execute("SELECT request_digest,receipt FROM operations WHERE id=?", (op,)).fetchone()
+        previous = db.execute("SELECT request_digest,receipt,receipt_digest FROM operations WHERE id=?", (op,)).fetchone()
         if previous is not None:
             _need(previous["request_digest"] == digest, "operation_conflict")
-            return op, digest, load_json(previous["receipt"])
+            stored = load_json(previous["receipt"])
+            _need(content_digest(stored) == previous["receipt_digest"], "receipt_integrity")
+            return op, digest, stored
         return op, digest, None
 
     @staticmethod
     def _record(db, op, digest, receipt):
-        db.execute("INSERT INTO operations VALUES(?,?,?)", (op, digest, _json(receipt)))
+        db.execute("INSERT INTO operations VALUES(?,?,?,?)", (op, digest, _json(receipt), content_digest(receipt)))
         return receipt
 
     @staticmethod
@@ -296,10 +326,14 @@ class StandConfig:
 
     def stage(self, config=None, *, expected_generation, operation_id):
         """Stage exact closed owner config or current actual config; never selects it."""
+        return self._stage(config, expected_generation=expected_generation, operation_id=operation_id, approved_file_sha256=None)
+
+    def _stage(self, config, *, expected_generation, operation_id, approved_file_sha256):
         _generation(expected_generation)
+        origin = "approved_file" if approved_file_sha256 is not None else "current_local" if config is None else "owner_document"
         with self._writer() as (db, actual):
             explicit = None if config is None else _document(config, self.scope, self.source, self.operator_id)
-            request = {"expected_generation": expected_generation, "config": explicit, "capture_current": config is None}
+            request = {"expected_generation": expected_generation, "config": explicit, "origin": origin, "approved_file_sha256": approved_file_sha256}
             op, digest, prior = self._request(db, operation_id, "stage", request)
             if prior is not None: return prior
             state = self._cas(db, expected_generation)
@@ -307,14 +341,15 @@ class StandConfig:
             conf_digest = content_digest(doc)
             body = {"format": REVISION, "scope": self.scope, "source": self.source, "author": self.operator_id,
                     "parent": state["desired"], "operation_id": op, "created_at_epoch": _timestamp(self.clock),
-                    "config_digest": conf_digest, "config": doc}
+                    "config_digest": conf_digest, "config": doc, "origin": origin, "approved_file_sha256": approved_file_sha256}
             ref = content_digest(body)
             db.execute("INSERT INTO revisions VALUES(?,?,?)", (ref, _json(body), conf_digest))
             return self._record(db, op, digest, {"operation_id": op, "revision": ref, "parent": state["desired"],
                       "config_digest": conf_digest, "generation": state["generation"], "selected": False})
 
     def stage_file(self, path, *, sha256, expected_generation, operation_id):
-        return self.stage(_approved_document(path, sha256), expected_generation=expected_generation, operation_id=operation_id)
+        return self._stage(_approved_document(path, sha256), expected_generation=expected_generation,
+                           operation_id=operation_id, approved_file_sha256=sha256)
 
     def select(self, revision, *, expected_generation, operation_id, rollback=False):
         """Explicit CAS selection. Rollback selects a previously observed match."""
@@ -326,11 +361,12 @@ class StandConfig:
             state = self._cas(db, expected_generation)
             target = self._revision(db, revision)
             changed = state["desired"] != revision
+            if rollback:
+                proof = db.execute("SELECT sequence FROM observations WHERE desired=? AND matched=? AND status='matching' ORDER BY sequence DESC LIMIT 1", (revision, revision)).fetchone()
+                _need(proof is not None, "rollback_unobserved")
+                self._observation(db, proof[0])
             if changed:
-                if rollback:
-                    proof = db.execute("SELECT 1 FROM observations WHERE desired=? AND matched=? AND status='matching' LIMIT 1", (revision, revision)).fetchone()
-                    _need(proof is not None, "rollback_unobserved")
-                else:
+                if not rollback:
                     _need(target["parent"] == state["desired"], "stale_parent")
                 next_generation = _generation(state["generation"] + 1)
                 updated = db.execute("UPDATE current_state SET desired=?,generation=? WHERE singleton=1 AND generation=?",
@@ -376,9 +412,9 @@ class StandConfig:
             if matched is None and runtime_state == "matches_actual_config":
                 # Only last previously confirmed exact content, not a guessed
                 # revision among staged drafts with equal payload.
-                old = db.execute("""SELECT matched FROM observations WHERE actual_config_digest=?
+                old = db.execute("""SELECT sequence FROM observations WHERE actual_config_digest=?
                                   AND status='matching' ORDER BY sequence DESC LIMIT 1""", (actual_digest,)).fetchone()
-                if old is not None: matched = old[0]
+                if old is not None: matched = self._observation(db, old[0])["observed_revision"]
             row = {"format": OBSERVATION, "scope": self.scope, "source": self.source,
                    "operation_id": op, "observed_at_epoch": _timestamp(self.clock),
                    "generation": state["generation"], "desired_revision": desired,
@@ -387,8 +423,8 @@ class StandConfig:
                    "actual_runtime_digest": runtime_digest, "actual_config_runtime_digest": actual["runtime_sha256"],
                    "binary_status": runtime_state, "status": status, "readiness": "not_probed",
                    "executor_dispatched": False}
-            inserted = db.execute("""INSERT INTO observations(generation,desired,actual_config_digest,matched,status,body)
-                                     VALUES(?,?,?,?,?,?)""", (state["generation"], desired, actual_digest, matched, status, _json(row)))
+            inserted = db.execute("""INSERT INTO observations(generation,desired,actual_config_digest,matched,status,body,body_digest)
+                                     VALUES(?,?,?,?,?,?,?)""", (state["generation"], desired, actual_digest, matched, status, _json(row), content_digest(row)))
             sequence = inserted.lastrowid
             last_match = desired if status == "matching" else state["last_match"]
             updated = db.execute("UPDATE current_state SET latest_observation=?,last_match=? WHERE singleton=1 AND generation=?",
@@ -399,9 +435,10 @@ class StandConfig:
 
     def operation(self, operation_id):
         with self._reader() as (db, _):
-            row = db.execute("SELECT receipt FROM operations WHERE id=?", (_operation_id(operation_id),)).fetchone()
+            row = db.execute("SELECT receipt,receipt_digest FROM operations WHERE id=?", (_operation_id(operation_id),)).fetchone()
             _need(row is not None, "operation_not_found")
-            return load_json(row[0])
+            receipt = load_json(row["receipt"]); _need(content_digest(receipt)==row["receipt_digest"], "receipt_integrity")
+            return receipt
 
     def revision(self, revision):
         with self._reader() as (db, _):
@@ -415,9 +452,7 @@ class StandConfig:
             latest = state["latest_observation"]
             observation = None
             if latest is not None:
-                row = db.execute("SELECT body FROM observations WHERE sequence=?", (latest,)).fetchone()
-                _need(row is not None, "schema")
-                observation = {"observation_sequence": latest, **load_json(row[0])}
+                observation = self._observation(db, latest)
             current_digest = content_digest(actual)
             if desired is None: status = "no_desired"
             elif observation is None: status = "not_observed"
