@@ -322,10 +322,17 @@ def launch(args):
         test_args[-1] = "/run/ares-tls/nginx-test.conf"
         call(["docker", "run", "--rm", *test_args, "-t"],
              reason="proxy.nginx_config_test_failed", timeout=30)
+        # Separate creation from start. An interrupted create can leave only a
+        # stopped, identifiable proxy; no asynchronous listener can appear
+        # before its exact identity is recorded and checked.
         started = True
-        proc = subprocess.Popen(["docker", "run", "--rm", "--name", name, "--label", LABEL + "=" + label,
-                                  *container_args(image, tls, user, network="host"), "-g", "daemon off;"],
-                                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cid = docker_text(["create", "--name", name, "--label", LABEL + "=" + label, "--restart", "no",
+                           *container_args(image, tls, user, network="host"), "-g", "daemon off;"], "proxy.container_create_failed")
+        if not CONTAINER_ID.fullmatch(cid) or inspect_owned(name, label) != cid:
+            raise LaunchError("proxy.container_owner_mismatch")
+        print("Temporary proxy container: " + name, flush=True)
+        proc = subprocess.Popen(["docker", "start", "--attach", cid], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         verify_listener(args, tls / "server.crt", fingerprint, proc)
         print("Temporary HTTPS dashboard: https://" + args.public_ip + ":" + str(args.port) + "/#<copy private dashboard fragment>", flush=True)
         print("Certificate SHA-256 fingerprint: " + fingerprint, flush=True)
