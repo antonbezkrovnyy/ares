@@ -107,7 +107,7 @@ jobs:
             --profiles "$ARES_STUDY_PROFILES" --repetitions "$ARES_STUDY_REPETITIONS" \
             --budget-json "$ARES_STUDY_BUDGET" --state-dir "$state" \
             --trace-public-key "$PWD/deploy/trace-public.pem" \
-            --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030 \
+            --trace-key-sha256 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36 \
             > "$RUNNER_TEMP/study-stdout.json"
           rc=$?
           set -e
@@ -149,7 +149,7 @@ jobs:
           cd "$RUNNER_TEMP/ares-study"
           PYTHONPATH=src "$RUNNER_TEMP/ares-study-venv/bin/python" -m ares_core.study_live \
             --prepare-upload "$state" --destination "$RUNNER_TEMP/study-upload" \
-            --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030
+            --trace-key-sha256 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Retain only validated suite projection and per-case traces

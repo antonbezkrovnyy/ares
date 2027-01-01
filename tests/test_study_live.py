@@ -121,7 +121,7 @@ class StudySuite(unittest.TestCase):
                     route=None,payer=None,currency=None,input_rate=None,output_rate=None,
                     profiles=",".join(PROFILES),repetitions=1,budget_json=json.dumps(raw),state_dir=Path(tmp)/"new",
                     trace_public_key=ROOT/"deploy/trace-public.pem",
-                    trace_key_sha256="694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030")
+                    trace_key_sha256="54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36")
             names,b,cfg,_ = _config(args)
             self.assertEqual((len(names),b.case.seconds,cfg.timeout_seconds),(8,3600,900))
             self.assertEqual(b.admission(50).io_timeout_seconds,50)
