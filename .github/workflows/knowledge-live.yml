@@ -72,7 +72,7 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m venv "$RUNNER_TEMP/ares-k07-venv"
-          "$RUNNER_TEMP/ares-k07-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema
+          "$RUNNER_TEMP/ares-k07-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema cryptography==50.0.0
           rustup toolchain install 1.85.1 --profile minimal
           cargo +1.85.1 build --release --locked --manifest-path runtime/Cargo.toml --bin ares-runtime
           PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.knowledge_live
@@ -99,6 +99,7 @@ jobs:
             --input-rate 0 --output-rate 0 --max-call-cost 0 --max-cost 0 \
             --max-calls 36 --max-input-tokens 65536 --max-output-tokens 4096 --timeout-seconds 45 \
             --activation-policy "$ARES_ACTIVATION_POLICY" --state-dir "$state" \
+            --trace-public-key "$PWD/deploy/trace-public.pem" --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030 \
             --runtime "$PWD/runtime/target/release/ares-runtime" > "$RUNNER_TEMP/k07-stdout.json"
           rc=$?
           set -e
@@ -126,3 +127,33 @@ jobs:
           print(json.dumps(summary, sort_keys=True))
           PY
           exit "$rc"
+
+      - name: Validate only the synthetic trace projection and encrypted owner envelope
+        id: trace
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/k07-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # No provider secrets in this step. Never enumerate/copy the private run directory.
+          if [[ ! -f "$state/trace-public.json" ]]; then
+            echo "No complete trace snapshot; accounting and research may be unverified."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/ares"
+          PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.research_trace \
+            --prepare-upload "$state" --destination "$RUNNER_TEMP/k07-trace-upload" \
+            --fingerprint 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030 --allow-public-only
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Retain public diagnostics and encrypted owner-only feedback (never raw state)
+        if: always() && steps.trace.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: k07-synthetic-trace-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/k07-trace-upload/trace-public.json
+            ${{ runner.temp }}/k07-trace-upload/trace-owner.enc.json
+          retention-days: 3
+          if-no-files-found: error

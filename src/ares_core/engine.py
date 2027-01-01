@@ -12,6 +12,7 @@ from typing import Any
 
 from .contracts import ContractError, content_digest
 from .state import StateError
+from .tool_rejection import rejection_reason
 from .engine_types import (
     CLASSES, PURE, TOKEN, VERSION, Access, Decision, Domain, DomainDescriptor,
     EngineError, EngineWait, Gateway, Invocation, Json, Limits, ModelContext, ModelNotDispatched, NoEffect, OwnerFence,
@@ -592,9 +593,11 @@ class _Execution:
             # Contractually a pre-commit gate: caller did not send or mutate.
             disposition({**base, "status": "rejected", "reason_code": _before_action_reason(err)})
             raise EngineError(_before_action_reason(err)) from None
-        except NoEffect:
-            # No arbitrary error text from the tool owner is propagated.
-            return disposition({**base, "status": "rejected", "reason_code": "tool.rejected"})
+        except NoEffect as err:
+            # A proved no-effect rejection keeps an allowlisted owner-domain code.
+            # Never propagate an arbitrary exception message or alter accounting.
+            return disposition({**base, "status": "rejected",
+                                "reason_code": rejection_reason(self.e.desc.domain_id, err.code)})
         except StateError:
             raise
         except Exception:

@@ -174,7 +174,12 @@ class Research(unittest.TestCase):
         self.assertFalse(d.model_summary(t["task_id"], prev)["compatible"])
         testr = next(x["result_ref"] for c in gw.contexts for x in c.results if x["tool_id"].endswith("test"))
         self.assertFalse(d.model_summary(t["task_id"], testr)["passed"])
-        self.assertIsNone(d.model_material(t["task_id"], testr))
+        diagnostics = d.model_material(t["task_id"], testr)
+        self.assertEqual(diagnostics, {"candidate_diagnostics": [
+            {"code": "candidate.type", "field": "size_bytes"},
+            {"code": "candidate.unit", "field": "size_bytes"}], "control_mismatch_codes": []})
+        self.assertNotIn("doc-user", json.dumps(diagnostics))
+        self.assertNotIn("overflow", json.dumps(diagnostics))
         recovered = self.create("normalization")
         self.assertEqual(recovered.candidate_for_slot(t["task_id"], 1), d.candidate_ref)
         self.assertEqual(recovered.model_summary(t["task_id"], prev), d.model_summary(t["task_id"], prev))

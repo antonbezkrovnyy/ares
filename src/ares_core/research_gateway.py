@@ -23,6 +23,7 @@ from .llm_provider import (OpenAIProposalProvider, ProviderConfig, _DOMAIN_INSTR
                            _materialize, response_schema)
 from .orchestration import GatewayDecisionAdapter
 from .research_material import CATEGORY, MAX_RESULT_BYTES, OWNERS, ResearchMaterial
+from .tool_rejection import is_public_tool_rejection
 
 _SYSTEM = """You are the owner-domain researcher in one ongoing ARES research task. Choose exactly one
 next action in the supplied JSON schema; no prose, hidden reasoning or markdown. History is your own
@@ -39,7 +40,15 @@ only with an owner candidate slot after successful independent checks. Finish do
 activate, or resolve a human decision. If information is insufficient, use a domain feedback tool
 or defer. No shell, external searches, URLs, arbitrary writing, delegation, extra models or data
 exports. A missing older observation was compacted or is no longer authorized; retrieve it through
-the applicable owner tool if needed. Never request a held-out expected answer."""
+the applicable owner tool if needed. Never request a held-out expected answer. When an observed obstacle warrants explicit feedback
+and the report_feedback tool is offered, choose action=report_feedback with the registered finite
+args and feedback={problem,requested}, each a short factual sentence. In problem identify the
+goal, attempted tool and observed failure when known; if a needed tool is absent or its contract
+is overbroad or unclear, name that specific obstacle. In requested describe the needed tool
+contract, context, evidence, capability, transform or other concrete remedy. Report observed
+validation loops honestly. No hidden reasoning, guesses, credentials or copied source records.
+Feedback is optional, never proof of candidate validity. Use the ordinary gap/require action
+for upstream requirements when the domain supports it."""
 _TOOL_HELP = {
     "catalog": "Inspect the owner semantic or class catalog and bounded knowledge gaps.",
     "gap": "Record a typed requirement for the selected upstream gap; do not invent missing knowledge.",
@@ -57,8 +66,19 @@ _TOOL_HELP = {
     "repair": "Create a revised candidate in a fresh slot, relative to the earlier candidate; never replace a slot.",
     "stage": "Stage a checked candidate with the owner. This does not publish or activate it.",
     "feedback": "Record a typed evidence gap or request for an adjacent owner, not a fabricated finding.",
+    "report_feedback": "Record one observed obstacle, a concise explanation, and a concrete requested remedy. Use action=report_feedback with private feedback.problem and feedback.requested; report is not a prerequisite or a requirement resolution.",
+    "list_open_feedback": "Inspect existing scoped feedback receipts; do not confuse reports with verified rule evidence.",
+    "get_feedback": "Inspect one scoped feedback record via its registered slot.",
     "require": "Record a typed local requirement for missing upstream evidence.",
     "conflict": "Inspect bounded conflict information from the domain owner.",
+    "capabilities": "Inspect the actual native parser capabilities and limits; unsupported formats are not promises of support.",
+    "inspect_format": "Inspect whether a codec is supported by the native runtime and what evidence is needed.",
+    "inspect_component": "Read an exact scoped catalog or draft rule component without exposing held-out evidence.",
+    "catalog_find": "Enumerate stable exact pinned owner catalog slots filtered by kind and availability; not global search.",
+    "catalog_get": "Read a slot of that kind from the pinned owner catalog.",
+    "operation_preview": "Try the selected native operation on an authorized training sample; conversion is not compatibility or proof.",
+    "case_status": "Inspect the selected case's actual available evidence and status; not a certification or an answer key.",
+    "explain": "Request a bounded explanation of the selected issue or training candidate; not held-out expected values.",
 }
 _ALLOWED = frozenset({"read", "validate", "draft_mutation"})
 _SHAPE = {"parser": parser_shape, "normalization": normalization_shape, "taxonomy": taxonomy_shape}
@@ -101,7 +121,14 @@ def research_response_schema(env):
     for t in env["view"]["tools"]:
         args = _strict_args(t["input"])
         common = dict(tool_id=_literal(t["name"]), args=args)
-        variants.append(_object(action=_literal("tool"), **common))
+        if (t["name"] == domain + ".report_feedback" and t["effect"] == "draft_mutation"):
+            # Private text is a separate provider-only authoring payload. It can
+            # never appear in ordinary F03 args or be routed to another tool.
+            feedback_text = {"type": "string", "minLength": 1, "maxLength": 180}
+            variants.append(_object(action=_literal("report_feedback"), **common,
+                                    feedback=_object(problem=feedback_text, requested=copy.deepcopy(feedback_text))))
+        else:
+            variants.append(_object(action=_literal("tool"), **common))
         if _can_propose(t["name"], env):
             rule = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
             variants.append(_object(action=_literal("propose"), **common, rule=rule))
@@ -164,6 +191,12 @@ def _action(raw, env, *, native_allowed=False):
             data = _materialize(env["authoring"], {"decision": {"kind": "candidate", "rule": a["rule"]}})
             a["rule"] = data["rule"]
             require(original is None or original == a["rule"], "policy.denied")
+        elif a["action"] == "report_feedback":
+            # Validate lexical constraints before keeping the protected action.
+            # The owner separately checks task-local authorization/sample leakage
+            # and exact binding before writing the durable feedback receipt.
+            from .research_feedback import validate_feedback_text
+            a["feedback"] = validate_feedback_text(a["feedback"])
         return a
     except Exception:
         return {"action": "invalid", "reason": "proposal.invalid_output"}
@@ -371,9 +404,10 @@ class ResearchBridge(GatewayDecisionAdapter):
                 obs["material"] = copy.deepcopy(material)
         else:
             # F03 owner receipts never forward untrusted exception strings.
-            require(row.get("reason_code") in {"tool.rejected","validation.failed","artifact.stale_validation",
+            require(row.get("reason_code") in {"validation.failed","artifact.stale_validation",
                     "policy.denied","scope.denied","resource.unavailable","executor.stale_epoch",
-                    "integrity.failed"}, "integrity.failed")
+                    "integrity.failed"} or is_public_tool_rejection(self.owner, row.get("reason_code")),
+                    "integrity.failed")
             obs["reason_code"] = row["reason_code"]
         return receipt["step_id"], obs
 
@@ -480,7 +514,7 @@ class ResearchBridge(GatewayDecisionAdapter):
         binding, a = self.store._settled(entry, self.task, self.route)
         require((binding["call"],binding["step"]) == (ctx.call_id,ctx.step_id), "scope.denied")
         self.w.session.authorize("gateway.read_result", subject=entry["result_ref"]["version"]["entity"])
-        if a["action"] in ("tool", "propose"):
+        if a["action"] in ("tool", "propose", "report_feedback"):
             t = self.tools.get(a["tool_id"])
             require(t is not None and t.tool_id in ctx.tools and t.effect_class in _ALLOWED, "policy.denied")
             self._model_policy([t.definition_ref])
@@ -496,6 +530,18 @@ class ResearchBridge(GatewayDecisionAdapter):
                 except ValueError:
                     # A local owner may reject an otherwise well-shaped proposal (e.g. slot
                     # already occupied). This is not a transport timeout/unknown model charge.
+                    self.store._record_resolution(ctx.call_id, {})
+                    return {}
+            if a["action"] == "report_feedback":
+                # F04 has settled; the domain guards the exact task, step,
+                # slot and text. F03 receives finite typed arguments only.
+                require(t.effect_class == "draft_mutation" and t.tool_id == self.owner + ".report_feedback",
+                        "policy.denied")
+                bind = getattr(self.domain, "bind_feedback", None)
+                require(callable(bind), "policy.denied")
+                try:
+                    bind(self.task["id"], ctx.step_id, a["args"]["slot"], copy.deepcopy(a["feedback"]))
+                except (ValueError, EngineError):
                     self.store._record_resolution(ctx.call_id, {})
                     return {}
             decision = Decision.tools(ToolCall(t.tool_id, copy.deepcopy(a["args"])))

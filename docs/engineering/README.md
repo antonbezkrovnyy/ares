@@ -10,6 +10,7 @@
 | [ENGINEERING_ARCHITECTURE.md](ENGINEERING_ARCHITECTURE.md) | Физическая карта 41 компонента, модульные границы, topology, рабочие варианты стека. |
 | [ENGINEERING_STANDARDS_AND_PLAN.md](ENGINEERING_STANDARDS_AND_PLAN.md) | Соглашения разработки, правила ИИ-агентов, Definition of Done и очередь работ. |
 | [MVP_BASELINE_LESSONS.md](MVP_BASELINE_LESSONS.md) | Доказанные результаты R001–R038, границы MVP++ и приоритеты предметной среды V2. |
+| [MVP_MAIN_TOOL_LESSONS.md](MVP_MAIN_TOOL_LESSONS.md) | Назначение инструментов MVP++ main, защищённый feedback и обоснование собственных инструментов V2; baseline только история. |
 | [COMMON_CONTRACTS.md](COMMON_CONTRACTS.md) | S01–S04: research request, message envelopes, scope, наблюдения, версии знаний. |
 | [AGENT_ENGINE.md](AGENT_ENGINE.md) | S05: агентный цикл, требования, workflow, ресурсные лимиты и восстановление. |
 | [CONTROL_AND_OPERATIONS.md](CONTROL_AND_OPERATIONS.md) | S06: стенд, конфигурация, здоровье, наблюдаемость. |

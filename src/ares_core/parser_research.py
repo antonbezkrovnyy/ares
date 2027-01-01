@@ -24,6 +24,10 @@ from .engine_types import (DomainDescriptor, Invocation, NoEffect, Schema, ToolD
                            ToolResult, Validation)
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .knowledge_search import EmbeddingPin, KnowledgeSearch, SQLiteVectors, SearchError
+from .research_feedback import FEEDBACK_TOOLS, FeedbackError, FeedbackJournal, descriptors as feedback_descriptors
+from .tool_rejection import rejection_reason
+from .parser_inspection import (NAMES as INSPECTION_TOOLS, inspection_specs, inspection_preconditions,
+                                inspection_dispatch, recheck_inspection_observation, record_evaluation)
 from .parser_controls import (CATEGORIES, MAX_CONTROLS, OUTCOMES, ParserResearchError, check_rule,
                               ensure, evaluate_parser, freeze_controls, probe_format, record_bytes, run_parser)
 
@@ -54,7 +58,7 @@ _PROBE = _enum("ordered-kv", "json-object", "unsupported", "unavailable", "over_
 _CODEC = _enum("ordered-kv", "json-object")
 _SLOTS = {"type": "array", "items": _SLOT, "maxItems": 8, "uniqueItems": True}
 _TARGET_SLOT = {"target": _TARGET, "slot": _SLOT}
-_ERRORS = (ParserResearchError, KnowledgeError, SearchError)
+_ERRORS = (ParserResearchError, KnowledgeError, SearchError, FeedbackError)
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,7 @@ def _descriptor(scope, semantic=False):
          {"slot": _SLOT, "repaired": _BOOL}),
         ("feedback", "draft_mutation", ("parser.feedback",), {"reason": _REASON},
          {"reason": _REASON, "kind": _enum("evidence_request", "ambiguity", "capture_review", "format_review")}),
+        *inspection_specs(),
     ):
         tool_id = "parser." + name
         inputs = _obj(name + ".input", args, optional=("base",) if name == "repair" else ())
@@ -108,6 +113,7 @@ def _descriptor(scope, semantic=False):
                 "output": outputs.body, "permissions": list(permissions)}
         tools.append(ToolDescriptor(tool_id, "1.0.0", "parser", effect, ("owner", "worker", "domain"), permissions,
                                     "local", "readback", _ref(scope, "tool", spec), inputs, outputs))
+    tools.extend(feedback_descriptors("parser", scope))
     instruction = {"profile": "parser.research.v1", "criterion": "independent_frozen_capture_and_residual",
                    "method": "search is a hint; inspect, execute, compare and repair; never publish"}
     return DomainDescriptor("parser", "1.0.0", _ref(scope, "descriptor", [t.definition_ref for t in tools]),
@@ -200,6 +206,8 @@ class ParserResearchDomain:
         self._db.execute("""CREATE TABLE IF NOT EXISTS k03_private_v1 (
             ns TEXT NOT NULL, task TEXT NOT NULL, lane TEXT NOT NULL, addr TEXT NOT NULL, val BLOB NOT NULL,
             PRIMARY KEY(ns,task,lane,addr))""")
+        self._feedback = FeedbackJournal(self._db, self.scope, "parser", self._ns, self.task_inputs,
+                                         read_result=self.model_summary)
 
     def close(self):
         with self._lock:
@@ -268,6 +276,23 @@ class ParserResearchDomain:
             self._put(task_id, "proposal", slot, payload)
         return _ref(self.scope, "parser_proposal", payload)
 
+    def bind_feedback(self, task_id, step_id, slot, feedback):
+        """Trusted settled K05 authoring handoff, separately synthetic-only."""
+        with self._transaction():
+            return self._feedback.bind(task_id, step_id, slot, feedback, authorized=self._allow_synthetic,
+                                       corpora=(self._training, self._controls))
+
+    def read_feedback(self, task, slot, *, authorize, exact_ref=None):
+        """Private owner inventory item, never an F03/model callable."""
+        ensure(self._bound(task), "parser.scope_denied")
+        with self._lock:
+            return self._feedback.read_owner(task["task_id"], slot, authorize, exact_ref=exact_ref)
+
+    def review_feedback(self, task, slot, **authority):
+        ensure(self._bound(task), "parser.scope_denied")
+        with self._transaction():
+            return self._feedback.review(task["task_id"], slot, **authority)
+
     def _alias(self, task_id, slot, target):
         entry = self._get(task_id, target, slot)
         if target == "draft":
@@ -320,9 +345,13 @@ class ParserResearchDomain:
 
     def preconditions(self, task, tool_id, typed_args):
         ensure(self._bound(task), "parser.scope_denied")
+        if tool_id in INSPECTION_TOOLS:
+            return inspection_preconditions(self, task, tool_id, typed_args["data"])
         task_id, args, basis = task["task_id"], typed_args["data"], []
         with self._lock:
-            if tool_id in ("parser.draft", "parser.repair"):
+            if tool_id == "parser.report_feedback":
+                basis.extend(self._feedback.preconditions(task_id, args))
+            elif tool_id in ("parser.draft", "parser.repair"):
                 p = self._get(task_id, "proposal", args["slot"], optional=True)
                 if p is not None:
                     basis.append(_ref(self.scope, "parser_proposal", p))
@@ -397,6 +426,8 @@ class ParserResearchDomain:
             self._semantic_vector(task_id)
 
     def _dispatch(self, call):
+        if call.tool_id in INSPECTION_TOOLS:
+            return inspection_dispatch(self, call)
         tid, op = call.task_id, call.tool_id.removeprefix("parser.")
         args = call.typed_args["data"]
         evidence, signal, material, effect = [], None, None, None
@@ -440,6 +471,15 @@ class ParserResearchDomain:
                 if op == "read":
                     material["rule"] = rule
             evidence.append(binding)
+        elif op == "report_feedback":
+            data, refs, effect = self._feedback.report(call, authorized=self._allow_synthetic)
+            evidence.extend(refs)
+        elif op == "list_open_feedback":
+            data, refs = self._feedback.list_open(tid, args)
+            evidence.extend(refs)
+        elif op == "get_feedback":
+            data, material, refs = self._feedback.get(tid, args["feedback_slot"])
+            evidence.extend(refs)
         elif op == "probe":
             i = args["sample"]
             raw = self._training[i] if i < len(self._training) else None
@@ -495,6 +535,8 @@ class ParserResearchDomain:
                     signal = "capture_gap"
             receipt_ref = _ref(self.scope, "parser_run" if op == "run" else "validation_report", receipt)
             self._put(tid, "evidence", receipt_ref["content_digest"], {"ref": receipt_ref, "value": receipt})
+            if op == "evaluate":
+                record_evaluation(self, tid, args, data, candidate, receipt_ref)
             evidence.extend((receipt_ref, candidate))
         else:
             ensure(op == "feedback", "parser.tool_invalid")
@@ -537,6 +579,7 @@ class ParserResearchDomain:
                 if prior is not None:
                     ensure(prior["request"] == request, "parser.operation_conflict")
                     self._recheck_semantic(call.task_id, call.tool_id, call.typed_args["data"])
+                    self._feedback.recheck(call.task_id, call.tool_id.split(".", 1)[1], prior["data"])
                     return self._result(prior)
                 data, evidence, material, signal, effect = self._dispatch(call)
                 typed = tool.output.check(data, "schema.invalid")
@@ -547,12 +590,15 @@ class ParserResearchDomain:
                 self._put(call.task_id, "operation", call.operation_id, rec)
                 self._put(call.task_id, "result", call.invocation_id,
                           {"record": rec, "material": material, "args": call.typed_args["data"]})
+                self._feedback.observe(call, result_ref)
                 if signal and self._get(call.task_id, "signal", signal, optional=True) is None:
                     self._put(call.task_id, "signal", signal, result_ref)
                 # Recheck epoch/authority at the owner's commit boundary. The
                 # transaction includes the effect AND the durable readback receipt.
                 call.reauthorize()
                 return self._result(copy.deepcopy(rec))
+        except ParserResearchError as err:
+            raise NoEffect(rejection_reason("parser", err.code)) from None
         except _ERRORS:
             raise NoEffect("parser.rejected") from None
 
@@ -565,6 +611,7 @@ class ParserResearchDomain:
             ensure(row["request"] == request, "parser.operation_conflict")
             call.reauthorize()
             self._recheck_semantic(call.task_id, call.tool_id, call.typed_args["data"])
+            self._feedback.recheck(call.task_id, call.tool_id.split(".", 1)[1], row["data"])
             return self._result(row)
 
     def _observed(self, task_id, result_ref):
@@ -579,7 +626,11 @@ class ParserResearchDomain:
         # A cached research observation must not prolong a catalog grant.
         name, args = rec["tool"], r["args"]
         self._recheck_semantic(task_id, name, args)
-        if name == "parser.search":
+        if name in INSPECTION_TOOLS:
+            recheck_inspection_observation(self, task_id, name, args)
+        elif name.split(".", 1)[1] in FEEDBACK_TOOLS:
+            self._feedback.recheck(task_id, name.split(".", 1)[1], rec["data"])
+        elif name == "parser.search":
             for slot in rec["data"]["slots"]:
                 self._catalog_meta(self._get(task_id, "catalog", slot))
         elif name == "parser.get":

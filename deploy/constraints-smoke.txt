@@ -16,3 +16,6 @@ protobuf==7.37.1
 types-protobuf==7.37.0.20261227
 typing-extensions==4.16.0
 tzdata==2026.6
+cryptography==50.0.0
+cffi==2.1.1
+pycparser==3.0

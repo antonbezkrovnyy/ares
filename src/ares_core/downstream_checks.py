@@ -17,6 +17,189 @@ REASONS = {"missing", "empty", "null", "type", "range", "invalid", "unknown_enum
            "timestamp_context_or_format"}
 
 
+# Stable diagnostics are an additional, bounded explanation channel, not a
+# second validator. Never incorporate an exception, control value or case ID.
+MAX_CANDIDATE_DIAGNOSTICS = 32
+CANDIDATE_DIAGNOSTIC_CODES = frozenset({
+    "candidate.fields", "candidate.field_missing", "candidate.field_extra",
+    "candidate.capture", "candidate.type", "candidate.unit", "candidate.required",
+    "candidate.dictionary", "candidate.class", "candidate.condition",
+    "candidate.roles", "candidate.module", "candidate.module_field",
+    "candidate.module_order", "candidate.invalid_contract", "candidate.incompatible",
+})
+CONTROL_DIAGNOSTIC_CODES = frozenset({
+    "control.outcome", "control.diagnostics", "control.field_set",
+    "control.type_unit", "control.canonical_value", "control.provenance",
+    "control.class", "control.module", "control.projection_mismatch",
+    "control.execution_failed",
+})
+
+
+def catalog_visible_fields(owner, cat):
+    """Selectors already present in a currently authorized model-visible catalog.
+
+    The caller must obtain this catalog through its normal owner read/egress
+    fence. This function does not confer visibility on an arbitrary catalog.
+    """
+    if owner == "normalization":
+        names = {f["name"] for f in cat["capabilities"]["fields"]}
+    elif owner == "taxonomy":
+        names = ({f["name"] for f in cat["module"]["fields"]} |
+                 set(cat["class"]["roles"].values()) |
+                 {cat["class"]["condition"]["field"]})
+    else:
+        raise DomainError("catalog.owner")
+    return frozenset(x for x in names if token(x))
+
+
+def candidate_diagnostics(owner, rule, upstream, cat, *, visible_fields=()):
+    """Explain a proposal against pinned public-interface contracts.
+
+    Return fixed codes and, optionally, an affected name from the explicit
+    currently visible catalog intersection. No model-invented field names,
+    expected dictionary values, upstream sample values, or exception messages.
+    Candidate validity remains exclusively the existing candidate_view gate.
+    """
+    findings = []
+    try:
+        visible = catalog_visible_fields(owner, cat) & frozenset(visible_fields)
+
+        def add(code, field=None):
+            item = {"code": code}
+            if field in visible:
+                item["field"] = field
+            if item not in findings:
+                findings.append(item)
+
+        if owner == "normalization":
+            actual = {f["name"]: f for f in rule["fields"]}
+            required = {f["name"]: f for f in cat["capabilities"]["fields"]}
+            enum = cat["enum"]
+            if set(actual) != set(required):
+                add("candidate.fields")
+                if set(actual) - set(required):
+                    add("candidate.field_extra")  # never echo an unrecognized name
+                for name in sorted(set(required) - set(actual)):
+                    add("candidate.field_missing", name)
+            available = {f["name"] for f in upstream["captures"]}
+            for name in sorted(set(actual) & set(required)):
+                f, spec = actual[name], required[name]
+                if f["capture"] not in available or f["capture"] != spec["capture"]:
+                    add("candidate.capture", name)
+                if TYPES.get(f["operation"]) != spec["type"]:
+                    add("candidate.type", name)
+                if f["unit"] != spec["unit"]:
+                    add("candidate.unit", name)
+                if f["required"] != spec["required"]:
+                    add("candidate.required", name)
+                if name == enum["field"]:
+                    if f["operation"] != "enum" or f["mapping"] != enum["mapping"]:
+                        add("candidate.dictionary", name)
+                elif f["operation"] == "enum":
+                    add("candidate.dictionary", name)
+        elif owner == "taxonomy":
+            cls, mod = cat["class"], cat["module"]
+            if rule["class_id"] != cls["id"] or rule["class_version"] != cls["version"]:
+                add("candidate.class")
+            if rule["condition"] != cls["condition"]:
+                add("candidate.condition", cls["condition"]["field"])
+            for role in ROLES:
+                if rule["core"].get(role) != cls["roles"][role]:
+                    add("candidate.roles", cls["roles"][role])
+            actual_module = rule["module"]
+            if actual_module["id"] != mod["id"] or actual_module["version"] != mod["version"]:
+                add("candidate.module")
+            actual = {f["name"]: f for f in actual_module["fields"]}
+            required = {f["name"]: f for f in mod["fields"]}
+            if set(actual) - set(required):
+                add("candidate.field_extra")
+                add("candidate.module")
+            for name in sorted(set(required) - set(actual)):
+                add("candidate.module_field", name)
+            for name in sorted(set(actual) & set(required)):
+                f, spec = actual[name], required[name]
+                if f["field"] != spec["field"]:
+                    add("candidate.module_field", name)
+                if f["type"] != spec["type"]:
+                    add("candidate.type", name)
+                if f["unit"] != spec["unit"]:
+                    add("candidate.unit", name)
+                if f["required"] != spec["required"]:
+                    add("candidate.required", name)
+            if (set(actual) == set(required) and len(actual) == len(actual_module["fields"])
+                    and [f["name"] for f in actual_module["fields"]] !=
+                        [f["name"] for f in mod["fields"]]):
+                add("candidate.module_order")
+        else:
+            add("candidate.invalid_contract")
+    except (DomainError, TypeError, KeyError, ValueError, AttributeError):
+        # This is a diagnostic failure, not permission to accept a candidate.
+        return [{"code": "candidate.invalid_contract"}]
+    return findings[:MAX_CANDIDATE_DIAGNOSTICS]
+
+
+def control_mismatch_codes(owner, actual, expected):
+    """Coarse held-out mismatch classes; *no* field selectors or source content.
+
+    Comparison itself remains canonical equality in the owner's _report. This
+    routine explains a failure internally using only a bounded fixed vocabulary;
+    nothing from actual/expected can become part of a returned string.
+    """
+    codes = set()
+
+    def differ(a, b):
+        return canonical_json(a) != canonical_json(b)
+
+    def compare(a, b, key, code):
+        if differ(a.get(key), b.get(key)) or (key in a) != (key in b):
+            codes.add(code)
+
+    def maps(a, b):
+        if type(a) is not dict or type(b) is not dict:
+            codes.add("control.projection_mismatch")
+            return ()
+        if set(a) != set(b):
+            codes.add("control.field_set")
+        return a.keys() & b.keys()
+
+    try:
+        if not differ(actual, expected):
+            return []
+        compare(actual, expected, "outcome", "control.outcome")
+        compare(actual, expected, "diagnostics", "control.diagnostics")
+        # Different outcomes do not reveal which fields or values were expected
+        # for a successful held-out row.
+        if "control.outcome" not in codes:
+            if owner == "normalization" and ("fields" in actual or "fields" in expected):
+                a, b = actual.get("fields"), expected.get("fields")
+                for name in maps(a, b):
+                    for key in ("type", "unit"):
+                        compare(a[name], b[name], key, "control.type_unit")
+                    compare(a[name], b[name], "value", "control.canonical_value")
+                    for key in ("capture", "operation"):
+                        compare(a[name], b[name], key, "control.provenance")
+            elif owner == "taxonomy" and ("core" in actual or "core" in expected):
+                compare(actual, expected, "class_version", "control.class")
+                compare(actual, expected, "sources", "control.provenance")
+                a, b = actual.get("core"), expected.get("core")
+                for name in maps(a, b):
+                    if differ(a[name], b[name]):
+                        codes.add("control.class" if name == "class" else "control.canonical_value")
+                a, b = actual.get("module"), expected.get("module")
+                if type(a) is not dict or type(b) is not dict:
+                    codes.add("control.module")
+                else:
+                    for key in ("id", "version"):
+                        compare(a, b, key, "control.module")
+                    a, b = a.get("fields"), b.get("fields")
+                    for name in maps(a, b):
+                        if differ(a[name], b[name]):
+                            codes.add("control.canonical_value")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        codes.add("control.projection_mismatch")
+    return sorted(codes or {"control.projection_mismatch"})
+
+
 def _shape(obj, *keys):
     require(type(obj) is dict and set(obj) == set(keys), "research.shape")
 

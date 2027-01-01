@@ -19,12 +19,15 @@ from uuid import UUID
 from .contracts import ContractError, canonical_json, content_digest, validate_contract
 from .domains.rules import DomainError, normalization_shape, parser_shape, ref, require, token, version as semver
 from .downstream_checks import (CLASSES, DOMAINS, candidate_view, check_catalog, check_samples, gaps,
+                                candidate_diagnostics, catalog_visible_fields, control_mismatch_codes,
                                 native_candidate, projection)
 from .downstream_examples import document_cases, document_catalog, document_rule
+from .downstream_inspection import inspection_tools, inspect_tool
 from .engine_types import (Decision, DomainDescriptor, EngineError, NoEffect, Schema, ToolCall,
                            ToolDescriptor, ToolResult, Validation, checked_ref)
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .knowledge_search import KnowledgeSearch
+from .research_feedback import FEEDBACK_TOOLS, FeedbackError, FeedbackJournal, descriptors as feedback_descriptors
 
 REV = "1.0.0"
 SLOT = {"type": "integer", "minimum": 0, "maximum": 7}
@@ -66,6 +69,7 @@ def _descriptors(owner, scope):
         ("gap", "draft_mutation", {"index": {"type": "integer", "minimum": 0, "maximum": 63}},
          {"requested": FLAG}),
     ]
+    row_types += inspection_tools(owner)
     tools = []
     for name, effect, args, out in row_types:
         name = owner + "." + name
@@ -76,6 +80,7 @@ def _descriptors(owner, scope):
                                    "output": asdict(output), "effect": effect})
         tools.append(ToolDescriptor(name, REV, owner, effect, ("owner", "domain", "worker"), (),
                                     "local", "readback", pin, inp, output))
+    tools.extend(feedback_descriptors(owner, scope))
     validator = _fref(scope, "validator", {"owner": owner, "version": REV, "policy": PUB_GATE})
     return DomainDescriptor(owner, REV, _fref(scope, "descriptor", {
         "owner": owner, "version": REV, "tools": [x.definition_ref for x in tools]}),
@@ -103,13 +108,18 @@ def _parser_for(owner, upstream_record, resolve):
     return p
 
 
-def _report(owner, rule, upstream, parser, cat, frozen):
+def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, visible_fields=()):
     flags = {k: [] for k in CLASSES}
     failures = []
+    candidate_notes, control_notes = [], set()
     try:
         view = candidate_view(owner, rule, upstream, parser, cat)
     except (DomainError, ValueError, KeyError, TypeError):
         view = None
+        if diagnostics is not None:
+            candidate_notes = candidate_diagnostics(owner, rule, upstream, cat, visible_fields=visible_fields)
+            if not candidate_notes:
+                candidate_notes = [{"code": "candidate.incompatible"}]
     for case in frozen:
         ok = False
         if view is not None:
@@ -117,10 +127,17 @@ def _report(owner, rule, upstream, parser, cat, frozen):
                 result = projection(owner, view, rule, upstream, parser, case["upstream"]["stage"])
                 ok = canonical_json(result) == canonical_json(case["expected"])
             except (DomainError, ContractError, ValueError, KeyError, TypeError):
-                pass
+                if diagnostics is not None:
+                    control_notes.add("control.execution_failed")
+            else:
+                if diagnostics is not None and not ok:
+                    control_notes.update(control_mismatch_codes(owner, result, case["expected"]))
         flags[case["category"]].append(ok)
         if not ok:
             failures.append(case["id"])
+    if diagnostics is not None:
+        diagnostics.update(candidate_diagnostics=candidate_notes,
+                           control_mismatch_codes=sorted(control_notes))
     groups = {key: bool(values) and all(values) for key, values in flags.items()}
     return {"passed": all(groups.values()), **groups, "checks": len(frozen),
             "suite_digest": content_digest(frozen), "native_digest": content_digest(rule),
@@ -284,6 +301,8 @@ class DownstreamResearchDomain:
                                                   operation_id="freeze." + key)
         self._vault = _Vault(state_path, content_digest({"controls": key, "goal": self.goal_criteria}))
         self._latest_task = None
+        self._feedback = FeedbackJournal(self._vault.conn, self.scope, self.owner, self._vault.key,
+                                         self.task_inputs, read_result=self.model_summary)
 
     def close(self):
         self._vault.close()
@@ -365,16 +384,43 @@ class DownstreamResearchDomain:
         with self._vault.txn():
             self._vault.put(task_id, f"proposal.{slot}", {"step": step_id, "rule": proposal})
 
+    def bind_feedback(self, task_id, step_id, slot, feedback):
+        self._task(task_id)
+        self._authorized()
+        with self._vault.txn():
+            return self._feedback.bind(task_id, step_id, slot, feedback, authorized=self._material,
+                                       corpora=(self._training, self._frozen))
+
+    def read_feedback(self, task, slot, *, authorize, exact_ref=None):
+        require(self._bound(task), "research.task_unbound")
+        self._authorized()
+        with self._vault.lock:
+            return self._feedback.read_owner(task["task_id"], slot, authorize, exact_ref=exact_ref)
+
+    def review_feedback(self, task, slot, **authority):
+        require(self._bound(task), "research.task_unbound")
+        self._authorized()
+        with self._vault.txn():
+            return self._feedback.review(task["task_id"], slot, **authority)
+
     def preconditions(self, task, tool_id, typed_args):
         require(self._bound(task), "research.task_unbound")
         self._authorized()
-        return tuple(self.task_inputs)
+        basis = tuple(self.task_inputs)
+        if tool_id == self.owner + ".report_feedback":
+            with self._vault.lock:
+                basis += self._feedback.preconditions(task["task_id"], typed_args["data"])
+        return basis
 
     def _valid_call(self, call):
         self._task(call.task_id)
         d = self._tool.get(call.tool_id)
+        pre = list(call.precondition_refs)
+        pins = self.task_inputs
+        valid_pre = (pre[:len(pins)] == pins and len(pre) in (len(pins)+1, len(pins)+2)
+                     if call.tool_id == self.owner + ".report_feedback" else pre == pins)
         require(call.scope == self.scope and d and call.tool_ref == d.definition_ref and
-                list(call.input_refs) == self.task_inputs and list(call.precondition_refs) == self.task_inputs and
+                list(call.input_refs) == pins and valid_pre and
                 d.input.check(call.typed_args["data"], "schema.invalid") == call.typed_args, "research.call")
         return d
 
@@ -392,7 +438,9 @@ class DownstreamResearchDomain:
         self._vault.put(call.task_id, "op." + call.operation_id, {"binding": self._intent(call),
                                                                   "result": {**asdict(result), "evidence_refs": list(result.evidence_refs)}})
         self._vault.put(call.task_id, "result." + call.invocation_id,
-                        {"ref": rr, "data": data, "material": material if self._material else None, "reads": list(reads)})
+                        {"ref": rr, "data": data, "material": material if self._material else None, "reads": list(reads),
+                         "feedback_tool": call.tool_id.split(".", 1)[1] if call.tool_id.split(".", 1)[1] in FEEDBACK_TOOLS else None})
+        self._feedback.observe(call, rr)
         return result
 
     @staticmethod
@@ -407,6 +455,7 @@ class DownstreamResearchDomain:
             return None
         require(item["binding"] == self._intent(call), "research.receipt_conflict")
         r = item["result"]
+        self._feedback.recheck(call.task_id, call.tool_id.split(".", 1)[1], r["data"])
         return ToolResult(r["data"], r["result_ref"], tuple(r["evidence_refs"]), r.get("effect_ref"))
 
     def _read_result(self, task_id, result_ref):
@@ -420,6 +469,8 @@ class DownstreamResearchDomain:
                 self._session.get_metadata(reader["ref"])
             else:
                 self._session.read(reader["ref"])
+        if item.get("feedback_tool") in FEEDBACK_TOOLS:
+            self._feedback.recheck(task_id, item["feedback_tool"], item["data"])
         return item
 
     def model_summary(self, task_id, result_ref):
@@ -438,6 +489,8 @@ class DownstreamResearchDomain:
         self._valid_call(call)
         self._authorized()
         with self._vault.txn():
+            if call.tool_id.split(".", 1)[1] in FEEDBACK_TOOLS:
+                call.reauthorize()
             old = self._prior(call)
             if old is not None:
                 return old
@@ -469,6 +522,23 @@ class DownstreamResearchDomain:
             old = self._prior(call)
             if old is not None:
                 return old
+            extra = inspect_tool(self, call, d, up, p, cat, args, tool)
+            if extra is not None:
+                return extra
+            if tool in FEEDBACK_TOOLS:
+                try:
+                    effect, material = None, None
+                    if tool == "report_feedback":
+                        data, refs, effect = self._feedback.report(call, authorized=self._material, prefix=self.task_inputs)
+                    elif tool == "list_open_feedback":
+                        data, refs = self._feedback.list_open(task, args)
+                    else:
+                        data, material, refs = self._feedback.get(task, args["feedback_slot"])
+                    result = self._receipt(call, d, data, refs=refs, effect=effect, material=material)
+                    call.reauthorize()
+                    return result
+                except FeedbackError:
+                    raise NoEffect("research.feedback_rejected") from None
             if tool == "inspect":
                 return self._receipt(call, d, {"observations": len(self._training),
                     "fields": len(up["captures" if self.owner == "normalization" else "fields"])},
@@ -555,26 +625,34 @@ class DownstreamResearchDomain:
             rule = self._draft(task, slot)
             native_candidate(self.owner, rule, self.rule_id, self.version, up, p)
             if tool == "preview":
-                feedback = []
+                feedback, notes = [], []
                 try:
                     view = candidate_view(self.owner, rule, up, p, cat)
-                except DomainError as exc:
+                except DomainError:
                     view = None
-                    feedback.append({"reason": str(exc)})
+                    fields = catalog_visible_fields(self.owner, cat) if self._material else ()
+                    notes = candidate_diagnostics(self.owner, rule, up, cat, visible_fields=fields)
+                    if not notes:
+                        notes = [{"code": "candidate.incompatible"}]
                 if view is not None:
                     for row in self._training:
                         proj = projection(self.owner, view, rule, up, p, row["stage"])
                         feedback.append({"observation_id": row["observation_id"], "projection": proj})
                 hits = sum(x.get("projection", {}).get("outcome") == STAGES[self.owner] for x in feedback)
                 return self._receipt(call, d, {"compatible": view is not None, "accepted": hits,
-                    "rejected": len(self._training) - hits}, material={"training_feedback": feedback})
-            report = _report(self.owner, rule, up, p, cat, self._frozen)
+                    "rejected": len(self._training) - hits},
+                    material={"training_feedback": feedback, "candidate_diagnostics": notes})
+            diagnostics = {} if tool == "test" and self._material else None
+            fields = catalog_visible_fields(self.owner, cat) if diagnostics is not None else ()
+            report = _report(self.owner, rule, up, p, cat, self._frozen,
+                             diagnostics=diagnostics, visible_fields=fields)
             report_ref = _fref(self.scope, "validation_report",
                                {"report": report, "target": self.goal_criteria, "inputs": self.task_inputs})
             if tool == "test":
                 self._vault.put(task, f"tested.{slot}", {"ref": report_ref, "report": report})
                 return self._receipt(call, d, {k: report[k] for k in ("passed", "positive", "negative",
-                                                                      "boundary", "checks")}, refs=(report_ref,))
+                                                                      "boundary", "checks")},
+                                     material=diagnostics, refs=(report_ref,))
             if tool == "stage":
                 tested = self._vault.get(task, f"tested.{slot}")
                 if not report["passed"] or not tested or tested["ref"] != report_ref:

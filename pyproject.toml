@@ -16,6 +16,7 @@ dependencies = ["jsonschema>=4.18,<5"]
 postgres = ["psycopg[binary]>=3.2,<4"]
 nats = ["nats-py>=2.9,<3"]
 temporal = ["temporalio>=1.9,<2"]
+trace = ["cryptography==50.0.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

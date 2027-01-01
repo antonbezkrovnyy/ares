@@ -13,11 +13,14 @@ from tempfile import TemporaryDirectory
 
 from ares_core.f07_pilot import runtime_binary
 from ares_core.knowledge_live import KEY_ENV
+from ares_core.research_gateway import _action
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_KEY = "synthetic-test-credential-not-valid-for-any-provider"
 PIN = "synthetic-local-001"
+EXPLICIT_FEEDBACK = {"problem":"Proposed capture identity failed validation.",
+                     "requested":"Clarify the intended naming contract."}
 
 
 def _tool(owner, name, **args):
@@ -34,6 +37,8 @@ def _decision(view, mode):
         if base is not None:
             args["base"] = base
         return {"action": "propose", "tool_id": name + "." + suffix, "args": args, "rule": rule}
+    if mode == "bad_after_finish":
+        return {"action":"finish","slot":0} if not h else {"action":"invalid","raw":"FORBIDDEN_REJECTED_BODY"}
     if mode == "invalid":
         return {"action": "invalid", "raw": "FORBIDDEN_REJECTED_BODY"}
     if name == "parser":
@@ -52,11 +57,30 @@ def _decision(view, mode):
         seq = ([] if mode == "skip_search" else [
             lambda: _tool(name, "search", mode="source"), lambda: _tool(name, "read", slot=0),
             lambda: _tool(name, "run", target="catalog", sample=0, slot=0)])
-        seq += [lambda: _tool(name, "probe", sample=0), lambda: propose(0, rule(mode == "repair")),
+        seq += [lambda: _tool(name, "probe", sample=0), lambda: propose(0, rule(mode in ("repair","feedback_defer"))),
                 lambda: draft_run(0), lambda: test(0)]
         if len(h) < len(seq):
             return seq[len(h)]()
         checks = [r for r in h if r.get("tool_id") == name + ".evaluate"]
+        if mode == "feedback_defer":
+            assert not checks[0]["observation"]["data"]["passed"]
+            i = len(h) - len(seq)
+            if i == 0:
+                return {"action":"report_feedback","tool_id":"parser.report_feedback",
+                        "args":{"slot":0,"category":"capture","problem":"controls_failed","remedy":"clarify_contract",
+                                "blocking":True,"evidence":"validation"}, "feedback":EXPLICIT_FEEDBACK}
+            assert all("feedback" not in a for a in h)
+            if i == 1:
+                assert h[-1]["observation"]["data"]["status"] == "open"
+                assert EXPLICIT_FEEDBACK["problem"] not in json.dumps(h)
+                return _tool(name,"list_open_feedback",after=0,limit=4)
+            if i == 2:
+                assert h[-1]["observation"]["data"]["slots"] == [1]
+                assert EXPLICIT_FEEDBACK["problem"] not in json.dumps(h)
+                return _tool(name,"get_feedback",feedback_slot=1)
+            assert h[-1]["observation"]["material"] == EXPLICIT_FEEDBACK
+            assert view["host_progress"]["finish_slots"] == []
+            return {"action":"defer","reason":"insufficient_information"}
         # Correct only if the real independent evaluator returned a failure; no
         # access to held-outs, domain object, scripted producer or earlier solutions.
         if not checks[0]["observation"]["data"]["passed"]:
@@ -64,7 +88,7 @@ def _decision(view, mode):
             i = len(h) - len(seq)
             return repair[i]() if i < len(repair) else {"action":"finish", "slot":2}
         return {"action":"finish", "slot":0}
-    def downstream():
+    def downstream(slot=3, base=None):
         source, cat = observed("inspect"), observed("catalog")["contracts"]
         assert source["training"]
         if name == "normalization":
@@ -83,10 +107,44 @@ def _decision(view, mode):
             rule = {"class_id":cl["id"], "class_version":cl["version"], "condition":cl["condition"],
                     "core":cl["roles"], "module":{k:mod[k] for k in ("id","version","fields")}}
         # Nonzero slot catches a host which guesses that the first draft won.
-        return propose(3, rule)
-    seq = [lambda: _tool(name, "search", kind="dictionary"), lambda: _tool(name, "inspect"),
-           lambda: _tool(name,"catalog"), downstream, lambda: _tool(name,"preview",slot=3),
-           lambda: _tool(name,"test",slot=3), lambda: _tool(name,"stage",slot=3)]
+        return propose(slot, rule, base=base)
+    search = lambda: _tool(name, "search", kind="dictionary")
+    inspect = lambda: _tool(name, "inspect")
+    catalog = lambda: _tool(name,"catalog")
+    preview = lambda slot: _tool(name,"preview",slot=slot)
+    test = lambda slot: _tool(name,"test",slot=slot)
+    stage = lambda slot: _tool(name,"stage",slot=slot)
+    if name == "normalization" and mode in ("normalizer_missing_preview", "normalizer_late_search"):
+        # Mimic a model which stages and attempts finish with one valid-tool phase
+        # missing. It chooses subsequent actions from actual host-verified progress;
+        # no hidden expectations, automatic tool insertion, or owner fixture logic.
+        skip_preview = mode == "normalizer_missing_preview"
+        seq = ([search] if skip_preview else []) + [inspect, catalog, downstream]
+        seq += ([] if skip_preview else [lambda: preview(3)])
+        seq += [lambda: test(3), lambda: stage(3), lambda: {"action":"finish","slot":3}]
+        if len(h) < len(seq):
+            if len(h) == len(seq) - 1:
+                assert view["host_progress"]["finish_slots"] == []
+            return seq[len(h)]()
+        progress = view["host_progress"]
+        assert any(a["action"] == "finish" for a in h)
+        if len(h) == len(seq):
+            assert view["issue_code"] == "tool.invalid_arguments"
+            row = next(r for r in progress["draft_slots"] if r["slot"] == 3)
+            assert row["must_use_fresh_slot"] == (not skip_preview)
+            assert "preview" in row["missing"]
+            assert "search" in row["missing"] if not skip_preview else "search" not in row["missing"]
+        follow = ([lambda: preview(3), lambda: test(3), lambda: stage(3)] if skip_preview else
+                  [search, lambda: downstream(4, 3), lambda: preview(4), lambda: test(4), lambda: stage(4)])
+        i = len(h) - len(seq)
+        if i < len(follow):
+            return follow[i]()
+        slot = 3 if skip_preview else 4
+        assert slot in progress["finish_slots"]
+        return {"action":"finish","slot":slot}
+    seq = [search, inspect, catalog, downstream, lambda: preview(3), lambda: test(3), lambda: stage(3)]
+    if len(h) >= len(seq):
+        assert view["host_progress"]["finish_slots"] == [3]
     return seq[len(h)]() if len(h) < len(seq) else {"action":"finish","slot":3}
 
 
@@ -107,6 +165,9 @@ def peer(mode):
                 assert body["model"] == PIN and body["store"] is False and body["n"] == 1
                 assert body["response_format"]["json_schema"]["strict"] is True
                 view = json.loads(body["messages"][1]["content"])
+                system = body["messages"][0]["content"]
+                progress_text = system.split("\nHost-verified research progress: ",1)[1].split("\nClosed wire schema:",1)[0]
+                view["host_progress"] = json.loads(progress_text)
                 assert view["protocol"] == "ares.react/1" and "controls" not in view
                 self.server.domains.append(view["domain"])
                 if mode == "unknown":
@@ -158,6 +219,28 @@ def flags(path, server, *, policy="activate-synthetic-if-passed", count=38, inpu
             "--activation-policy",policy,"--state-dir",path]
 
 
+class ProtectedFeedbackWire(unittest.TestCase):
+    def test_report_feedback_is_separate_from_f03_args_and_only_registered_owner(self):
+        args_schema = {"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7}},
+                       "required":["slot"],"additionalProperties":False}
+        env = {"view":{"domain":"parser", "tools":[
+            {"name":"parser.report_feedback","effect":"draft_mutation","input":args_schema},
+            {"name":"parser.get_feedback","effect":"read","input":args_schema}]}, "authoring":None}
+        action = {"action":"report_feedback","tool_id":"parser.report_feedback","args":{"slot":2},
+                  "feedback":{"problem":"Boundary case failed.","requested":"Supply an example."}}
+        self.assertEqual(_action(action,env),action)
+        self.assertEqual(_action({**action,"action":"tool"},env)["action"],"invalid")
+        bare = {k:v for k,v in action.items() if k != "feedback"}
+        self.assertEqual(_action(bare,env)["action"],"invalid")
+        self.assertEqual(_action({**action,"tool_id":"parser.get_feedback"},env)["action"],"invalid")
+        self.assertEqual(_action({**action,"tool_id":"taxonomy.report_feedback"},env)["action"],"invalid")
+        self.assertEqual(_action({**action,"args":{"slot":2,"problem":"Not a typed argument."}},env)["action"],"invalid")
+        self.assertEqual(_action({**action,"feedback":{"problem":"x"*181,"requested":"Supply an example."}},env)["action"],"invalid")
+        self.assertEqual(_action({**action,"feedback":{"problem":"Visit https://sample.invalid", "requested":"Inspect."}},env)["action"],"invalid")
+        self.assertEqual(_action({**action,"feedback":{"problem":"first\nsecond", "requested":"Inspect."}},env)["action"],"invalid")
+        self.assertEqual(_action({"action":"tool","tool_id":"parser.get_feedback","args":{"slot":2}},env)["action"],"tool")
+
+
 class LiveDefaults(unittest.TestCase):
     def test_included_plan_requires_exact_manual_owner_context_and_no_route_override(self):
         # A fixed nonexistent runtime is an independent stop BEFORE key lookup or
@@ -174,7 +257,8 @@ class LiveDefaults(unittest.TestCase):
             (base, {}, "config.rust_runtime_required"),
             (base, {"GITHUB_RUN_ATTEMPT":"2"}, "config.included_plan_not_authorized"),
             (base, {"ARES_INCLUDED_CHAT_CONFIRMED":"false"}, "config.included_plan_not_authorized"),
-            (base+["--endpoint","https://other.invalid/v1/chat/completions"], {}, "config.included_plan_not_authorized")]:
+            (base+["--endpoint","https://other.invalid/v1/chat/completions"], {}, "config.included_plan_not_authorized"),
+            (base+["--max-calls","37"], {}, "config.included_plan_limit_exceeded")]:
             rc,r,_ = cli(args, extra_env={**env, **changes})
             self.assertEqual((rc,r["reason"],r["http_attempts"]),(1,why,0),r)
 
@@ -249,8 +333,43 @@ class LiveHttpPath(unittest.TestCase):
         with TemporaryDirectory() as tmp, peer("skip_search") as server:
             code,r,_ = self.run_study(tmp,server)
             self.assertEqual((code,r["reason"],r["tasks"][0]["state"]),
-                             (1,"research.missing_tool_evidence","SUCCEEDED"),r)
+                             (1,"research.missing_tool_evidence","BLOCKED"),r)
+            self.assertEqual(r["tasks"][0]["finish_rejections"],2)
+            self.assertGreater(r["tasks"][0]["model_calls"],0)
+            self.assertIn("search",r["tasks"][0]["missing_phases"])
             self.assertEqual(r["published_rule_refs"],[])
+            self.assertFalse(r["activated"])
+
+    def test_normalization_missing_preview_or_late_search_recovers_inside_same_task(self):
+        for mode, slot, calls in (("normalizer_missing_preview",3,11), ("normalizer_late_search",4,13)):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp, peer(mode) as server:
+                code,r,_ = self.run_study(tmp,server)
+                self.assertEqual((code,r["status"]),(0,"verified_replay_and_reuse"),r)
+                n = r["tasks"][1]
+                self.assertEqual((n["domain"],n["state"],n["witness"]["slot"],n["model_calls"],n["finish_rejections"]),
+                                 ("normalization","SUCCEEDED",slot,calls,1),r)
+                self.assertEqual(server.domains.count("normalization"),calls)
+                self.assertEqual(r["accounting"]["unsettled_calls"],0)
+
+    def test_model_records_explicit_feedback_and_reads_it_under_own_scope_before_deferral(self):
+        with TemporaryDirectory() as tmp, peer("feedback_defer") as server:
+            code,r,_ = self.run_study(tmp,server)
+            task = r["tasks"][0]
+            self.assertEqual((code,task["state"],task["deferred"],r["http_attempts"]),
+                             (1,"WAIT_INPUT","insufficient_information",11),r)
+            self.assertEqual([a["tool"] for a in task["feedback"]],["parser.report_feedback"])
+            self.assertEqual(task["feedback"][0]["args"]["problem"],"controls_failed")
+            self.assertNotIn(EXPLICIT_FEEDBACK["problem"],json.dumps(r))
+            self.assertNotIn(EXPLICIT_FEEDBACK["requested"],json.dumps(r))
+            self.assertEqual(r["published_rule_refs"],[])
+            self.assertFalse(r["activated"])
+
+    def test_invalid_wire_after_semantic_finish_correction_still_stops(self):
+        with TemporaryDirectory() as tmp, peer("bad_after_finish") as server:
+            code,r,_ = self.run_study(tmp,server)
+            self.assertEqual((code,len(server.domains),r["tasks"][0]["state"]),(1,2,"BLOCKED"),r)
+            self.assertEqual(r["tasks"][0]["finish_rejections"],1)
+            self.assertEqual(r["tasks"][0]["reason"],"tool.invalid_arguments")
             self.assertFalse(r["activated"])
 
     def test_first_uncertain_http_is_not_retried_or_overwritten(self):
