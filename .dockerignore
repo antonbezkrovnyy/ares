@@ -29,6 +29,7 @@ runtime/target/
 !tests/**
 !scripts/
 !scripts/container-check.sh
+!scripts/stand-dashboard.sh
 **/__pycache__/
 **/*.pyc
 **/.env*

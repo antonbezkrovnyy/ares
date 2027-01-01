@@ -7,10 +7,61 @@ sh "$repo/scripts/check-stand-launcher.sh"
 umask 077
 tmp="$(mktemp -d)"
 d="$tmp/installation"
+dashboard_pid=""
+dashboard_name=""
+dashboard_project=""
+dashboard_cid="$tmp/dashboard.cid"
+dashboard_log="$tmp/dashboard-private.log"
+# The dashboard is not a Compose service. Tear down only the unique container
+# launched for this fresh synthetic project, never inspect env/credentials.
+dashboard_stop_named() {
+    [ -n "$dashboard_name" ] || return 0
+    info="$(timeout 10 docker container inspect "$dashboard_name" --format '{{.Id}} {{ index .Config.Labels "com.ares.dashboard.project" }}' 2>/dev/null || true)"
+    [ -n "$info" ] || return 0
+    set -- $info
+    [ "$#" -eq 2 ] && printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{64}$' &&
+        [ "$2" = "$dashboard_project" ] || { echo 'Unexpected dashboard identity; no stop attempted.' >&2; return 1; }
+    if [ -f "$dashboard_cid" ]; then
+        [ ! -L "$dashboard_cid" ] && [ "$(cat "$dashboard_cid")" = "$1" ] ||
+            { echo 'Dashboard container ID receipt mismatch; no stop attempted.' >&2; return 1; }
+    fi
+    timeout 20 docker stop --time 5 "$1" >/dev/null 2>&1 ||
+        ! docker container inspect "$1" >/dev/null 2>&1 ||
+        { echo 'Disposable dashboard stop failed.' >&2; return 1; }
+}
+stop_dashboard() {
+    [ -n "$dashboard_pid" ] || return 0
+    failed=0
+    dashboard_stop_named || failed=1
+    if kill -0 "$dashboard_pid" 2>/dev/null; then
+        kill -TERM "$dashboard_pid" 2>/dev/null || true
+        i=0
+        while kill -0 "$dashboard_pid" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+        if kill -0 "$dashboard_pid" 2>/dev/null; then kill -KILL "$dashboard_pid" 2>/dev/null || true; fi
+    fi
+    wait "$dashboard_pid" 2>/dev/null || true
+    dashboard_pid=""
+    # Also cover interruption between the daemon creating the named container
+    # and the CLI writing the receipt. Name was absent before launch, and the
+    # project is a newly allocated synthetic CI installation.
+    dashboard_stop_named || failed=1
+    i=0
+    while timeout 5 docker container inspect "$dashboard_name" >/dev/null 2>&1 && [ "$i" -lt 10 ]; do
+        sleep 0.2; i=$((i+1))
+    done
+    if timeout 5 docker container inspect "$dashboard_name" >/dev/null 2>&1; then
+        echo 'Disposable dashboard is still present; no broad cleanup attempted.' >&2
+        failed=1
+    fi
+    [ "$failed" -eq 0 ] || return 1
+    dashboard_name=""
+    rm -f "$dashboard_cid" "$dashboard_log"
+}
 stand() { action="$1"; shift; sh "$repo/scripts/stand.sh" "$action" "$d" "$@"; }
 cleanup() {
     status=$?
     trap - EXIT HUP INT TERM
+    stop_dashboard || status=1
     if [ -f "$d/stand.env" ]; then
         project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' "$d/stand.env")"
         password="$(sed -n '2s/^ARES_STAND_NATS_PASSWORD=//p' "$d/stand.env")"
@@ -59,6 +110,58 @@ pending=read("pending.json")
 assert len(pending["pending"])==2 and all(x["status"]=="awaiting_plan" and x["task_ref"] is None for x in pending["pending"])
 assert read("broker.json")["failed"]==0  # actual authentication/JetStream stream; task outbox may be empty
 PY
+
+# Read-only dashboard over the exact already provisioned native stand. The
+# access capability remains only in a private foreground output file and in
+# this request process; never echo its URL or the app response.
+dashboard_project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' "$d/stand.env")"
+printf '%s\n' "$dashboard_project" | grep -Eq '^ares-stand-[0-9a-f]{16}$'
+port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+dashboard_name="$dashboard_project-dashboard-$port"
+if docker container inspect "$dashboard_name" >/dev/null 2>&1; then
+    echo 'Disposable dashboard name already exists; refusing launch.' >&2; exit 1
+fi
+sh "$repo/scripts/stand-dashboard.sh" "$d" "$port" --cidfile "$dashboard_cid" >"$dashboard_log" 2>&1 &
+dashboard_pid=$!
+python3 - "$dashboard_log" "$port" "$first" <<'PYDASH'
+import http.client,json,re,sys,time
+from pathlib import Path
+log,port,bundle=Path(sys.argv[1]),int(sys.argv[2]),sys.argv[3]
+deadline=time.monotonic()+40
+token=None
+pattern=re.compile(r"^http://127\.0\.0\.1:"+str(port)+r"/#([A-Za-z0-9_-]{43})$",re.MULTILINE)
+while time.monotonic()<deadline:
+    if log.is_file() and log.stat().st_size<=65536:
+        match=pattern.search(log.read_text(errors="replace"))
+        if match:
+            token=match.group(1);break
+    time.sleep(.25)
+if token is None:raise SystemExit("Dashboard did not produce a private local launch receipt.")
+def read(token=None):
+    con=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+    try:
+        con.request("GET","/api/snapshot",headers={} if token is None else {"Authorization":"Bearer "+token})
+        response=con.getresponse();raw=response.read(1024*1024+1)
+        return response.status,dict(response.getheaders()),raw
+    finally:con.close()
+try:
+    no_token,_,_=read()
+    status,headers,raw=read(token)
+    s=json.loads(raw)["snapshot"]; detail=s["dashboard_details"]
+    assert no_token==403 and status==200
+    assert headers["Cache-Control"]=="no-store" and "Access-Control-Allow-Origin" not in headers
+    assert s["source"]=="synthetic.audit" and s["runtime"]["accepted_observations"]==3
+    assert s["runtime"]["latest_outcomes"]["complete"]==1 and s["runtime"]["latest_outcomes"]["unknown_format"]==2
+    assert s["feedback"]["occurrences"]["awaiting_plan"]==2
+    assert s["bundle"]["active"]["bundle_id"]==bundle and s["bundle"]["executable"]=="matches_config"
+    assert s["external_observations"]["nats"]=="not_probed" and detail["active_versions"]["available"]
+    assert len(detail["recent_observations"]["rows"])==3 and len(detail["recent_noncomplete"]["rows"])==2
+    assert all(x not in raw for x in (b"stand-kv-actor",b"stand-json-actor",b"synthetic-unstructured",token.encode()))
+except Exception:
+    raise SystemExit("Read-only dashboard acceptance did not match the actual stand.") from None
+print("Dashboard acceptance: authenticated loopback, 3 actual observations (1 complete / 2 unknown), 2 awaiting plans; no raw or capability displayed.")
+PYDASH
+stop_dashboard
 
 # A new operator invocation and restarted real broker reuse the same volumes.
 stand stop

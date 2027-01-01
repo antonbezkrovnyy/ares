@@ -1,0 +1,215 @@
+"""Static local dashboard assets. No CDN, remote fonts, inline scripts or mock state."""
+HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARES · Stand observer</title><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script></head>
+<body><header class="top"><div class="brand"><span class="mark" aria-hidden="true">A</span><div><strong>ARES</strong><small>STAND OBSERVER</small></div></div><div class="top-right"><span class="badge">OWNER LOCAL · READ ONLY</span><button id="refresh" type="button">Refresh</button></div></header>
+<main><section class="hero"><div><p class="eyebrow">OPERATIONS / LOCAL STAND</p><h1>Pipeline &amp; research</h1><p class="sub" id="identity">Waiting for an authorized local snapshot.</p></div><div id="status" role="status" class="status pending">Awaiting access</div></section>
+<div id="notice" role="status" class="notice">Open the private owner-local URL printed by the dashboard command. No data is loaded until access is verified.</div>
+<div id="content" hidden>
+<section aria-labelledby="overview-title"><h2 id="overview-title" class="visually-hidden">Overview</h2><div class="kpis" id="kpis"></div></section>
+<section class="grid split"><article class="panel"><div class="panel-head"><h2>Runtime outcomes</h2><span class="tag">LATEST OBSERVATION STATE</span></div><p class="hint">Observed terminal and pending outcomes, not inferred per-stage throughput.</p><div id="outcomes"></div></article>
+<article class="panel"><div class="panel-head"><h2>Agent work</h2><span class="tag">SCOPED CONTROL STATE</span></div><p class="hint">All F02 tasks in the installation / tenant / environment. No model request is initiated by this dashboard.</p><div id="agents"></div></article></section>
+<section class="grid split"><article class="panel"><div class="panel-head"><h2>Unknowns &amp; other failures</h2><span class="tag">RETAINED METADATA ONLY</span></div><div id="failures"></div></article>
+<article class="panel"><div class="panel-head"><h2>Runtime → research feedback</h2><span class="tag">DURABLE K06 RECEIPTS</span></div><div id="feedback-summary"></div><div id="feedback"></div></article></section>
+<section class="panel"><div class="panel-head"><h2>Recent observations</h2><span class="tag">SOURCE SCOPED</span></div><div id="observations"></div></section>
+<section class="panel"><div class="panel-head"><h2>Recent agent tasks</h2><span class="tag">TASK / CHECKPOINT</span></div><p class="hint">Checkpoint call counters describe the latest recorded checkpoint of each task, not all-time costs or actual provider calls.</p><div id="tasks"></div></section>
+<section class="grid split"><article class="panel"><div class="panel-head"><h2>Active knowledge</h2><span class="tag">EXACT BUNDLE PINS</span></div><div id="bundle"></div><div id="versions"></div></article>
+<article class="panel"><div class="panel-head"><h2>Observed health</h2><span class="tag">NOT A LIVE SERVICE PROBE</span></div><p class="hint">Observed executable and admitted metadata are distinct from service liveness/readiness.</p><div id="services"></div></article></section>
+<section class="grid split"><article class="panel"><div class="panel-head"><h2>Storage &amp; delivery</h2><span class="tag">DURABLE RECEIPTS</span></div><div id="storage"></div><div id="delivery"></div></article>
+<article class="panel"><div class="panel-head"><h2>Model &amp; tool accounting</h2><span class="tag">CONFIRMED VS RESERVED</span></div><div id="models"></div><div id="steps"></div></article></section>
+</div><footer>ARES V2 · Owner-local read-only snapshot. No raw event content, prompts, credentials, private tool feedback or hidden traces are displayed. No control action or external probe is performed.</footer></main></body></html>"""
+
+CSS = """
+:root {color-scheme:light;--ink:#172438;--muted:#52647a;--line:#dfe6ed;--paper:#f3f6f9;--panel:#fff;--nav:#10233b;--teal:#007c7b;--blue:#245f9a;--amber:#9a5812;--rose:#9b3348;--radius:14px;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.5;font-size:14px;}
+*{box-sizing:border-box} body{margin:0;background:var(--paper);color:var(--ink)}button{font:inherit}button:focus-visible{outline:3px solid #7ed0d0;outline-offset:3px}.top{background:var(--nav);color:white;display:flex;justify-content:space-between;align-items:center;padding:14px clamp(18px,5vw,70px);gap:12px}.brand{display:flex;align-items:center;gap:12px}.brand strong{font-size:19px;letter-spacing:.14em;display:block;line-height:1.2}.brand small{color:#bbccdf;font-size:10px;letter-spacing:.14em;font-weight:700}.mark{border:1px solid #6bbbbb;color:#75dddd;background:#153a4b;border-radius:10px;font-weight:800;font-size:24px;width:41px;height:41px;display:grid;place-items:center}.top-right{display:flex;align-items:center;gap:13px}.badge{font-size:11px;letter-spacing:.06em;color:#b7d8df;font-weight:700}.top button{border:1px solid #617b98;border-radius:8px;color:white;background:#1c3855;padding:8px 14px;cursor:pointer}.top button:hover{background:#2a4d6c}.top button:disabled{opacity:.6;cursor:wait}
+main{max-width:1560px;margin:auto;padding:28px clamp(16px,4vw,60px)}.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}.eyebrow{font-size:11px;letter-spacing:.13em;color:var(--teal);font-weight:800;margin:0 0 5px}h1{font-size:clamp(27px,3.3vw,39px);letter-spacing:-.045em;line-height:1.14;margin:0 0 5px}.sub{color:var(--muted);margin:0;overflow-wrap:anywhere}.status{border-radius:999px;white-space:normal;padding:7px 13px;font-size:12px;line-height:1.3;font-weight:700;border:1px solid #c6d1dc;color:var(--muted);background:#fff}.status.good{color:#006764;border-color:#b6dbd9;background:#e9f7f5}.status.warn{color:#8a4d0b;border-color:#ebcfad;background:#fff5e8}.notice{border:1px solid #cce0eb;background:#edf6fa;padding:13px 16px;border-radius:10px;color:#2a526c;margin:0 0 20px}.notice.warning{border-color:#eccda6;background:#fff5e8;color:#815022}.notice[hidden],[hidden]{display:none!important}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:20px}.kpi,.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 2px 6px rgba(22,40,63,.035)}.kpi{padding:15px;min-height:115px}.kpi .label{font-size:12px;color:var(--muted);font-weight:650}.kpi .value{font-size:clamp(23px,3vw,32px);font-variant-numeric:tabular-nums;font-weight:760;letter-spacing:-.04em;line-height:1.2;margin:7px 0 4px;overflow-wrap:anywhere}.kpi .caption{font-size:11px;color:var(--muted);line-height:1.4}.kpi.risk .value{color:var(--amber)}.kpi.ok .value{color:var(--teal)}
+.grid{display:grid;gap:16px;margin-bottom:16px}.grid.split{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:18px;min-width:0;margin-bottom:16px}.grid .panel{margin:0}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}.panel h2{font-size:18px;line-height:1.3;letter-spacing:-.02em;margin:0}.tag{font-size:9px;letter-spacing:.09em;font-weight:750;color:#627487;background:#edf2f7;padding:5px 8px;border-radius:5px;white-space:nowrap}.hint{font-size:12px;color:var(--muted);margin:4px 0 14px}.panel h3{font-size:13px;margin:17px 0 7px;color:#304b63}.empty{color:var(--muted);padding:12px 0;font-size:13px}
+.bar-row{display:grid;grid-template-columns:minmax(126px,1fr) minmax(65px,2fr) 48px;align-items:center;gap:14px;padding:6px 0;font-size:12px}.bar-row .label{overflow-wrap:anywhere}.count{text-align:right;font-variant-numeric:tabular-nums;font-weight:720}meter{width:100%;height:7px;appearance:none}meter::-webkit-meter-bar{background:#e7edf2;border:0;border-radius:8px}meter::-webkit-meter-optimum-value,meter::-webkit-meter-suboptimum-value,meter::-webkit-meter-even-less-good-value{background:#3b89aa;border-radius:8px}meter.good::-webkit-meter-optimum-value{background:#008782}meter.warn::-webkit-meter-optimum-value{background:#d39341}
+.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}.metric{border:1px solid var(--line);border-radius:8px;padding:9px 11px;min-width:0;background:#fafcfd}.metric .label{display:block;font-size:11px;color:var(--muted)}.metric .value{display:block;font-size:17px;font-weight:690;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.metric .small{font-size:12px;font-weight:580}.table-wrap{overflow:auto;max-height:490px;scrollbar-width:thin;border:1px solid var(--line);border-radius:9px;margin:10px 0 6px}.table-wrap table{border-collapse:collapse;width:100%;font-size:12px;text-align:left;white-space:normal}.table-wrap th{position:sticky;top:0;background:#f2f6f8;font-weight:700;color:#425c70;padding:9px 10px;z-index:1;text-align:left;border-bottom:1px solid var(--line)}.table-wrap td{padding:9px 10px;vertical-align:top;font-variant-numeric:tabular-nums;border-top:1px solid #edf1f4;overflow-wrap:anywhere}.table-wrap tbody tr:hover{background:#f7fafb}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:#375d76;word-break:break-all}.pill{display:inline-block;border-radius:6px;padding:3px 6px;font-size:11px;font-weight:700;background:#eef2f7;color:#52657c;line-height:1.25;overflow-wrap:anywhere}.pill.good{background:#e5f4f1;color:#006c65}.pill.warn{background:#fff2dc;color:#975611}.pill.bad{background:#fbe9eb;color:#922c3f}
+.meta-line{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #edf2f5;padding:7px 0;font-size:12px}.meta-line>span:first-child{color:var(--muted);flex:1}.meta-line>span:last-child{text-align:right;overflow-wrap:anywhere;font-weight:650;min-width:0}.muted{color:var(--muted)}.stale .panel,.stale .kpi{opacity:.75}footer{font-size:11px;color:#617589;padding:10px 0 18px;border-top:1px solid var(--line);margin:22px 0 0}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:1050px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.grid.split{grid-template-columns:1fr}}@media(max-width:600px){.top{padding:13px 16px}.hero{align-items:flex-start;flex-direction:column}.badge{display:none}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:13px}.bar-row{grid-template-columns:minmax(100px,1fr) 75px 38px;gap:7px}}
+"""
+
+JS = r"""
+"use strict";
+const $ = id => document.getElementById(id);
+const cell = (value,cls) => {const e=document.createElement("span");if(cls)e.className=cls;e.textContent=value===null||value===undefined?"—":String(value);return e;};
+const elem = (tag,cls,text) => {const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;};
+const empty = id => {const e=$(id);e.replaceChildren();return e;};
+const text = (id,value) => {$(id).textContent=String(value);};
+const n = x => Number.isSafeInteger(x)&&x>=0?x:null;
+const fmt = x => x===null||x===undefined?"—":typeof x==="number"?x.toLocaleString():String(x);
+const bytes = x => {if(n(x)===null)return "—";if(x<1024)return fmt(x)+" B";if(x<1048576)return (x/1024).toFixed(1)+" KiB";return (x/1048576).toFixed(1)+" MiB";};
+const time = x => {if(n(x)===null)return "—";const d=new Date(x*1000);return Number.isFinite(d.getTime())?d.toISOString().replace("T"," ").replace(".000Z"," UTC"):"—";};
+const label = x => x===null||x===undefined?"—":String(x).replaceAll("_"," ");
+const entries = x => x&&typeof x==="object"&&!Array.isArray(x)?Object.entries(x):[];
+function total(o){return entries(o).reduce((s,[,v])=>s+(n(v)??0),0);}
+function short(v){return typeof v==="string"&&v.length>16?v.slice(0,8)+"…"+v.slice(-4):v??"—";}
+function mono(v){const e=cell(short(v),"mono");if(typeof v==="string")e.title=v;return e;}
+function pill(v){
+  const s=String(v??"unavailable");
+  const good=["complete","SUCCEEDED","resolved","confirmed","settled","matching","matches_config","local_metadata_consistent"];
+  const bad=["FAILED","REJECTED","runtime_failure","parser_error","normalization_error","taxonomy_error","ambiguous_parser","binary_mismatch"];
+  const warn=["unknown_format","awaiting_plan","open","BLOCKED","WAIT_INPUT","WAIT_DEPENDENCY","WAIT_RESOURCE","WAIT_RETRY","unknown","pending"];
+  return cell(label(s),"pill"+(good.includes(s)?" good":bad.includes(s)?" bad":warn.includes(s)?" warn":""));
+}
+function unavailable(target,reason){target.append(elem("p","empty","Unavailable"+(reason?": "+label(reason):"")));}
+function metric(target,name,value,small=false){const e=elem("div","metric");e.append(elem("span","label",name),elem("span",small?"value small":"value",fmt(value)));target.append(e);}
+function kpi(target,name,value,caption,cls=""){const e=elem("article","kpi "+cls);e.append(elem("div","label",name),elem("div","value",fmt(value)),elem("div","caption",caption));target.append(e);}
+function meta(target,k,v){const e=elem("div","meta-line");e.append(cell(k),v instanceof Node?v:cell(v));target.append(e);}
+function heading(target,v){target.append(elem("h3",null,v));}
+function table(target,heads,rows,detail){
+  if(detail&&detail.available!==true){unavailable(target,detail.reason);return;}
+  if(!Array.isArray(rows)||rows.length===0){target.append(elem("p","empty","No recorded rows."));return;}
+  const wrap=elem("div","table-wrap"), t=elem("table"), h=elem("thead"), hr=elem("tr"), b=elem("tbody");
+  for(const col of heads)hr.append(elem("th",null,col));h.append(hr);t.append(h);
+  for(const row of rows){const tr=elem("tr");for(const value of row){const td=elem("td");td.append(value instanceof Node?value:cell(value));tr.append(td);}b.append(tr);}
+  t.append(b);wrap.append(t);target.append(wrap);
+  if(detail&&detail.more===true)target.append(elem("p","hint","Showing "+rows.length+" most recent/ordered rows; more are recorded."));
+}
+function metricGrid(target,pairs){const g=elem("div","metrics");for(const [k,v,s] of pairs)metric(g,k,v,s);target.append(g);}
+function outcomes(target,buckets,tot){
+  for(const [k,v] of entries(buckets)){
+    if(n(v)===null||v===0&&k==="other")continue;
+    const r=elem("div","bar-row"), m=elem("meter",k==="complete"?"good":k==="unknown_format"?"warn":"");
+    m.min=0;m.max=Math.max(1,tot);m.value=Math.min(v,m.max);m.setAttribute("aria-label",label(k)+" "+fmt(v));
+    r.append(elem("span","label",label(k)),m,elem("span","count",fmt(v)));target.append(r);
+  }
+}
+function rows(d){return d&&d.available===true&&Array.isArray(d.rows)?d.rows:[];}
+let token=null,busy=false,last=null;
+function getToken(){
+  const fragment=location.hash.slice(1);
+  try{
+    if(/^[A-Za-z0-9_-]{43}$/.test(fragment)){sessionStorage.setItem("ares-dashboard-access",fragment);token=fragment;}
+    else token=sessionStorage.getItem("ares-dashboard-access");
+    if(location.hash)history.replaceState(null,"",location.pathname);
+  }catch(_){token=/^[A-Za-z0-9_-]{43}$/.test(fragment)?fragment:null;}
+  if(!/^[A-Za-z0-9_-]{43}$/.test(token??""))token=null;
+}
+function render(s){
+  const r=s.runtime,c=s.control,fb=s.feedback,b=s.bundle,ma=s.model_accounting,d=s.dashboard_details??{};
+  const source=s.source??"—";
+  text("identity","Source: "+source+"  ·  Tenant: "+short(s.scope?.tenant_id)+"  ·  Environment: "+short(s.scope?.environment_id));
+  const k=empty("kpis"),latest=r.latest_outcomes??{},failed=total(latest)-(n(latest.complete)??0)-(n(latest.received)??0);
+  kpi(k,"Accepted observations",r.accepted_observations,"Durable unique observations");
+  kpi(k,"Complete",latest.complete,"Latest outcome","ok");
+  kpi(k,"Non-complete",Math.max(0,failed),"Latest failures / unknowns","risk");
+  kpi(k,"Agent tasks",total(c.task_states),"Scope-wide recorded tasks");
+  kpi(k,"Retained buffer",bytes(r.buffer.physically_retained_bytes),fmt(r.buffer.physically_retained_count)+" observations");
+  kpi(k,"Model calls",ma.available?ma.calls:null,ma.available?fmt(ma.unsettled_calls)+" unsettled":"Accounting unavailable");
+  outcomes(empty("outcomes"),latest,r.accepted_observations??0);
+  const agents=empty("agents");
+  table(agents,["Owner","Recorded","Active / waiting","Succeeded","Failed / rejected / cancelled"],entries(c.task_states_by_domain).map(([domain,states])=>{
+    const terminals=(n(states.SUCCEEDED)??0)+(n(states.FAILED)??0)+(n(states.REJECTED)??0)+(n(states.CANCELLED)??0);
+    return [label(domain),fmt(total(states)),fmt(Math.max(0,total(states)-terminals)),fmt(states.SUCCEEDED),fmt(terminals-(n(states.SUCCEEDED)??0))];}));
+  heading(agents,"Current task states");outcomes(agents,c.task_states,total(c.task_states));
+  if(total(c.waiting_or_terminal_failure_reasons)>0){
+    heading(agents,"Recorded waiting / failure reasons");
+    for(const [reason,count] of entries(c.waiting_or_terminal_failure_reasons))if(n(count)>0)meta(agents,label(reason),fmt(count));
+  }
+  const obHeads=["Observation","Received","Outcome","Attempt","Retention","Bytes","Bundle"];
+  const obRows=arr=>arr.map(x=>[mono(x.observation_id),time(x.received_at_epoch),pill(x.outcome),fmt(x.active_attempt),
+    label(x.availability)+(x.recoverable_by_retention===false?" / not recoverable":""),bytes(x.size_bytes),mono(x.bundle_id)]);
+  table(empty("observations"),obHeads,obRows(rows(d.recent_observations)),d.recent_observations);
+  table(empty("failures"),obHeads,obRows(rows(d.recent_noncomplete)),d.recent_noncomplete);
+  const fbs=empty("feedback-summary");
+  if(fb.available){
+    metricGrid(fbs,[["Journal entries",fb.failure_journal_entries],["Not yet consumed",fb.unconsumed_failure_journal_entries]]);
+    outcomes(fbs,fb.occurrences,total(fb.occurrences));
+  }else unavailable(fbs,fb.reason);
+  table(empty("feedback"),["Observation","Attempt","Outcome","Owner","State","Task"],
+    rows(d.recent_feedback).map(x=>[mono(x.observation_id),fmt(x.attempt),pill(x.outcome),label(x.owner_domain),pill(x.status),mono(x.task_id)]),d.recent_feedback);
+  table(empty("tasks"),["Task","Owner / kind","State","Reason","Last update","Checkpoint model / tool"],
+    rows(d.recent_tasks).map(x=>[mono(x.task_id),label(x.domain)+" / "+label(x.kind),pill(x.state),label(x.reason),
+      x.updated_at??"—",fmt(x.checkpoint_model_calls)+" / "+fmt(x.checkpoint_tool_calls)]),d.recent_tasks);
+  const bs=empty("bundle");
+  if(b.active){
+    meta(bs,"Bundle",mono(b.active.bundle_id));meta(bs,"Artifact",mono(b.active.artifact_digest));
+    meta(bs,"Runtime version",fmt(b.active.runtime_version));meta(bs,"Recorded gate receipt",b.active.gate_receipt_passed?"Passed":"Unavailable");
+    meta(bs,"Frozen example receipt",b.active.frozen_suite_record_present?"Present":"Unavailable");
+    metricGrid(bs,entries(b.active.gate_passed_examples_by_category).map(([x,y])=>[label(x)+" controls",y]));
+  }else unavailable(bs,b.readiness);
+  const vv=empty("versions");
+  if(d.active_versions?.available){
+    for(const group of ["parsers","normalizers","taxonomies","parser_components","module_definitions"]){
+      const g=d.active_versions.groups?.[group];
+      if(!g||g.total===0)continue;
+      heading(vv,label(group)+" · "+fmt(g.total));
+      table(vv,["ID","Version","Native digest"],rows(g).map(x=>[x.id??"—",x.version??"—",mono(x.digest)]),g);
+    }
+  }else unavailable(vv,d.active_versions?.reason);
+  const sv=empty("services");
+  meta(sv,"Rust executable content",pill(b.executable));
+  meta(sv,"Active bundle metadata",pill(b.readiness));
+  meta(sv,"Runtime live process",label(s.external_observations.runtime_process));
+  meta(sv,"Native gate reexecution",label(b.gate_reexecution));
+  meta(sv,"NATS broker",label(s.external_observations.nats));
+  meta(sv,"Temporal service",label(s.external_observations.temporal));
+  meta(sv,"Model provider reachability",label(s.external_observations.provider));
+  meta(sv,"Source delivery measurement",label(s.external_observations.source_delivery));
+  meta(sv,"Distributed health",label(s.external_observations.distributed_health));
+  sv.append(elem("p","hint","No current network or process probe. Published outbox receipts below are historical delivery evidence, not current broker readiness."));
+  const st=empty("storage"),cap=s.configured_capacity,buf=r.buffer;
+  metricGrid(st,[["Buffer physically retained",bytes(buf.physically_retained_bytes),true],
+    ["Recoverable by retention",bytes(buf.recoverable_by_retention_bytes),true],
+    ["Expired, not swept",buf.expired_unswept_count],["Recorded receive backlog",r.backlog.recorded_received_pending],
+    ["Configured source count",cap.source_buffer_count],["Configured source bytes",bytes(cap.source_buffer_bytes),true]]);
+  meta(st,"Configured retention TTL",fmt(cap.ttl_seconds)+" sec");
+  meta(st,"Replays",fmt(r.replay_attempts));meta(st,"Duplicate deliveries",fmt(r.accepted_duplicate_deliveries));
+  const de=empty("delivery");heading(de,"Control outbox");metricGrid(de,[["Published receipts",c.outbox.published_receipts],["Pending broker wire",c.outbox.pending_wire],
+    ["Pending internal",c.outbox.pending_internal],["Export confirmed interpretations",r.export.confirmed_current_interpretations],
+    ["Export unconfirmed interpretations",r.export.unconfirmed_current_interpretations]]);
+  const mo=empty("models");
+  if(ma.available){
+    metricGrid(mo,[["Ledger calls",ma.calls],["Unsettled calls",ma.unsettled_calls],["Known settled input tokens",ma.known_settled_input_tokens],
+      ["Known settled output tokens",ma.known_settled_output_tokens],["Outstanding max input tokens",ma.outstanding_reserved_input_tokens],["Outstanding max output tokens",ma.outstanding_reserved_output_tokens]]);
+    meta(mo,"Actual totals",ma.accounting_complete?"All accounted":"Uncertain / incomplete");
+    if(Array.isArray(ma.costs_by_payer_currency)&&ma.costs_by_payer_currency.length)
+       table(mo,["Payer / currency","Settled","Outstanding max","Actual"],
+       ma.costs_by_payer_currency.map(x=>[label(x.payer)+" / "+x.currency,fmt(x.known_settled),fmt(x.outstanding_max_reserved),fmt(x.actual)]));
+    outcomes(mo,ma.call_states,ma.calls??0);
+  }else unavailable(mo,ma.reason);
+  const steps=empty("steps");heading(steps,"Recorded F03 tool effects");
+  if(d.tool_effects?.available)outcomes(steps,d.tool_effects.counts,total(d.tool_effects.counts));
+  else unavailable(steps,d.tool_effects?.reason);
+  heading(steps,"Durable F02 steps");
+  if(d.step_counts?.available){
+    table(steps,["Kind","Planned","Running","Settled","Unknown"],
+      entries(d.step_counts.by_kind).map(([kind,m])=>[label(kind),fmt(m.planned),fmt(m.running),fmt(m.settled),fmt(m.unknown)]));
+  }else unavailable(steps,d.step_counts?.reason);
+  steps.append(elem("p","hint","Private owner tool feedback and narrative traces are not read by this console."));
+}
+function state(kind,message,detail){
+  const status=$("status"), notice=$("notice"),content=$("content");
+  status.className="status "+kind;status.textContent=message;
+  notice.hidden=false;notice.className="notice"+(kind==="warn"?" warning":"");notice.textContent=detail;
+  content.classList.toggle("stale",kind==="warn"&&last!==null);
+}
+async function refresh(){
+  if(busy||!token)return;
+  busy=true;$("refresh").disabled=true;
+  try{
+    const response=await fetch("/api/snapshot",{headers:{"Authorization":"Bearer "+token},cache:"no-store",
+      credentials:"omit",referrerPolicy:"no-referrer",mode:"same-origin",signal:AbortSignal.timeout(8000)});
+    const body=await response.json();
+    if(response.status===403){
+      try{sessionStorage.removeItem("ares-dashboard-access");}catch(_){}
+      token=null;last=null;$("content").hidden=true;text("identity","No authorized snapshot.");
+      state("warn","Access unavailable","Owner capability rejected or stand identity changed. Restart the local console and use its private link.");
+    }else if(!response.ok||body.available!==true){
+      state("warn","Snapshot unavailable",(last?"Showing stale data from "+time(last.observed_at_epoch)+". ":"")+
+        "Current read: "+label(body.reason??"unavailable")+". No state was inferred.");
+    }else{
+      render(body.snapshot);last=body.snapshot;$("content").hidden=false;
+      state("good","Snapshot observed", "Read at "+time(last.observed_at_epoch)+". Auto-refresh every 5 seconds; no control actions or live service probes.");
+    }
+  }catch(_){
+    state("warn","Snapshot unavailable",last?"Showing stale data from "+time(last.observed_at_epoch)+". Local snapshot could not be read.":"No snapshot could be read; nothing is inferred.");
+  }finally{busy=false;$("refresh").disabled=false;}
+}
+getToken();$("refresh").addEventListener("click",refresh);
+if(token){refresh();setInterval(refresh,5000);}
+else{$("refresh").disabled=true;state("pending","Awaiting access","Open the private owner-local URL printed by the dashboard command. No data is loaded until access is verified.");}
+"""

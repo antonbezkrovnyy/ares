@@ -88,12 +88,13 @@ def _read_json(path, max_bytes=2*1024*1024, *, private=False):
         raise StandError("stand.invalid_json") from None
 
 
-def _lock(root, *, create=False):
+def _lock(root, *, create=False, writable=True):
     try:
         import fcntl
     except ImportError:
         raise StandError("stand.local_lock_unsupported") from None
-    fd=_owned_file(root/".operator.lock",create=create)
+    _need(not create or writable,"stand.local_lock_unsupported")
+    fd=_owned_file(root/".operator.lock",create=create,writable=writable)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         return fd

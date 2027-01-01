@@ -234,13 +234,17 @@ def _bundle(db,key,source,binary):
         "frozen_suite_record_present":suite},"readiness":"frozen_suite_record_missing" if not suite else
         "local_metadata_consistent" if binary=="matches_config" else binary}
 
-def snapshot(root,*,runtime_binary=None,now=None):
+def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_identity=None):
     from .runtime_stand import _private_dir,_lock,_read_json,_decode_config,_binary_digest,CONFIG,discover_runtime,StandError
-    root=_private_dir(Path(root));fd=_lock(root)
+    root=_private_dir(Path(root));fd=_lock(root,writable=False)
     try:
         at=int(time.time()) if now is None else now
         if type(at) is not int or at<0:raise ObservationError("observe.invalid_clock")
-        scope,source,_,policy,digest=_decode_config(_read_json(root/CONFIG,32*1024,private=True))
+        scope,source,operator,policy,digest=_decode_config(_read_json(root/CONFIG,32*1024,private=True))
+        # Optional pin for a long-lived read-only local admin console. Every
+        # observation reauthorizes the same private root and exact identity.
+        if expected_identity is not None and expected_identity!={"scope":scope,"source":source,"operator_id":operator}:
+            raise ObservationError("observe.scope_changed")
         sb=canonical_json(scope);key=sb.decode();binary=discover_runtime(runtime_binary);binary_state="binary_unavailable"
         if binary is not None and binary.is_file() and os.access(binary,os.X_OK):
             try:binary_state="matches_config" if _binary_digest(binary)==digest else "binary_mismatch"
@@ -260,6 +264,9 @@ def snapshot(root,*,runtime_binary=None,now=None):
                 "model_accounting":accounting,"bundle":_bundle(bundles,key,source,binary_state),
                 "external_observations":{"source_delivery":"not_measured","nats":"not_probed","temporal":"not_probed",
                   "runtime_process":"not_probed","provider":"not_probed","distributed_health":"unavailable"}}
+            if details_limit is not None:
+                from .stand_dashboard_data import dashboard_details
+                result["dashboard_details"]=dashboard_details(runtime,state,bundles,sb,key,source,at,result["bundle"],limit=details_limit)
             canonical_json(result);return result
     except (StandError,ObservationError):raise
     except Exception:raise ObservationError("observe.unavailable") from None

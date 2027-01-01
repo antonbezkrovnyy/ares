@@ -28,6 +28,7 @@ COPY deploy/trace-public.pem ./deploy/trace-public.pem
 COPY .github/workflows/study-live.yml ./.github/workflows/study-live.yml
 COPY tests ./tests
 COPY scripts/container-check.sh ./scripts/container-check.sh
+COPY scripts/stand-dashboard.sh ./scripts/stand-dashboard.sh
 RUN install -d -m 0700 -o 65532 -g 65532 /var/lib/ares
 USER 65532:65532
 CMD ["sh", "/opt/ares/scripts/container-check.sh"]
