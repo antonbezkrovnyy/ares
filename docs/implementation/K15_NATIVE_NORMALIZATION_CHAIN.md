@@ -17,9 +17,10 @@ boundary controls, training applicability, and exact step lineage. The
 existing owner profile workbench reads the exact source profile, checks,
 and deterministically stages a native candidate, never publishes. A separate
 trusted publisher reruns the independent gate and exact dependency lowering.
-A novel chain profile is created via trusted owner API; the finite model
-asset authoring schema remains single primitive, not an arbitrary graph or
-an unapproved chain proposal.
+A trusted owner can create an exact chain profile directly. The protected
+bounded model-selected chain profile workbench is specified in
+[K15_CHAIN_AUTHORING.md](K15_CHAIN_AUTHORING.md); it is not arbitrary graph
+or unapproved chain execution.
 
 The closed native rule `ares.normalization/1.1.0` embeds exact component and
 dictionary release identities, fully materialized parameters/mapping, owner

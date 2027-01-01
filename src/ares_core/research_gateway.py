@@ -28,7 +28,8 @@ from .llm_provider import (OpenAIProposalProvider, ProviderConfig, ProposalError
 from .orchestration import GatewayDecisionAdapter
 from .research_material import CATEGORY, MAX_RESULT_BYTES, OWNERS, ResearchMaterial
 from .normalization_asset_wire import (ASSET_FORMATS, TASK_KIND as _ASSET_TASK_KIND,
-    TOOL_EFFECTS as _ASSET_TOOL_EFFECTS, TOOL_HELP as _ASSET_TOOL_HELP, INSTRUCTIONS as _ASSET_INSTRUCTIONS,
+    tool_effects as _asset_tool_effects, TOOL_HELP as _ASSET_TOOL_HELP, INSTRUCTIONS as _ASSET_INSTRUCTIONS,
+    CHAIN_PROFILE_FORMAT, CHAIN_INSTRUCTIONS as _CHAIN_INSTRUCTIONS,
     checked_context as _checked_asset_context, asset_response_schema, materialize_asset, asset_to_wire)
 from . import parser_asset_wire as _parser_asset
 from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
@@ -192,7 +193,7 @@ def _tool_in_format(name, effect, selected):
     if selected in PARSER_ASSET_FORMATS:return _parser_asset.EFFECTS(selected).get(name)==effect
     if selected == TAXONOMY_MODULE_FORMAT:
         return _MODULE_TOOL_EFFECTS.get(name) == effect
-    if selected in ASSET_FORMATS:return _ASSET_TOOL_EFFECTS.get(name)==effect
+    if selected in ASSET_FORMATS:return _asset_tool_effects(selected).get(name)==effect
     if selected == TAXONOMY_CLASS_FORMAT:return _CLASS_TOOL_EFFECTS.get(name)==effect
     return not name.startswith(("taxonomy.module.","taxonomy.class.","normalization.asset.","parser.component.","parser.graph."))
 
@@ -363,7 +364,7 @@ def _context_metadata(owner, task_id, supplied):
         from .normalization_asset_research import NormalizationAssetResearch
         require(type(owner) is NormalizationAssetResearch and advertised==selected and type(actual) is dict and actual==raw
                 and owner.descriptor.task_types==(_ASSET_TASK_KIND,)
-                and {t.tool_id:t.effect_class for t in owner.descriptor.tools}==_ASSET_TOOL_EFFECTS,"schema.unsupported")
+                and {t.tool_id:t.effect_class for t in owner.descriptor.tools}==_asset_tool_effects(selected),"schema.unsupported")
         require(getattr(owner,"model_material_authorized",False) is True,"policy.denied")
         try:return _checked_asset_context(raw)
         except (ValueError,TypeError,KeyError):raise EngineError("schema.unsupported") from None
@@ -550,18 +551,19 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
         multi = selected == TAXONOMY_MULTI_FORMAT
         module = selected == TAXONOMY_MODULE_FORMAT
         asset=selected in ASSET_FORMATS
+        chain=selected==CHAIN_PROFILE_FORMAT
         cls=selected==TAXONOMY_CLASS_FORMAT
         parser_asset=selected in PARSER_ASSET_FORMATS
         require((not (multi or module or asset or cls or parser_asset) and "rule_format" not in view) or
                 ((multi or module or asset or cls or parser_asset) and view.get("rule_format") == selected), "schema.unsupported")
-        instruction = (_parser_asset.INSTRUCTION if parser_asset else _ASSET_INSTRUCTIONS if asset else _TAXONOMY_CLASS_INSTRUCTIONS if cls else _TAXONOMY_MODULE_INSTRUCTIONS if module else
+        instruction = (_parser_asset.INSTRUCTION if parser_asset else _ASSET_INSTRUCTIONS+"\n"+_CHAIN_INSTRUCTIONS if chain else _ASSET_INSTRUCTIONS if asset else _TAXONOMY_CLASS_INSTRUCTIONS if cls else _TAXONOMY_MODULE_INSTRUCTIONS if module else
                        _TAXONOMY_MULTI_INSTRUCTIONS if multi else _DOMAIN_INSTRUCTIONS[view["domain"]])
         return {
             "model": self.config.model, "n": 1, "store": False, "max_completion_tokens": max_output,
             "messages": [{"role": "system", "content": _SYSTEM + "\n" + instruction},
                          {"role": "user", "content": canonical_json(view).decode("utf-8")}],
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "ares_research_" + view["domain"] + ("_component_v10" if selected==PARSER_ASSET_FORMATS[0] else "_graph_v11" if parser_asset else "_asset_v10" if asset else "_class_v10" if cls else "_module_v10" if module else "_v11" if multi else ""),
+                "name": "ares_research_" + view["domain"] + ("_component_v10" if selected==PARSER_ASSET_FORMATS[0] else "_graph_v11" if parser_asset else "_chain_v11" if chain else "_asset_v10" if asset else "_class_v10" if cls else "_module_v10" if module else "_v11" if multi else ""),
                 "strict": True, "schema": research_response_schema(context)}},
         }
 

@@ -75,7 +75,10 @@ _TOOLS = {
     "parser": {"search", "get", "read", "probe", "run", "evaluate", "draft", "repair", "feedback",
                "capabilities", "workspace", "inspect_format", "inspect_component", "case_status", "explain"},
     "normalization": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap", "propose_requirement", "withdraw_requirement",
-                      "catalog_find", "catalog_get", "operation_preview", "case_status", "explain"},
+                      "catalog_find", "catalog_get", "operation_preview", "case_status", "explain",
+                      "asset.inspect","asset.search","asset.read","asset.draft","asset.repair","asset.preview","asset.test","asset.stage",
+                      "asset.chain_find","asset.chain_read","asset.chain_preview",
+                      "profile_get","profile_check","profile_materialize"},
     "taxonomy": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap", "propose_requirement", "withdraw_requirement",
                  "catalog_find", "catalog_get", "case_status", "explain"},
 }
@@ -258,6 +261,90 @@ def _projection(value, *, args=False, scalable=False):
     return out
 
 
+_ASSET_CHAIN_REASONS={"ok","missing","null","empty","type","range","invalid","unknown_enum",
+                      "timestamp_context_or_format","resource","type_mismatch","unsupported","incompatible"}
+_ASSET_CHAIN_KINDS={"primitive","transform","dictionary","semantic"}
+
+def _asset_args(tool, value, out):
+    if not isinstance(value,dict):return out
+    if tool=="normalization.asset.chain_find":
+        out={}
+        _put(out,"kind",_choice(value.get("kind"),_ASSET_CHAIN_KINDS))
+        _put(out,"mode",_choice(value.get("mode"),{"all","terminal"}))
+        _put(out,"semantic_slot",_number(value.get("semantic_slot"),15))
+    elif tool=="normalization.asset.chain_read":
+        out={}
+        _put(out,"kind",_choice(value.get("kind"),_ASSET_CHAIN_KINDS))
+        _put(out,"slot",_number(value.get("slot"),31))
+    elif tool=="normalization.asset.chain_preview":
+        out={}
+        for key,maximum in (("sample",15),("capture_slot",31),("semantic_slot",15)):
+            _put(out,key,_number(value.get(key),maximum))
+        steps=value.get("transform_slots")
+        if isinstance(steps,list) and 1<=len(steps)<=32 and all(_number(x,15) is not None for x in steps):
+            out["transform_slots"]=steps[:]
+    elif tool=="normalization.asset.search":
+        out={}
+        _put(out,"mode",_choice(value.get("mode"),{"approved","keyword"}))
+    elif tool in {"normalization.asset.read","normalization.asset.draft","normalization.asset.repair",
+                  "normalization.asset.preview","normalization.asset.test","normalization.asset.stage"}:
+        out={}
+        max_slot=15 if tool.rsplit(".",1)[-1] in {"read","preview","test"} else 7
+        _put(out,"slot",_number(value.get("slot"),max_slot))
+        if tool=="normalization.asset.repair":_put(out,"base",_number(value.get("base"),7))
+        if tool in {"normalization.asset.preview","normalization.asset.test"}:
+            _put(out,"target",_choice(value.get("target"),{"catalog","draft"}))
+        if tool=="normalization.asset.preview":_put(out,"sample",_number(value.get("sample"),15))
+    elif tool in {"normalization.asset.inspect","normalization.profile_get","normalization.profile_check","normalization.profile_materialize"}:
+        out={}
+    return out
+
+def _asset_summary(tool,value,out):
+    if not isinstance(value,dict):return out
+    if tool=="normalization.asset.chain_preview":
+        out={}
+        _put(out,"compatible",_flag(value.get("compatible")))
+        _put(out,"accepted",_flag(value.get("accepted")))
+        _put(out,"reason",_choice(value.get("reason"),_ASSET_CHAIN_REASONS))
+        _put(out,"steps",_number(value.get("steps"),32))
+    elif tool in {"normalization.asset.chain_find","normalization.asset.search"}:
+        out={}
+        slots=value.get("slots");maximum=31 if tool.endswith("chain_find") else 15
+        if isinstance(slots,list) and len(slots)<=(32 if tool.endswith("chain_find") else 8) and all(
+                _number(x,maximum) is not None for x in slots) and len(set(slots))==len(slots):
+            out["slots"]=slots[:]
+        if tool.endswith("chain_find"):_put(out,"total",_number(value.get("total"),32))
+        else:_put(out,"complete",_flag(value.get("complete")))
+    elif tool in {"normalization.asset.chain_read","normalization.asset.read"}:
+        out={}
+        _put(out,"found",_flag(value.get("found")));_put(out,"disclosed",_flag(value.get("disclosed")))
+        if tool.endswith("asset.read"):_put(out,"approved",_flag(value.get("approved")))
+    elif tool=="normalization.asset.inspect":
+        out={}
+        for k,m in (("choices",32),("dependencies",128),("teaching",16)):_put(out,k,_number(value.get(k),m))
+    elif tool=="normalization.asset.preview":
+        out={}
+        _put(out,"accepted",_flag(value.get("accepted")));_put(out,"diagnostics",_number(value.get("diagnostics"),256))
+    elif tool=="normalization.asset.test":
+        out={}
+        for k in ("passed","positive","negative","boundary","training_fit","reuse_available"):_put(out,k,_flag(value.get(k)))
+        _put(out,"checks",_number(value.get("checks"),256))
+    elif tool in {"normalization.asset.draft","normalization.asset.repair","normalization.asset.stage"}:
+        out={}
+        _put(out,"slot",_number(value.get("slot"),7))
+        _put(out,"staged" if tool.endswith("stage") else "drafted",_flag(value.get("staged" if tool.endswith("stage") else "drafted")))
+    elif tool=="normalization.profile_get":
+        out={}
+        _put(out,"fields",_number(value.get("fields"),32));_put(out,"definitions",_number(value.get("definitions"),128))
+    elif tool=="normalization.profile_check":
+        out={}
+        for k in ("passed","training_fit","binding_coverage"):_put(out,k,_flag(value.get(k)))
+        _put(out,"checks",_number(value.get("checks"),256))
+    elif tool=="normalization.profile_materialize":
+        out={};_put(out,"staged",_flag(value.get("staged")))
+    return out
+
+
 def _action(name, row, *, scalable=False):
     if not isinstance(row, dict):
         return {}
@@ -266,8 +353,8 @@ def _action(name, row, *, scalable=False):
     tools = {name + "." + t for t in _TOOLS[name] | _FEEDBACK_TOOLS}
     _put(out, "tool_id", _choice(row.get("tool_id"), tools))
     if isinstance(row.get("args"), dict):
-        out["args"] = _projection(row["args"], args=True, scalable=scalable)
-    _put(out, "slot", _number(row.get("slot"), 7))
+        out["args"] = _asset_args(out.get("tool_id"),row["args"],_projection(row["args"], args=True, scalable=scalable))
+    _put(out,"slot",_number(row.get("slot"),15 if name=="normalization" and row.get("action")=="finish" and row.get("target")=="catalog" else 7))
     _put(out, "target", _choice(row.get("target"), {"catalog", "draft"}))
     _put(out, "reason", _reason(row.get("reason"), name, scalable=scalable))
     return out
@@ -299,7 +386,7 @@ def _turn(name, row, sequence, *, scalable=False):
     for key in ("actual_cost", "estimated_max_cost"):
         _put(out, key, _money(row.get(key)))
     if isinstance(row.get("summary"), dict):
-        out["summary"] = _projection(row["summary"], scalable=scalable)
+        out["summary"] = _asset_summary(out.get("decision",{}).get("tool_id"),row["summary"],_projection(row["summary"], scalable=scalable))
     if isinstance(row.get("diagnostic_codes"), list):
         out["diagnostic_codes"] = sorted(set(x for x in row["diagnostic_codes"] if isinstance(x, str) and x in _DIAGNOSTICS))
     if isinstance(row.get("mismatches"), list):

@@ -4,13 +4,22 @@ from jsonschema import Draft202012Validator
 from .contracts import canonical_json, validate_contract
 from .domains.rules import TYPES, token, version, valid_utc_offset, require
 from .normalization_primitives import UNITS, parameter_kind
+from .normalization_chain import CHAIN_PROFILE_FORMAT,catalog_pin,policy_shape
 from .normalization_knowledge import SEMANTIC,LOOKUP,TRANSFORM,PROFILE,dependencies,_pin,_type_unit
 
-ASSET_FORMATS=(SEMANTIC,LOOKUP,TRANSFORM,PROFILE)
+ASSET_FORMATS=(SEMANTIC,LOOKUP,TRANSFORM,PROFILE,CHAIN_PROFILE_FORMAT)
+PROFILE_FORMATS=(PROFILE,CHAIN_PROFILE_FORMAT)
 TASK_KIND="research_normalization_asset"
 TOOL_EFFECTS={"normalization.asset."+name:effect for name,effect in (
     ("inspect","read"),("search","read"),("read","read"),("draft","draft_mutation"),("repair","draft_mutation"),
     ("preview","validate"),("test","validate"),("stage","draft_mutation"))}
+CHAIN_EFFECTS={
+    "normalization.asset.chain_find":"read","normalization.asset.chain_read":"read",
+    "normalization.asset.chain_preview":"validate",
+    "normalization.report_feedback":"draft_mutation","normalization.list_open_feedback":"read","normalization.get_feedback":"read",
+}
+def tool_effects(selected):
+    return {**TOOL_EFFECTS,**(CHAIN_EFFECTS if selected==CHAIN_PROFILE_FORMAT else {})}
 TOOL_HELP={
     "normalization.asset.inspect":"Inspect approved meanings, vocabulary and exact slots; no frozen answers.",
     "normalization.asset.search":"Discover approved exact reusable definitions; a catalog slot is not proof.",
@@ -19,12 +28,19 @@ TOOL_HELP={
     "normalization.asset.repair":"Use action=propose with a fresh slot and existing base; submit full revised choices.",
     "normalization.asset.preview":"Try selected candidate against permitted synthetic teaching.",
     "normalization.asset.test":"Check independently frozen positive/negative/boundary controls; prefer exact approved reuse.",
-    "normalization.asset.stage":"Stage a passing exact candidate; never publish or materialize native rule."}
+    "normalization.asset.stage":"Stage a passing exact candidate; never publish or materialize native rule.",
+    "normalization.asset.chain_find":"Find finite exact approved slots by catalog kind. Optional compatibility is based on requested typed terminal semantic and actual registered primitive metadata; no guessed capability.",
+    "normalization.asset.chain_read":"Read one exact scoped primitive, transform, dictionary or semantic slot returned by chain_find.",
+    "normalization.asset.chain_preview":"Choose actual teaching sample, capture and semantic slots, then an ordered list of approved transform slots. Execute actual bounded typed chain, inspect accepted/type/context/rejection and exact steps before drafting.",
+    "normalization.report_feedback":"Use action=report_feedback with fresh slot, concise protected problem and requested remedy, and actual evidence basis. Unsupported capability is advisory; never add code or bypass controls.",
+    "normalization.list_open_feedback":"List current task's scoped advisory feedback.",
+    "normalization.get_feedback":"Read the selected owned advisory feedback."}
 INSTRUCTIONS="""Author exactly one reusable semantic field, lookup dictionary, deterministic transform or Parser-bound profile.
 Inspect owner-approved choices; choose only finite slots and registered operations. Identity, meaning, vocabulary,
 capture schema, exact dependencies, requiredness and offsets are fixed owner facts. Never generate code,
 guess references or use hidden held-out outputs. Reuse an approved exact passing asset before a new draft.
 Stage only a passing candidate and finish with actual target=draft or catalog and exact slot. Never publish."""
+CHAIN_INSTRUCTIONS="""For an exact ordered Normalization profile use chain_find/chain_read to inspect approved transform and dictionary slots, then chain_preview using one actual teaching observation, capture and semantic field. Choose ordered transform_slots in each binding, no missing mappings, no implicit cast. Limits, catalog digest, meaning, exact identities and requiredness are owner-fixed. If a required capability is unavailable, use advisory report_feedback with concise problem and requested remedy and actual catalog/observation evidence. A fresh repair slot may correct a failed hypothesis. Only independent frozen test plus actual current source applicability permit stage. Do not publish or materialize a native rule."""
 def _shape(obj,keys):require(type(obj) is dict and set(obj)==set(keys.split()),"normalization.asset_wire_shape")
 def _plain(v,n):return type(v) is str and 0<len(v)<=n and v==v.strip() and all(c.isprintable() for c in v)
 def _rows(xs,n=32,*,empty=False):
@@ -57,7 +73,9 @@ def checked_context(ctx):
         require(all(valid_utc_offset(v) for v in c["offsets"]) and bool(c["dictionaries"])==("enum" in c["operations"])
                 and bool(c["offsets"])==("syslog-year-timestamp" in c["operations"]),"normalization.transform_goal")
     else:
-        _shape(c,"meaning parser capture_schema captures semantics transforms")
+        _shape(c,"meaning parser capture_schema captures semantics transforms"+(" chain_policy primitive_catalog" if fmt==CHAIN_PROFILE_FORMAT else ""))
+        if fmt==CHAIN_PROFILE_FORMAT:
+            policy_shape(c["chain_policy"]);require(c["primitive_catalog"]==catalog_pin(),"normalization.chain_catalog")
         require(_plain(c["meaning"],512) and version(c["capture_schema"]),"normalization.profile_goal")
         _pin(c["parser"],scope,owner="parser",kind="rule")
         _unique(_rows(c["captures"]));require(all(token(v) for v in c["captures"]),"normalization.profile_goal")
@@ -66,14 +84,14 @@ def checked_context(ctx):
             _shape(r,"ref required");_pin(r["ref"],scope,kind="capability");require(type(r["required"]) is bool)
         _unique(_rows(c["transforms"],16))
         for p in c["transforms"]:_pin(p,scope,kind="component")
-        require(1+len(c["semantics"])+len(c["transforms"])<=32,"normalization.profile_goal")
+        require(1+len(c["semantics"])+len(c["transforms"])<=(30 if fmt==CHAIN_PROFILE_FORMAT else 32),"normalization.profile_goal")
     require(len(canonical_json(ctx))<=65536,"normalization.asset_wire_size")
     return deepcopy(ctx)
 
 def approved_refs(ctx):
     c=checked_context(ctx)["asset_contract"];fmt=ctx["rule_format"]
     if fmt==TRANSFORM:return deepcopy(c["dictionaries"])
-    if fmt==PROFILE:return deepcopy([c["parser"],*[r["ref"] for r in c["semantics"]],*c["transforms"]])
+    if fmt in PROFILE_FORMATS:return deepcopy([c["parser"],*[r["ref"] for r in c["semantics"]],*c["transforms"]])
     return []
 def _obj(**fields):return {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
 def _enum(xs):return {"type":"string","enum":list(xs)}
@@ -89,8 +107,8 @@ def asset_response_schema(ctx):
         if "enum" in c["operations"]:arms.append(_obj(operation=_enum(("enum",)),dictionary_slot=_idx(len(c["dictionaries"]))))
         if "syslog-year-timestamp" in c["operations"]:arms.append(_obj(operation=_enum(("syslog-year-timestamp",)),offset_slot=_idx(len(c["offsets"]))))
         return arms[0] if len(arms)==1 else {"anyOf":arms}
-    return _obj(bindings=_arr(_obj(semantic_slot=_idx(len(c["semantics"])),capture_slot=_idx(len(c["captures"])),
-                                  transform_slot=_idx(len(c["transforms"]))),len(c["semantics"])))
+    transform=({"transform_slots":{"type":"array","items":_idx(len(c["transforms"])),"minItems":1,"maxItems":c["chain_policy"]["max_steps"]}} if fmt==CHAIN_PROFILE_FORMAT else {"transform_slot":_idx(len(c["transforms"]))})
+    return _obj(bindings=_arr(_obj(semantic_slot=_idx(len(c["semantics"])),capture_slot=_idx(len(c["captures"])),**transform),len(c["semantics"])))
 def materialize_asset(ctx,wire):
     ctx=checked_context(ctx);c=ctx["asset_contract"];fmt=ctx["rule_format"]
     require(Draft202012Validator(asset_response_schema(ctx)).is_valid(wire),"normalization.asset_wire_invalid")
@@ -107,10 +125,14 @@ def materialize_asset(ctx,wire):
             dictionary=c["dictionaries"][slot(wire["dictionary_slot"])] if op=="enum" else None)
     else:
         rows=wire["bindings"];require(sorted(slot(r["semantic_slot"]) for r in rows)==list(range(len(c["semantics"]))),"normalization.profile_coverage")
+        chain=fmt==CHAIN_PROFILE_FORMAT
         doc.update(parser=c["parser"],capture_schema=c["capture_schema"],bindings=[
             {"semantic":c["semantics"][r["semantic_slot"]]["ref"],"required":c["semantics"][r["semantic_slot"]]["required"],
-             "capture":c["captures"][slot(r["capture_slot"])],"transform":c["transforms"][slot(r["transform_slot"])]}
+             "capture":c["captures"][slot(r["capture_slot"])],**(
+                 {"transforms":[c["transforms"][slot(i)] for i in r["transform_slots"]]} if chain else
+                 {"transform":c["transforms"][slot(r["transform_slot"])]})}
             for r in sorted(rows,key=lambda x:x["semantic_slot"])])
+        if chain:doc.update(chain_policy=c["chain_policy"],primitive_catalog=c["primitive_catalog"])
     dependencies(doc,ctx["scope"]);return deepcopy(doc)
 def asset_to_wire(ctx,native):
     ctx=checked_context(ctx);c=ctx["asset_contract"];fmt=ctx["rule_format"]
@@ -125,6 +147,7 @@ def asset_to_wire(ctx,native):
     else:
         sems=[x["ref"] for x in c["semantics"]]
         wire={"bindings":[{"semantic_slot":sems.index(b["semantic"]),"capture_slot":c["captures"].index(b["capture"]),
-                           "transform_slot":c["transforms"].index(b["transform"])} for b in native["bindings"]]}
+                           **({"transform_slots":[c["transforms"].index(p) for p in b["transforms"]]} if fmt==CHAIN_PROFILE_FORMAT else
+                              {"transform_slot":c["transforms"].index(b["transform"])})} for b in native["bindings"]]}
     require(canonical_json(materialize_asset(ctx,wire))==canonical_json(native),"normalization.asset_wire_identity")
     return wire

@@ -1,5 +1,6 @@
 """Reconstructed K15 protected scoped F03 owner for independent asset proposals."""
 from copy import deepcopy
+from dataclasses import replace
 from .contracts import canonical_json, content_digest, validate_contract
 from .domains.rules import DomainError, require
 from .downstream_research import _Vault, _fref
@@ -8,7 +9,11 @@ from .engine_types import EngineError, NoEffect, Validation
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .normalization_knowledge import (NormalizationCatalog, SEMANTIC,LOOKUP,TRANSFORM,PROFILE,
     asset_controls,source_controls,profile_report,lower_profile,evaluate_asset,_asset_report,_target,_entry,_pin)
-from .normalization_asset_wire import (TASK_KIND,TOOL_EFFECTS,checked_context,approved_refs,asset_to_wire,materialize_asset)
+from .normalization_asset_wire import (TASK_KIND,TOOL_EFFECTS,PROFILE_FORMATS,tool_effects,checked_context,approved_refs,asset_to_wire,materialize_asset)
+from .normalization_chain import CHAIN_PROFILE_FORMAT
+from .normalization_chain_preview import ChainPreview
+from .normalization_primitives import OPERATIONS, primitive
+from .research_feedback import FEEDBACK_TOOLS,FeedbackJournal,FeedbackError,descriptors as feedback_descriptors
 from .normalization_profile_research import OwnerJournal, descriptor
 
 _FLAG={"type":"boolean"};_COUNT={"type":"integer","minimum":0,"maximum":256}
@@ -17,7 +22,11 @@ _TARGET={"type":"string","enum":["catalog","draft"]}
 _ERRORS=(DomainError,KnowledgeError,ValueError,KeyError,TypeError,AttributeError)
 _AUTO=object()
 
-def _descriptor(scope):
+_CHAIN_KIND={"type":"string","enum":["primitive","transform","dictionary","semantic"]}
+_INDEX={"type":"integer","minimum":0,"maximum":31}
+_REASON={"type":"string","enum":["ok","missing","null","empty","type","range","invalid","unknown_enum",
+                               "timestamp_context_or_format","resource","type_mismatch","unsupported","incompatible"]}
+def _descriptor(scope,fmt):
     rows=(
        ("inspect",{},{"choices":_COUNT,"dependencies":_COUNT,"teaching":_COUNT}),
        ("search",{"mode":{"type":"string","enum":["approved","keyword"]}},{"slots":{"type":"array","items":_CAT,"maxItems":8,"uniqueItems":True},"complete":_FLAG}),
@@ -28,7 +37,19 @@ def _descriptor(scope):
        ("test",{"target":_TARGET,"slot":_CAT},{"passed":_FLAG,"positive":_FLAG,"negative":_FLAG,"boundary":_FLAG,
              "training_fit":_FLAG,"checks":_COUNT,"reuse_available":_FLAG}),
        ("stage",{"slot":_SLOT},{"slot":_SLOT,"staged":_FLAG}))
-    return descriptor(scope,TASK_KIND,tuple(("asset."+n,TOOL_EFFECTS["normalization.asset."+n],a,o) for n,a,o in rows))
+    if fmt==CHAIN_PROFILE_FORMAT:
+        rows+=(
+          ("chain_find",{"kind":_CHAIN_KIND,"mode":{"type":"string","enum":["all","terminal"]},"semantic_slot":_CAT},
+            {"slots":{"type":"array","items":_INDEX,"maxItems":32,"uniqueItems":True},"total":_COUNT}),
+          ("chain_read",{"kind":_CHAIN_KIND,"slot":_INDEX},{"found":_FLAG,"disclosed":_FLAG}),
+          ("chain_preview",{"sample":_CAT,"capture_slot":_INDEX,"semantic_slot":_CAT,
+              "transform_slots":{"type":"array","items":_CAT,"minItems":1,"maxItems":32}},
+            {"compatible":_FLAG,"accepted":_FLAG,"reason":_REASON,"steps":_COUNT}))
+    out=descriptor(scope,TASK_KIND,tuple(("asset."+n,tool_effects(fmt)["normalization.asset."+n],a,o) for n,a,o in rows))
+    if fmt==CHAIN_PROFILE_FORMAT:
+        tools=out.tools+tuple(feedback_descriptors("normalization",scope))
+        out=replace(out,tools=tools,definition_ref=_fref(scope,"descriptor",[t.definition_ref for t in tools]))
+    return out
 
 class NormalizationAssetResearch(OwnerJournal):
     task_type=TASK_KIND
@@ -49,7 +70,12 @@ class NormalizationAssetResearch(OwnerJournal):
         require(observed==self._head,"normalization.stale_head")
         for p in [*self._approved,*self._reuse,*self._grants]:
             require(p["scope"]==self.scope,"normalization.asset_scope");self.catalog.closure(p)
-        if rule_format==PROFILE:
+        if rule_format in PROFILE_FORMATS:
+            if rule_format==CHAIN_PROFILE_FORMAT:
+                for row in contract["semantics"]:_entry(self.catalog.current,row["ref"],self.scope,SEMANTIC)
+                for pin in contract["transforms"]:
+                    transform=_entry(self.catalog.current,pin,self.scope,TRANSFORM)["content"]
+                    if transform["dictionary"] is not None:_entry(self.catalog.current,transform["dictionary"],self.scope,LOOKUP)
             parser=self.catalog.current(contract["parser"])["content"]
             require(parser["capture_schema"]==contract["capture_schema"] and
                     all(v in {f["name"] for f in parser["captures"]} for v in contract["captures"]),
@@ -78,7 +104,7 @@ class NormalizationAssetResearch(OwnerJournal):
                          "target":self._target,"cases":deepcopy(controls)}
         require(len(self._teaching)<=16 and len(canonical_json(self._teaching))<=32768,"normalization.teaching_limit")
         # Primitive teaching is explicitly separate from held-out cases; no raw stage strings.
-        if rule_format!=PROFILE:
+        if rule_format not in PROFILE_FORMATS:
             for x in self._teaching:
                 require(type(x) is dict and ((x=={"state":"missing"}) or
                     (set(x)=={"state","value"} and x["state"]=="present" and (x["value"] is None or type(x["value"]) in (str,int,bool)))),
@@ -97,8 +123,126 @@ class NormalizationAssetResearch(OwnerJournal):
                                                                                  _fref(self.scope,"controls",self._plan)]
         self._goal={"criterion":TASK_KIND,"target":self._target,"contract_ref":self._inputs[-1],
                     "controls_ref":self._inputs[-2],"disclosure_ref":_fref(self.scope,"policy",{"synthetic":self._allow,"grants":self._grants})}
-        self.descriptor=_descriptor(self.scope);self._tools={t.tool_id:t for t in self.descriptor.tools}
+        self.descriptor=_descriptor(self.scope,self.rule_format);self._tools={t.tool_id:t for t in self.descriptor.tools}
         self._vault=_Vault(state_path,content_digest({"inputs":self._inputs,"goal":self._goal}))
+        self._feedback=(FeedbackJournal(self._vault.conn,self.scope,self.owner,self._vault.key,self.task_inputs,
+                        read_result=self.model_summary) if self.rule_format==CHAIN_PROFILE_FORMAT else None)
+
+    def bind_feedback(self,task,step,slot,feedback):
+        self._task(task);self._authorized();require(self._feedback is not None,"normalization.feedback_unavailable")
+        with self._vault.txn():
+            return self._feedback.bind(task,step,slot,feedback,authorized=self._allow,corpora=(self._teaching,self._proof["frozen"]))
+
+    def preconditions(self,task,tool_id,typed_args):
+        basis=super().preconditions(task,tool_id,typed_args)
+        if tool_id=="normalization.report_feedback":
+            require(self._feedback is not None,"normalization.feedback_unavailable")
+            with self._vault.lock:basis+=self._feedback.preconditions(task["task_id"],typed_args["data"])
+        return basis
+    def _valid(self,c):
+        if c.tool_id!="normalization.report_feedback":return super()._valid(c)
+        self._task(c.task_id);d=self._tools.get(c.tool_id);require(self._feedback is not None and d is not None,"normalization.feedback_unavailable")
+        pre=list(c.precondition_refs);pins=self.task_inputs
+        require(c.scope==self.scope and d.definition_ref==c.tool_ref and list(c.input_refs)==pins and
+                pre[:len(pins)]==pins and len(pre) in (len(pins)+1,len(pins)+2)
+                and d.input.check(c.typed_args["data"],"schema.invalid")==c.typed_args,"research.call")
+        return d
+    def _receipt(self,c,d,data,**kwargs):
+        result=super()._receipt(c,d,data,**kwargs)
+        if self._feedback:
+            tool=c.tool_id.split(".",1)[1]
+            self._feedback.observe(c,result.result_ref)
+            if tool in FEEDBACK_TOOLS:self._vault.put(c.task_id,"feedback_tool."+c.invocation_id,tool)
+        return result
+    def _prior(self,c):
+        r=super()._prior(c)
+        if r and self._feedback:self._feedback.recheck(c.task_id,c.tool_id.split(".",1)[1],r.data)
+        return r
+    def _result(self,task,ref):
+        r=super()._result(task,ref)
+        if self._feedback:
+            tool=self._vault.get(task,"feedback_tool."+ref["entity"]["id"])
+            if tool:self._feedback.recheck(task,tool,r["data"])
+        return r
+    def read_feedback(self,task,slot,*,authorize,exact_ref=None):
+        require(self._bound(task) and self._feedback is not None,"normalization.feedback_unavailable");self._authorized()
+        with self._vault.lock:return self._feedback.read_owner(task["task_id"],slot,authorize,exact_ref=exact_ref)
+    def review_feedback(self,task,slot,**authority):
+        require(self._bound(task) and self._feedback is not None,"normalization.feedback_unavailable");self._authorized()
+        with self._vault.txn():return self._feedback.review(task["task_id"],slot,**authority)
+
+    def _chain_inventory(self,kind):
+        require(self.rule_format==CHAIN_PROFILE_FORMAT,"normalization.chain_unavailable")
+        contract=self._ctx["asset_contract"]
+        transforms=contract["transforms"]
+        if kind=="primitive":
+            return [{"operation":op,"spec":primitive(op),"approved_transform_slots":[i for i,p in enumerate(transforms)
+                     if self.catalog.current(p)["content"]["operation"]==op]} for op in OPERATIONS]
+        if kind=="transform":pins=transforms
+        elif kind=="semantic":pins=[row["ref"] for row in contract["semantics"]]
+        else:
+            refs={canonical_json(row["dictionary"]):row["dictionary"] for p in transforms
+                  for row in [self.catalog.current(p)["content"]] if row.get("dictionary") is not None}
+            pins=[refs[k] for k in sorted(refs)]
+        return [{"ref":p,"content":self.catalog.current(p)["content"]} for p in pins]
+
+    def _disclosed(self,row):
+        return self._allow and ("ref" not in row or
+            all(r["ref"] in self._grants for r in self.catalog.closure(row["ref"])))
+
+    def _chain_find(self,c,d,a):
+        rows=self._chain_inventory(a["kind"]);slots=list(range(len(rows)))
+        if a["mode"]=="terminal":
+            if a["kind"] not in ("primitive","transform"):raise NoEffect("normalization.chain_selector")
+            sems=self._chain_inventory("semantic")
+            if a["semantic_slot"]>=len(sems):raise NoEffect("normalization.chain_selector")
+            sem=sems[a["semantic_slot"]]
+            if not self._disclosed(sem):raise NoEffect("normalization.material_denied")
+            expected=(sem["content"]["type"],sem["content"]["unit"])
+            slots=[i for i,row in enumerate(rows) if (
+                (row["spec"]["output_type"],row["spec"]["unit"]) if "spec" in row else
+                (row["content"]["type"],row["content"]["unit"]))==expected]
+        material={"kind":a["kind"],"entries":[{"slot":i,**(
+            {"operation":rows[i]["operation"],"output_type":rows[i]["spec"]["output_type"],"unit":rows[i]["spec"]["unit"],
+             "approved_transform_slots":rows[i]["approved_transform_slots"]} if "spec" in rows[i] else
+            {"ref":rows[i]["ref"],"operation":rows[i]["content"].get("operation"),"type":rows[i]["content"].get("type"),
+             "unit":rows[i]["content"].get("unit")})} for i in slots if self._disclosed(rows[i])]}
+        return self._receipt(c,d,{"slots":slots,"total":len(rows)},material=material)
+
+    def _chain_read(self,c,d,a):
+        rows=self._chain_inventory(a["kind"]);row=rows[a["slot"]] if a["slot"]<len(rows) else None
+        show=bool(row and self._disclosed(row))
+        return self._receipt(c,d,{"found":row is not None,"disclosed":show},material=row if show else None)
+
+    def _chain_preview(self,c,d,a):
+        contract=self._ctx["asset_contract"];steps=a["transform_slots"]
+        if (a["capture_slot"]>=len(contract["captures"]) or a["semantic_slot"]>=len(contract["semantics"]) or
+                a["sample"]>=len(self._teaching) or any(i>=len(contract["transforms"]) for i in steps)):
+            raise NoEffect("normalization.chain_selector")
+        pins=[contract["transforms"][i] for i in steps];sem_pin=contract["semantics"][a["semantic_slot"]]["ref"]
+        if not self._allow or any(r["ref"] not in self._grants for pin in [*pins,sem_pin,contract["parser"]]
+                                  for r in self.catalog.closure(pin)):
+            raise NoEffect("normalization.material_denied")
+        sem=self.catalog.current(sem_pin)["content"];policy={k:contract["chain_policy"][k] for k in ("max_steps","max_intermediate_utf8_bytes")}
+        obs=self._teaching[a["sample"]]["stage"]["captures"][contract["captures"][a["capture_slot"]]]
+        sample={"state":obs["state"]}
+        if obs["state"]=="present":sample["value"]=obs["value"]
+        plan_compatible=False
+        try:
+            preview=ChainPreview(self.scope,pins,policy,self.catalog.current)
+            if preview.descriptor["output"]!={"type":sem["type"],"unit":sem["unit"]}:
+                return self._receipt(c,d,{"compatible":False,"accepted":False,"reason":"type_mismatch","steps":len(steps)},
+                                     material={"expected":{"type":sem["type"],"unit":sem["unit"]},"chain":preview.descriptor})
+            plan_compatible=True
+            got=preview.preview(sample)
+            return self._receipt(c,d,{"compatible":True,"accepted":got["outcome"]=="accepted","reason":got["reason"] or "ok","steps":len(steps)},
+                                 material={"input":sample,"chain":preview.descriptor,"preview":got})
+        except DomainError as exc:
+            code={"normalization.chain_type_mismatch":"type_mismatch","normalization.chain_resource":"resource",
+                  "normalization.chain_resource_policy":"resource","normalization.preview_input":"resource"}.get(str(exc),"incompatible")
+            return self._receipt(c,d,{"compatible":plan_compatible,"accepted":False,"reason":code,"steps":len(steps)},
+                                 material={"reason":code,"selected_transform_slots":steps})
+
 
     def _authorized(self):
         require(self.session.read_evidence(self._controls)["content"]==self._proof and
@@ -110,6 +254,9 @@ class NormalizationAssetResearch(OwnerJournal):
 
     def proposal_context(self,task):
         self._task(task);self._authorized();require(self._allow,"normalization.material_denied")
+        if self.rule_format==CHAIN_PROFILE_FORMAT:
+            require(all(r["ref"] in self._grants for p in self._approved for r in self.catalog.closure(p)),
+                    "normalization.material_denied")
         return deepcopy(self._ctx)
 
     def _shape_doc(self,doc,*,alternative=False):
@@ -117,7 +264,7 @@ class NormalizationAssetResearch(OwnerJournal):
         asset_to_wire(self._ctx,as_target)
     def _report(self,doc,*,alternative=False):
         self._shape_doc(doc,alternative=alternative)
-        if self.rule_format==PROFILE:
+        if self.rule_format in PROFILE_FORMATS:
             native=lower_profile(doc,self.scope,self.catalog.current)
             r=profile_report(native,doc,self.scope,self.catalog.current,training=self._proof["training"],frozen=self._proof["frozen"])
             return {k:r[k] for k in ("passed","positive","negative","boundary","training_fit","checks")}
@@ -166,13 +313,27 @@ class NormalizationAssetResearch(OwnerJournal):
         with self._vault.txn():
             c.reauthorize();old=self._prior(c)
             if old:return old
+            if tool in FEEDBACK_TOOLS:
+                require(self._feedback is not None,"normalization.feedback_unavailable")
+                try:
+                    effect=material=None
+                    if tool=="report_feedback":data,refs,effect=self._feedback.report(c,authorized=self._allow,prefix=self.task_inputs)
+                    elif tool=="list_open_feedback":data,refs=self._feedback.list_open(task,a)
+                    else:data,material,refs=self._feedback.get(task,a["feedback_slot"])
+                    return self._receipt(c,d,data,refs=refs,effect=effect,material=material)
+                except FeedbackError:raise NoEffect("research.feedback_rejected") from None
+            if tool=="chain_find":return self._chain_find(c,d,a)
+            if tool=="chain_read":return self._chain_read(c,d,a)
+            if tool=="chain_preview":return self._chain_preview(c,d,a)
             if tool=="inspect":
                 contract=self._ctx["asset_contract"];refs=[]
                 for p in self._approved:refs.extend(self.catalog.closure(p))
                 unique={canonical_json(r["ref"]):r for r in refs}
                 material=None
                 if self._allow and all(r["ref"] in self._grants for r in unique.values()):
-                    material={"contract":contract,"teaching":self._teaching,"definitions":[{"ref":r["ref"],"content":r["content"]} for r in unique.values()]}
+                    if self.rule_format==CHAIN_PROFILE_FORMAT:
+                        material={"contract":contract,"teaching_count":len(self._teaching),"catalog_tools":["chain_find","chain_read","chain_preview"]}
+                    else:material={"contract":contract,"teaching":self._teaching,"definitions":[{"ref":r["ref"],"content":r["content"]} for r in unique.values()]}
                 return self._receipt(c,d,{"choices":len(contract),"dependencies":len(unique),"teaching":len(self._teaching)},material=material)
             if tool=="search":
                 pins=([self._head] if self._head else [])+self._reuse
@@ -205,10 +366,16 @@ class NormalizationAssetResearch(OwnerJournal):
                 if tool=="preview":
                     if a["sample"]>=len(self._teaching):raise NoEffect("normalization.teaching_unavailable")
                     x=self._teaching[a["sample"]]
-                    if self.rule_format==PROFILE:
-                        parser=self.catalog.current(doc["parser"])["content"];n=lower_profile(doc,self.scope,self.catalog.current)
-                        got=projection("normalization",_Stage(parser,n),n,parser,parser,x["stage"])
-                        accepted=got["outcome"]=="normalized";notes=len(got["diagnostics"])
+                    if self.rule_format in PROFILE_FORMATS:
+                        try:
+                            parser=self.catalog.current(doc["parser"])["content"];n=lower_profile(doc,self.scope,self.catalog.current)
+                            got=projection("normalization",_Stage(parser,n),n,parser,parser,x["stage"])
+                            accepted=got["outcome"]=="normalized";notes=len(got["diagnostics"])
+                        except DomainError as exc:
+                            if self.rule_format!=CHAIN_PROFILE_FORMAT:raise
+                            reason={"normalization.chain_type_mismatch":"type_mismatch","normalization.semantic_transform":"type_mismatch",
+                                    "normalization.chain_resource":"resource"}.get(str(exc),"incompatible")
+                            got={"reason":reason};accepted=False;notes=1
                     else:
                         got=evaluate_asset(doc,self.scope,self.catalog.current,x);accepted=got["outcome"]=="accepted";notes=int(not accepted)
                     return self._receipt(c,d,{"accepted":accepted,"diagnostics":notes},material=got)

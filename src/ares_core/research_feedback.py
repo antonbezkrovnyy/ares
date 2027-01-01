@@ -60,6 +60,10 @@ _EVIDENCE_TOOLS = {
     "case_status": "observation", "explain": "observation", "operation_preview": "observation",
     "test": "validation", "evaluate": "validation",
     "draft": "draft", "repair": "draft", "stage": "draft",
+    "asset.inspect":"catalog","asset.search":"catalog","asset.read":"catalog",
+    "asset.chain_find":"catalog","asset.chain_read":"catalog",
+    "asset.chain_preview":"observation","asset.preview":"observation",
+    "asset.test":"validation","asset.draft":"draft","asset.repair":"draft","asset.stage":"draft",
 }
 
 
