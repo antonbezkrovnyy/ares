@@ -35,6 +35,7 @@ from . import parser_asset_wire as _parser_asset
 from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
 from .tool_rejection import is_public_tool_rejection
 from .decision_diagnostics import invalid as _invalid_decision, schema_failure
+from .transport_provenance import TransportUnknown, checked_usage, provenance
 
 _SYSTEM = """You are the owner-domain researcher in one ongoing ARES research task. Choose exactly one
 next action in the supplied JSON schema; no prose, hidden reasoning or markdown. History is your own
@@ -550,6 +551,10 @@ class ResearchProviderConfig(ProviderConfig):
         checked_supported_rule_formats(self.supported_rule_formats)
 
 
+class ResearchTransportUnknown(TransportUnknown, EngineError):
+    """K05 outward EngineError compatibility without coupling F04 to F03."""
+
+
 class OpenAIResearchProvider(OpenAIProposalProvider):
     """One allowlisted operator-configured HTTP route, never an automatic or default send.
 
@@ -589,18 +594,21 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
     def __call__(self, request):
         try:
             cfg = self.config
-            env, key, timeout = self._preflight(request)
-            payload = canonical_json(self._payload(env, request.estimated_output_tokens))
+            try:
+                env, key, timeout = self._preflight(request)
+            except Exception:
+                raise TransportUnknown(provenance("preflight","local_preflight_failed")) from None
+            try:
+                payload = canonical_json(self._payload(env, request.estimated_output_tokens))
+            except Exception:
+                raise TransportUnknown(provenance("preflight","local_payload_failed")) from None
             reply = self._send(payload, key, timeout,
                                before_send=lambda: self._check_current_payload(request, payload, key))
-            require(type(reply) is dict and reply.get("model") == cfg.model, "effect.unknown")
-            tin, tout = reply["usage"]["prompt_tokens"], reply["usage"]["completion_tokens"]
-            require(all(type(t) is int and 0 <= t <= (1 << 53) - 1 for t in (tin, tout)), "effect.unknown")
-            usage = reply["usage"]
-            if "total_tokens" in usage:
-                total = usage["total_tokens"]
-                require(type(total) is int and total == tin + tout, "effect.unknown")
-            cost = cfg.cost(tin, tout)
+            tin,tout = checked_usage(reply,cfg.model,check_total=True)
+            try:
+                cost = cfg.cost(tin, tout)
+            except Exception:
+                raise TransportUnknown(provenance("accounting","local_accounting_failed")) from None
             # A refusal, malformed candidate or incomplete generation WITH trusted usage
             # settles the original request. No implicit retries or alternate provider.
             a = _invalid_decision("response","invalid_shape",("choices",))
@@ -633,7 +641,12 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
                         a = _action(envelope["decision"], env)
                 except Exception:
                     pass
-            return ProviderResult(self.store._save_result(request, a), tin, tout, cost)
+            try:
+                return ProviderResult(self.store._save_result(request, a), tin, tout, cost)
+            except Exception:
+                raise TransportUnknown(provenance("result_store","local_result_failed")) from None
+        except TransportUnknown as exc:
+            raise ResearchTransportUnknown(exc.observation) from None
         except Exception:
             raise EngineError("effect.unknown") from None
 

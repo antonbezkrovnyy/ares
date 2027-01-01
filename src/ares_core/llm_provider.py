@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
-from threading import RLock, Timer
+from threading import Event, RLock, Timer
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -28,6 +28,7 @@ from .domains.rules import (DomainError, RuleSet, MAX_FIELDS, normalization_shap
                             ref, taxonomy_shape, module_definition_shape, token, version)
 from .domains.validation import validate_rules
 from .gateway import ContextAccess, ModelRequest, ProviderResult
+from .transport_provenance import TransportUnknown, checked_usage, provenance
 from .llm_brief import brief_for
 from .normalization_asset_wire import ASSET_FORMATS
 from .normalization_primitives import OPERATIONS as NORMALIZATION_OPERATIONS
@@ -45,6 +46,14 @@ RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FOR
 
 class ProposalError(ValueError):
     """Stable reason, never a provider's error, prompt or key."""
+
+
+class _ProposalTransportUnknown(TransportUnknown, ProposalError):
+    """Preserve the one-shot F07 adapter's error class and closed F04 observation."""
+    def __init__(self, observation):
+        super().__init__(observation)
+        self.code="provider.outcome_unknown"
+        self.args=(self.code,)
 
 
 def _require(ok, code="proposal.invalid"):
@@ -559,21 +568,27 @@ class OpenAIProposalProvider:
         return len(canonical_json(self._payload(context, max_output))) + 1024
 
     def _send(self, payload, key, timeout, *, before_send=None):
-        url = urlsplit(self.config.endpoint)
-        deadline = time.monotonic() + timeout
-        connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
-                         context=ssl.create_default_context()) if url.scheme == "https" else
-                      http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
-        response = timer = None
+        # This observation is diagnostic only. F04 has already marked DISPATCHED;
+        # even a local pre-POST failure is not a ledger release or retry proof.
+        stage, connection, response, timer = "pre_socket", None, None, None
+        interrupted = Event()
+        def fail(category, *, status=None):
+            raise TransportUnknown(provenance(stage,category,status=status)) from None
         try:
+            url = urlsplit(self.config.endpoint)
+            deadline = time.monotonic() + timeout
+            connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
+                             context=ssl.create_default_context()) if url.scheme == "https" else
+                          http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
             # Establish DNS/TLS before writing any credential or model content.
-            # Socket-wide deadline covers slow response headers, chunks and body,
-            # not only idle periods. DNS itself may overrun; recheck before POST.
+            stage = "connect"
             connection.connect()
             sock = connection.sock
             remaining = deadline - time.monotonic()
-            _require(remaining > 0 and sock is not None, "provider.outcome_unknown")
+            if remaining <= 0: fail("deadline_elapsed")
+            if sock is None: fail("transport_error")
             def interrupt():
+                interrupted.set()  # observed local timer interrupt, not a guessed remote cause
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
                 except OSError:
@@ -581,42 +596,78 @@ class OpenAIProposalProvider:
             timer = Timer(remaining, interrupt)
             timer.daemon = True
             timer.start()
+            stage = "before_post"
             if before_send is not None:
-                before_send()  # reauthorize after DNS/TLS, before any credential or sample bytes
+                try:
+                    before_send()  # reauthorize after DNS/TLS, before any credential/sample bytes
+                except Exception:
+                    fail("local_guard_refused")
             remaining = deadline - time.monotonic()
-            _require(remaining > 0, "provider.outcome_unknown")
+            if remaining <= 0: fail("deadline_elapsed")
             sock.settimeout(remaining)
+            stage = "post"  # from this line onward partial handoff is possible
             connection.request("POST", url.path, body=payload, headers={
                 "Content-Type": "application/json", "Accept": "application/json",
                 "Authorization": "Bearer " + key, "Connection": "close",
             })
-            # Keep the socket reference for response reads even if http.client
-            # detaches it due to Connection: close. This is a per-call connection.
+            # Keep the socket reference for response reads even if http.client detaches it.
+            stage = "response_headers"
             remaining = deadline - time.monotonic()
-            _require(remaining > 0, "provider.outcome_unknown")
+            if remaining <= 0: fail("deadline_elapsed")
             if sock and sock.fileno() >= 0:
                 sock.settimeout(remaining)
             response = connection.getresponse()
-            _require(response.status == 200, "provider.outcome_unknown")
+            if response.status != 200:
+                fail("http_status_non200",status=response.status)
+            stage = "response_body"
             chunks = bytearray()
             while True:
                 remaining = deadline - time.monotonic()
-                _require(remaining > 0, "provider.outcome_unknown")
+                if remaining <= 0: fail("deadline_elapsed")
                 if sock and sock.fileno() >= 0:
                     sock.settimeout(remaining)
                 chunk = response.read1(min(16384, MAX_WIRE + 1 - len(chunks)))
                 if not chunk:
                     break
                 chunks.extend(chunk)
-                _require(len(chunks) <= MAX_WIRE, "provider.outcome_unknown")
-            _require(time.monotonic() <= deadline and response.length in (None, 0), "provider.outcome_unknown")
+                if len(chunks) > MAX_WIRE: fail("response_too_large")
+            if time.monotonic() > deadline: fail("deadline_elapsed")
+            if response.length not in (None,0): fail("response_truncated")
+            stage = "response_decode"
             return _decode(bytes(chunks))
+        except TransportUnknown:
+            raise
+        except Exception as exc:
+            # Never record exception text, errno, URL, response bytes or TLS identity.
+            if stage == "pre_socket":
+                fail("transport_setup_failed")
+            elif stage == "response_decode":
+                fail("response_invalid")
+            elif isinstance(exc, TimeoutError):
+                fail("socket_timeout")
+            elif interrupted.is_set():
+                fail("deadline_interrupt_observed")
+            elif stage == "connect" and isinstance(exc, socket.gaierror):
+                fail("dns_error")
+            elif stage == "connect" and isinstance(exc, ssl.SSLError):
+                fail("tls_error")
+            elif stage == "connect" and isinstance(exc, ConnectionRefusedError):
+                fail("connection_refused")
+            elif stage == "response_body" and isinstance(exc, http.client.IncompleteRead):
+                fail("response_truncated")
+            elif isinstance(exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)):
+                fail("connection_closed")
+            elif isinstance(exc, OSError):
+                fail("io_error")
+            else:
+                fail("transport_error")
         finally:
             if timer is not None:
                 timer.cancel()
             if response is not None:
                 response.close()
-            connection.close()
+            if connection is not None:
+                connection.close()
 
     def _credential(self):
         """Trusted configuration only; callers may isolate the env-derived secret from child processes."""
@@ -660,15 +711,20 @@ class OpenAIProposalProvider:
     def __call__(self, request: ModelRequest) -> ProviderResult:
         try:
             cfg = self.config
-            context, key, timeout = self._preflight(request)
-            payload = canonical_json(self._payload(context, request.estimated_output_tokens))
+            try:
+                context, key, timeout = self._preflight(request)
+            except Exception:
+                raise TransportUnknown(provenance("preflight","local_preflight_failed")) from None
+            try:
+                payload = canonical_json(self._payload(context, request.estimated_output_tokens))
+            except Exception:
+                raise TransportUnknown(provenance("preflight","local_payload_failed")) from None
             reply = self._send(payload, key, timeout, before_send=lambda: self._check_current_payload(request, payload, key))
-            _require(type(reply) is dict and reply.get("model") == cfg.model, "provider.outcome_unknown")
-            usage = reply["usage"]
-            tin, tout = usage["prompt_tokens"], usage["completion_tokens"]
-            _require(type(tin) is int and 0 <= tin <= 2**53-1 and
-                     type(tout) is int and 0 <= tout <= 2**53-1, "provider.outcome_unknown")
-            cost = cfg.cost(tin, tout)
+            tin,tout = checked_usage(reply,cfg.model,check_total=False)
+            try:
+                cost = cfg.cost(tin, tout)
+            except Exception:
+                raise TransportUnknown(provenance("accounting","local_accounting_failed")) from None
             # Known usage + rejected/refused output is settled accounting, never a
             # retry. Never store the provider response, model prose or invalid rule.
             result = {"kind": "rejected", "reason": "proposal.invalid_output"}
@@ -689,7 +745,12 @@ class OpenAIProposalProvider:
                     result = _materialize(context, _decode(message["content"]))
             except (ProposalError, DomainError, TypeError, KeyError, ValueError, RecursionError, AttributeError):
                 pass
-            return ProviderResult(self.store.save(request, result), tin, tout, cost)
+            try:
+                return ProviderResult(self.store.save(request, result), tin, tout, cost)
+            except Exception:
+                raise TransportUnknown(provenance("result_store","local_result_failed")) from None
+        except TransportUnknown as exc:
+            raise _ProposalTransportUnknown(exc.observation) from None
         except Exception:
             # No exception chain exposing HTTP request/response or credentials.
             raise ProposalError("provider.outcome_unknown") from None

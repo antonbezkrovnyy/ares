@@ -23,7 +23,8 @@ from .experiment_admission import (AdmissionError, CaseClock, CONTEXT_RESULT_LIM
 from .gateway import Limits, ModelGateway, RoutePolicy
 from .llm_provider import ProviderConfig
 from .orchestration import LocalWorkflow
-from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig
+from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig, ResearchTransportUnknown
+from .transport_provenance import provenance
 from .research_trace import validate_recipient
 from .study_trace import MAX_STUDY_TURNS, STUDY_V1_TASK_MODELS, STUDY_V1_TASK_TOOLS
 
@@ -169,7 +170,9 @@ class _StudyHTTPProvider(OpenAIResearchProvider):
         # after F04's dispatch marker; an uncertain effect remains unknown.
         remaining = self._remaining()
         if remaining <= 0:
-            raise EngineError("effect.unknown")
+            # Observed deadline before entering the inherited socket transport.
+            # This is local transport evidence for UNKNOWN, not a release.
+            raise ResearchTransportUnknown(provenance("pre_socket","deadline_elapsed")) from None
 
         def handoff():
             if before_send is not None:

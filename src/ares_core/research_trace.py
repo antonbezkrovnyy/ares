@@ -20,6 +20,7 @@ from uuid import UUID
 
 from .contracts import MAX_WIRE_BYTES, canonical_json, content_digest, load_json
 from .decision_diagnostics import checked_diagnostic, checked_public_diagnostic
+from .transport_provenance import checked_provenance, checked_public_provenance
 
 VERSION = "ares.synthetic.research.trace/1"
 EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
@@ -389,6 +390,15 @@ def _turn(name, row, sequence, *, scalable=False):
         d = checked_public_diagnostic(row.get("decision_diagnostic"))
         if d is not None:
             out["decision_diagnostic"] = d
+    # A diagnostic never upgrades an unresolved F04 call to a verified receipt.
+    if (out.get("state")=="unknown" and out.get("reason")=="effect.unknown"
+            and not out["decision"] and "call_id" in out and "step_id" in out
+            and row.get("receipt") in (None,"pending","unverified")
+            and not any(k in row for k in ("operation_id","invocation_id","tool_digest","args_digest",
+                "result_digest","effect_digest","decision_digest","actual_cost","actual_input_tokens","actual_output_tokens"))):
+        d=checked_public_provenance(row.get("transport_provenance"))
+        if d is not None:
+            out["transport_provenance"]=d
     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
         _put(out, key, _number(row.get(key)))
     for key in ("actual_cost", "estimated_max_cost"):
@@ -465,8 +475,11 @@ def analyze(name, turns, state=None):
                 own.setdefault("stage", seq)
     decision_failures = [{"sequence":r["sequence"], **r["decision_diagnostic"]}
                          for r in turns if "decision_diagnostic" in r]
+    transport_failures = [{"sequence":r["sequence"], **r["transport_provenance"]}
+                          for r in turns if "transport_provenance" in r]
     return {
         **({"decision_failures":decision_failures} if decision_failures else {}),
+        **({"transport_failures":transport_failures} if transport_failures else {}),
         "required_phases": list(basis), "verified_foundations": global_phase,
         "missing_foundations": [p for p in foundations if p not in global_phase],
         "slots": [{"slot": n, "verified": own,
@@ -815,6 +828,12 @@ class ResearchTrace:
         ordered = []
         for c in ledger:
             cid = c["call_id"]
+            # An earlier UNKNOWN may later reconcile; do not relabel a current
+            # settled/released row or keep stale private provenance in the snapshot.
+            if cid in self._details:
+                self._details[cid].pop("transport_provenance",None)
+                if not self._details[cid]:
+                    self._details.pop(cid)
             entry = gateway.get(cid)
             if not entry or entry["scope"] != owner.scope or entry["state"] != c["state"]:
                 raise ValueError("trace.ledger")
@@ -832,6 +851,15 @@ class ResearchTrace:
                 if b["task"] != task_ref or b["route"] != route or b["call"] != cid:
                     raise ValueError("trace.scope")
                 row["step_id"], n = b["step"], m["n"]
+                if entry["state"]=="unknown" and not outcomes.get(b["step"]):
+                    try:
+                        d=checked_provenance(gateway.unknown_transport(cid,task_ref=task_ref,route=route,step_id=b["step"]))
+                        if d is not None:
+                            row["transport_provenance"]={k:v for k,v in d.items() if k!="stage"}
+                            if self._key is not None:
+                                self._details.setdefault(cid,{})["transport_provenance"]=d
+                    except Exception:
+                        pass  # optional readback only; absent evidence never supplies a diagnosis
                 if entry["state"] == "settled":
                     binding, a = material._settled(entry, task_ref, route)
                     if binding != b:
@@ -927,8 +955,10 @@ class ResearchTrace:
                 row.pop("diagnostic_codes", None)
                 row.pop("local_rejection", None)
                 row.pop("decision_diagnostic", None)
+                row.pop("transport_provenance", None)
                 if cid in self._details:
                     self._details[cid].pop("decision_diagnostic",None)
+                    self._details[cid].pop("transport_provenance",None)
                 row["receipt"] = "unverified"
             ordered.append((n, entry.get("created_at", ""), cid, row))
         pending = cp.get("pending") or {}

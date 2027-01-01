@@ -12,6 +12,7 @@ from fractions import Fraction
 from typing import Mapping, Protocol
 
 from .contracts import content_digest, validate_contract
+from .transport_provenance import TransportUnknown, checked_provenance, provenance
 from ._f04 import (ControlError, check_id, count, dump, check_time, expires, provision, reject,
                    scope, timestamp, token, uid)
 
@@ -393,9 +394,13 @@ class ModelGateway:
         self.session.get_task(row["task_id"])
         return ref
 
-    def _unknown(self,c,row):
+    def _unknown(self,c,row,observation=None):
         if row["state"]=="dispatched":
-            self.session.reconcile_effect(row["operation_id"],to_state="UNKNOWN",evidence={"reason_code":"effect.unknown"},operation_id=uid())
+            evidence={"reason_code":"effect.unknown"}
+            observed=checked_provenance(observation)
+            if observed is not None:
+                evidence["transport_provenance"]=observed
+            self.session.reconcile_effect(row["operation_id"],to_state="UNKNOWN",evidence=evidence,operation_id=uid())
             c.execute("UPDATE f04_call SET state='unknown',reason='effect.unknown' WHERE scope=? AND call_id=?",
                       (self.skey,row["call_id"]))
         elif row["state"]!="unknown":
@@ -437,6 +442,47 @@ class ModelGateway:
         with self.session.atomic() as c:
             row = self._row(c,call_id); self._guard_ledger(row)
             return self._unknown(c,row)
+
+    def _mark_invocation_unknown(self,r,admission_id,observation):
+        # Only the trusted invocation path supplies a bounded diagnostic.
+        # A prior sweep/unknown/reconciled row is never rewritten.
+        self.session.require_role("gateway","ledger","operator")
+        with self.session.atomic() as c:
+            row=self._existing(c,r,admission_id)
+            self._guard_ledger(row)
+            return self._unknown(c,row,observation)
+
+    def unknown_transport(self,call_id, *, task_ref, route, step_id):
+        """Exact current scoped UNKNOWN readback, not a release/retry capability."""
+        self.session.require_role("gateway","ledger","worker","domain","operator","reader","control")
+        with self.session.atomic() as c:
+            self.session.authorize("gateway.read",subject=task_ref)
+            row=self._row(c,call_id)
+            if row is None:
+                return None
+            self._read(row)
+            req=json.loads(row["request"])
+            if (req["task_ref"]!=task_ref or req["route_policy_ref"]!=route or req["step_id"]!=step_id
+                    or task_ref.get("scope")!=self.scope or row["task_id"]!=task_ref["id"]):
+                reject("scope.denied")
+            if (req["scope"]!=self.scope or req["call_id"]!=call_id or req["operation_id"]!=row["operation_id"]
+                    or req["attempt_id"]!=row["attempt_id"] or req["epoch"]!=row["epoch"]):
+                reject("integrity.failed")
+            if row["state"]!="unknown":
+                return None
+            effect=self.session.get_effect(row["operation_id"])
+            effect_request={"kind":"model.call","step_id":step_id,
+                            "call_id":call_id,"request_digest":row["request_digest"]}
+            if (effect["scope"]!=self.scope or effect["task_id"]!=row["task_id"]
+                    or effect["effect_id"]!=row["operation_id"] or effect["operation_id"]!=row["operation_id"]
+                    or effect["state"]!="UNKNOWN" or effect["attempt_id"]!=row["attempt_id"]
+                    or effect["epoch"]!=row["epoch"] or effect["dispatch_count"]!=1
+                    or effect["request"]!=effect_request or effect["semantic_fingerprint"]!=content_digest(effect_request)):
+                reject("integrity.failed")
+            ev=effect.get("evidence")
+            if type(ev) is not dict or set(ev)!={"reason_code","transport_provenance"} or ev["reason_code"]!="effect.unknown":
+                return None
+            return checked_provenance(ev["transport_provenance"])
 
     def _checked_result(self,row,result):
         if not isinstance(result,ProviderResult):
@@ -553,17 +599,25 @@ class ModelGateway:
                         c.execute("UPDATE f04_call SET state='released',reason=? WHERE scope=? AND call_id=?",
                                   (exc.code,self.skey,r.call_id))
             raise
+        returned=False
         try:
             result = self.providers[entry["provider_resource_key"]](r)
+            returned=True
             with self.session.atomic() as c:
                 row = self._row(c,r.call_id); self._guard_ledger(row)
                 return self._settle(c,row,result,late=False)
-        except Exception:
+        except Exception as exc:
             # A timeout, malformed receipt, or revoked epoch cannot prove nonexecution.
-            # No provider error text, prompt, credentials or secondary send is exposed.
+            # Closed diagnostics only from the trusted adapter or observed settlement failure.
             try:
-                self.mark_unknown(r.call_id)
+                observed=(provenance("gateway_settlement","ledger_unconfirmed") if returned else
+                          checked_provenance(exc.observation) if isinstance(exc,TransportUnknown) else None)
+                self._mark_invocation_unknown(r,admission_id,observed)
             except Exception:
-                # DISPATCHED is itself a conservative durable marker if accounting is temporarily unavailable.
-                pass
+                # Optional diagnosis must not interfere with the existing conservative mark.
+                try:
+                    self.mark_unknown(entry["call_id"])
+                except Exception:
+                    # DISPATCHED is conservative if accounting is temporarily unavailable.
+                    pass
             raise ControlError("effect.unknown") from None

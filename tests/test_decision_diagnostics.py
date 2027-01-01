@@ -128,7 +128,7 @@ class Diagnostics(unittest.TestCase):
             finally:
                 h.close();p.close()
 
-    def test_unknown_usage_never_diagnostic_or_resend(self):
+    def test_unknown_usage_never_decision_diagnostic_or_resend(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
             root=Path(tmp);p=Peer(unknown);h=Harness(root,peer=p)
             try:
@@ -143,7 +143,13 @@ class Diagnostics(unittest.TestCase):
                 self.assertNotIn("decision_diagnostic",row)
                 self.assertNotIn("actual_cost",row)
                 private=decrypt_owner(load_json((root/OWNER_FILE).read_bytes()),pub,self.key,self.pin)
-                self.assertEqual(private["owner_diagnostics"],[])
+                # No rejected model decision exists without trusted usage.
+                # The new transport diagnostic is only the observed missing usage;
+                # it remains UNKNOWN, without result or authoritative accounting.
+                self.assertEqual(row["transport_provenance"],{"handoff":"possible","category":"usage_missing"})
+                self.assertEqual(private["owner_diagnostics"][0]["detail"],
+                    {"transport_provenance":{"stage":"accounting","handoff":"possible","category":"usage_missing"}})
+                self.assertEqual(private["explicit_feedback"],[])
                 self.assertEqual(len(p.views),1)
             finally:
                 h.close();p.close()

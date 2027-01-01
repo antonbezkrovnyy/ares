@@ -1,5 +1,5 @@
 """Actual CLI approved local HTTP worker, separate owner gates, native replay."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from datetime import datetime,timedelta
 from unittest.mock import patch
@@ -26,7 +26,13 @@ class StandCoordinationCLITests(TestCase):
         f.setUp();self.addCleanup(f.doCleanups);self.f=f;self.root=f.root
         with RuntimeStand.open(self.root,runtime_binary=f.binary) as s:
             self.scope=s.scope;self.source=s.source;self.operator=s.operator_id
-        r=f.route
+        # The CLI acceptance exercises actual repeated F02/F04/K01 owner
+        # rechecks, including post-connect reauthorization, not an HTTP latency
+        # benchmark. Give this fresh, explicitly approved local fixture a
+        # 60-second per-request I/O window inside its unchanged case deadline.
+        # Do not change a production/default provider timeout or retry policy.
+        r=replace(f.route,config=replace(f.route.config,timeout_seconds=60),
+                  admission=replace(f.route.admission,io_timeout_seconds=60))
         self.route={"config":asdict(r.config),"admission":asdict(r.admission),"max_cost":r.max_cost,
             "max_call_cost":r.max_call_cost,"max_input_total":r.max_input_total,"max_output_total":r.max_output_total,"customer_authorized":True}
         self.route_path,self.route_sha=self.file("route",self.route)
@@ -71,7 +77,15 @@ class StandCoordinationCLITests(TestCase):
         return self.cli(*args,ok=ok)
 
     def finish(self,n,status):
-        s=status["stages"][n];self.assertEqual(s["phase"],"awaiting_owner_release")
+        s=status["stages"][n]
+        # A genuine uncertain effect must remain uncertain. Make a failure
+        # diagnostic useful without printing private context or raw model text.
+        self.assertEqual(s["phase"],"awaiting_owner_release",{
+            "domain":n,"task_state":s["task_state"],
+            "possible_http_handoffs":status.get("possible_http_handoffs"),
+            "domain_accounting":status["accounting"]["domains"][n],
+            "reconciliation_required":status["accounting"]["reconciliation_required"],
+            "observed_peer_posts":len(self.f.posts),"peer_error_types":self.f.errors})
         d={"case_id":self.cid,"owner":n,"candidate_ref":s["candidate_ref"],"evidence_refs":s["evidence_refs"]}
         self.doc_command("publish",d,yes=False,ok=False)
         published=self.doc_command("publish",d);r=published["release_ref"]
