@@ -27,10 +27,11 @@ resource bounds, and canonical primitive catalog format/digest. Legacy
 terminal operation/unit/mapping fields are verified derived projections for
 Taxonomy binding, not independently executable suggestions. Every step's
 input/output type and unit are checked against the shared manifest.
-Current seven primitives accept nonempty raw strings: a nonempty-string →
-enum → integer conversion is valid only if the exact lookup vocabulary
-allows the following primitive; a timestamp or integer result cannot be
-implicitly cast back to string. Neither runtime nor preview accesses K01,
+Current seven primitives accept nonempty raw strings. The tested composition
+uses two independently published dictionaries: read/list → view/enumerate →
+read/list, demonstrating actual intermediate transformation. An integer or
+timestamp result cannot be implicitly cast back to string; a type-compatible
+string chain still needs actual successful owner controls. Neither runtime nor preview accesses K01,
 a clock, a model, shell, arbitrary expression, remote lookup or locale.
 
 Runtime IR normalization extension 1.2.0, validator 1.3.0, chain event
