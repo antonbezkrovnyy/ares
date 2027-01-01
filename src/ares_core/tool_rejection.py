@@ -24,8 +24,20 @@ _DOWNSTREAM = frozenset({
     "research.slot_taken",
     "research.validation_failed",
 })
+_MODULE = frozenset({
+    "module.no_draft",
+    "module.no_catalog",
+    "module.proposal_unbound",
+    "module.same_slot",
+    "module.slot_taken",
+    "module.sample_unavailable",
+    "module.validation_failed",
+    "module.reuse_available",
+    "module.target_head_changed",
+    "module.search_unavailable",
+})
 PUBLIC_TOOL_REJECTIONS = MappingProxyType({
-    "parser": _PARSER, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM,
+    "parser": _PARSER, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM | _MODULE,
 })
 
 

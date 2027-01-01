@@ -223,21 +223,21 @@ def _slot_value_ok(typ, v):
     return _value_ok(typ, v)
 
 
-def _control_report(definition, proof, *, scope, expected_version):
+def validate_module_controls(semantic_slots, proof, *, scope, target):
+    """Validate frozen slot cases before any candidate/model exists."""
     _shape(proof, "format scope target cases", "module.controls")
     require(proof["format"] == CONTROLS_FORMAT and proof["scope"] == scope
-            and proof["target"] == {"id": definition["id"], "version": expected_version},
-            "module.controls")
+            and proof["target"] == target, "module.controls")
     cases = proof["cases"]
     require(type(cases) is list and 1 <= len(cases) <= 128
             and len(canonical_json(cases)) <= 256 * 1024, "module.controls")
-    slots = {s["name"]: s for s in definition["slots"]}
-    groups = {k: [] for k in ("positive", "negative", "boundary")}
-    ids, inputs = set(), set()
+    slots = {s["name"]: s for s in semantic_slots}
+    categories = {"positive", "negative", "boundary"}
+    covered, ids, inputs = set(), set(), set()
     for case in cases:
         _shape(case, "id category slots expected", "module.controls")
         cid, category, states, expected = (case[k] for k in ("id", "category", "slots", "expected"))
-        require(token(cid) and cid not in ids and category in groups and type(states) is dict
+        require(token(cid) and cid not in ids and category in categories and type(states) is dict
                 and set(states) == set(slots), "module.controls")
         ids.add(cid)
         digest = content_digest(states)
@@ -253,11 +253,35 @@ def _control_report(definition, proof, *, scope, expected_version):
                 {"not_applicable", "unknown", "missing_required", "empty", "applied"}, "module.controls")
         _shape(expected, "status fields" if expected["status"] == "applied" else "status",
                "module.controls")
+        if expected["status"] == "applied":
+            require(type(expected["fields"]) is dict and bool(expected["fields"])
+                    and all(token(k) and type(v) in (str, int) for k, v in expected["fields"].items()),
+                    "module.controls")
         require((category != "negative" or expected["status"] != "applied")
                 and (category == "negative" or expected["status"] == "applied"), "module.controls")
-        groups[category].append(canonical_json(_project(definition, states)) == canonical_json(expected))
+        covered.add(category)
+    require(covered == categories, "module.controls_coverage")
+    return deepcopy(cases)
+
+
+def module_control_report(definition, proof, *, scope, target):
+    """Compare pure module behavior to the owner's exact original goal.
+
+    Reuse of a different module identity is only permitted by a separate
+    explicit, scoped owner reuse allowlist. The proof target is not rewritten.
+    K01's independent publication gate still requires its own candidate target.
+    """
+    cases = validate_module_controls(definition["slots"], proof, scope=scope, target=target)
+    groups = {k: [] for k in ("positive", "negative", "boundary")}
+    for case in cases:
+        groups[case["category"]].append(
+            canonical_json(_project(definition, case["slots"])) == canonical_json(case["expected"]))
     return {k: bool(v) and all(v) for k, v in groups.items()}
 
+
+def _control_report(definition, proof, *, scope, expected_version):
+    return module_control_report(definition, proof, scope=scope,
+                                 target={"id": definition["id"], "version": expected_version})
 
 def verify_module_definition(ctx, *, trusted_controls):
     """K01 gate: initial/reused independent module, no implicit consumer upgrade.

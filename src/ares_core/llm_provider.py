@@ -25,7 +25,7 @@ from jsonschema import Draft202012Validator
 
 from .contracts import canonical_json, content_digest, validate_contract
 from .domains.rules import (DomainError, RuleSet, MAX_FIELDS, normalization_shape, parser_shape,
-                            ref, taxonomy_shape, token, version)
+                            ref, taxonomy_shape, module_definition_shape, token, version)
 from .domains.validation import validate_rules
 from .gateway import ContextAccess, ModelRequest, ProviderResult
 from .llm_brief import brief_for
@@ -35,7 +35,8 @@ CATEGORY = "synthetic"
 DOMAINS = ("parser", "normalization", "taxonomy")
 LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
 TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
-RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT)
+TAXONOMY_MODULE_FORMAT = "ares.taxonomy.module/1.0.0"
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT)
 
 
 class ProposalError(ValueError):
@@ -112,7 +113,7 @@ def checked_rule_format(domain, rule_format=None):
     legacy = f"ares.{domain}/1.0.0"
     selected = legacy if rule_format is None else rule_format
     _require(type(selected) is str and
-             (selected == legacy or (domain == "taxonomy" and selected == TAXONOMY_MULTI_FORMAT)),
+             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))),
              "schema.unsupported")
     return selected
 
@@ -136,6 +137,18 @@ def checked_module_refs(refs):
     return copy.deepcopy(refs)
 
 
+def checked_semantic_slots(slots):
+    """Exact owner-approved source-independent semantic slot interface."""
+    _require(type(slots) is list and 0 < len(slots) <= MAX_FIELDS, "schema.unsupported")
+    for item in slots:
+        _require(type(item) is dict and set(item) == {"name", "type", "unit"}
+                 and token(item["name"]) and ((item["type"] == "integer" and item["unit"] in (None, "bytes"))
+                    or (item["type"] in ("string", "timestamp") and item["unit"] is None)), "schema.unsupported")
+    names = [item["name"] for item in slots]
+    _require(names == sorted(set(names)), "schema.unsupported")
+    return copy.deepcopy(slots)
+
+
 def checked_supported_rule_formats(formats):
     _require(type(formats) is tuple and 0 < len(formats) <= len(RULE_FORMATS)
              and all(type(f) is str and f in RULE_FORMATS for f in formats)
@@ -143,8 +156,8 @@ def checked_supported_rule_formats(formats):
     return formats
 
 
-def _bounded(items):
-    return {"type": "array", "items": items, "minItems": 1, "maxItems": MAX_FIELDS}
+def _bounded(items, *, minimum=1):
+    return {"type": "array", "items": items, "minItems": minimum, "maxItems": MAX_FIELDS}
 
 
 _TAXONOMY_MULTI_SCHEMA = _object(
@@ -155,9 +168,24 @@ _TAXONOMY_MULTI_SCHEMA = _object(
                              required=_BOOL, bindings=_bounded(_object(slot=_STRING, field=_STRING)))))
 
 
+_MODULE_SLOT_SCHEMA = _object(name=_STRING, type=_enum("integer", "string", "timestamp"),
+                             unit={"type": ["string", "null"], "enum": ["bytes", None]})
+_MODULE_PREDICATE_SCHEMA = {"anyOf": [
+    _object(slot=_STRING, op=_enum("present")),
+    _object(slot=_STRING, op=_enum("equals"), value={"anyOf": [
+        _STRING, {"type": "integer", "minimum": 0, "maximum": (1 << 53) - 1}]})]}
+_TAXONOMY_MODULE_SCHEMA = _object(
+    description={"type": "string", "minLength": 1, "maxLength": 512},
+    slots=_bounded(_MODULE_SLOT_SCHEMA),
+    fields=_bounded(_object(name=_STRING, slot=_STRING, required=_BOOL,
+                            description={"type": "string", "minLength": 1, "maxLength": 512})),
+    applicability=_object(all_of=_bounded(_MODULE_PREDICATE_SCHEMA, minimum=0)))
+
+
 def response_schema(domain, *, rule_format=None):
     selected = checked_rule_format(domain, rule_format)
-    rule_schema = _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain]
+    rule_schema = (_TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
+                   _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain])
     # Nested union, NOT a root anyOf (unsupported in strict structured output).
     unknown = _object(kind=_enum("unknown"), reason=_enum("insufficient_information", "unsupported_format"))
     return _object(decision={"anyOf": [unknown, _object(kind=_enum("candidate"),
@@ -235,6 +263,24 @@ _TAXONOMY_MULTI_INSTRUCTIONS = (
 )
 
 
+_TAXONOMY_MODULE_INSTRUCTIONS = (
+    "This is a separate owner-authorized independent module-definition research task, not a source mapping. "
+    "Use only registered taxonomy.module.* tools. Inspect the owner-confirmed abstract semantic slots and "
+    "authorized teaching evidence, search/read existing independent definitions first; reuse a suitable exact "
+    "approved definition only after the owner's independent checks. If a new definition is justified, use "
+    "taxonomy.module.draft or module.repair with action=propose and only description, slots, fields, applicability. "
+    "The owner supplies the exact allocated module identity/version and immutable semantic slot contract. "
+    "Keep every owner-confirmed slot name/type/unit unchanged in canonical name order; do not invent slots, "
+    "source-specific normalized field names, class mappings, module IDs, dependency pins or code. Fields describe "
+    "semantic outputs referencing existing slots only; sorted unique field names. Applicability is a bounded "
+    "all_of of present or typed equals predicates, sorted unique by slot. Empty all_of means unconditional. "
+    "Do not infer applicability from missing data, copy training or hidden controls into prose, or use arbitrary "
+    "functions. Stage and finish only the actual independently validated draft or catalog candidate with explicit "
+    "target and slot. Neither draft, test, stage nor finish publishes a definition; owner publication is separate. "
+    "If no acceptable definition is justified by evidence, defer without fabrication."
+)
+
+
 def _map(rows):
     _require(len(rows) <= 32 and len({r["key"] for r in rows}) == len(rows))
     return {r["key"]: r["value"] for r in rows}
@@ -245,8 +291,13 @@ def _materialize(context, result):
     selected = authoring_format(context)
     if selected == TAXONOMY_MULTI_FORMAT:
         allowed_refs = checked_module_refs(context.get("module_refs"))
+        _require("semantic_slots" not in context, "schema.unsupported")
+    elif selected == TAXONOMY_MODULE_FORMAT:
+        semantic_slots = checked_semantic_slots(context.get("semantic_slots"))
+        _require(context.get("upstream") is None and "upstream" in context
+                 and "module_refs" not in context, "schema.unsupported")
     else:
-        _require("module_refs" not in context, "schema.unsupported")
+        _require("module_refs" not in context and "semantic_slots" not in context, "schema.unsupported")
     if not Draft202012Validator(response_schema(domain, rule_format=selected)).is_valid(result):
         raise ProposalError("proposal.schema_invalid")
     decision = result["decision"]
@@ -255,7 +306,10 @@ def _materialize(context, result):
     rule = copy.deepcopy(decision["rule"])
     rule.update(format=selected, id=context["rule_id"], version=context["version"])
     upstream = context["upstream"]
-    if domain == "parser":
+    if selected == TAXONOMY_MODULE_FORMAT:
+        _require(rule["slots"] == semantic_slots, "proposal.semantic_slots_denied")
+        module_definition_shape(rule)
+    elif domain == "parser":
         rule.update(source=context["source"], capture_schema=context["capture_schema"])
         rule["discriminators"] = _map(rule["discriminators"])
         parser_shape(rule)
@@ -447,8 +501,8 @@ class OpenAIProposalProvider:
     def _payload(self, context, max_output):
         # The one-shot F07 provider remains the exact legacy contract;
         # only the explicitly admitted K05 research route supports 1.1.
-        _require(authoring_format(context) in LEGACY_RULE_FORMATS and "module_refs" not in context,
-                 "schema.unsupported")
+        _require(authoring_format(context) in LEGACY_RULE_FORMATS and
+                 "module_refs" not in context and "semantic_slots" not in context, "schema.unsupported")
         return {
             "model": self.config.model,
             "messages": [

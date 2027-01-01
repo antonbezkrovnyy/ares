@@ -16,12 +16,13 @@ from jsonschema import Draft202012Validator
 
 from ._f04 import ControlError, timestamp, uid
 from .contracts import canonical_json, content_digest, load_json, validate_contract
-from .domains.rules import (normalization_shape, parser_shape, taxonomy_shape, token, version)
+from .domains.rules import (normalization_shape, parser_shape, taxonomy_shape, module_definition_shape, token, version)
 from .engine_types import Access, Decision, EngineError, EngineWait, ToolCall, checked_ref, require
 from .gateway import ContextAccess, ModelRequest, ProviderResult
 from .llm_provider import (OpenAIProposalProvider, ProviderConfig, ProposalError, _DOMAIN_INSTRUCTIONS,
-                           _TAXONOMY_MULTI_INSTRUCTIONS, LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT,
-                           authoring_format, checked_rule_format, checked_module_refs,
+                           _TAXONOMY_MULTI_INSTRUCTIONS, _TAXONOMY_MODULE_INSTRUCTIONS,
+                           LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,
+                           authoring_format, checked_rule_format, checked_module_refs, checked_semantic_slots,
                            checked_supported_rule_formats, _materialize, response_schema)
 from .orchestration import GatewayDecisionAdapter
 from .research_material import CATEGORY, MAX_RESULT_BYTES, OWNERS, ResearchMaterial
@@ -102,6 +103,23 @@ _TOOL_HELP = {
     "case_status": "Inspect the exact selected target/slot or teaching observation. A historical signal differs from selected validation. Inspect blockers, guidance, interface_gaps and unknown_values when offered; distinguish registered-but-missing value, unknown enum and actual interface gap.",
     "explain": "Request bounded explanation of an actual selected issue/receipt code or training blocker; use exact reason such as parser.slot_unbound, not guessed evidence or held-out answers.",
 }
+_MODULE_TASK_TYPE = "research_module_definition"
+_MODULE_TOOL_EFFECTS = {
+    "taxonomy.module.inspect": "read", "taxonomy.module.search": "read", "taxonomy.module.read": "read",
+    "taxonomy.module.draft": "draft_mutation", "taxonomy.module.repair": "draft_mutation",
+    "taxonomy.module.preview": "validate", "taxonomy.module.test": "validate",
+    "taxonomy.module.stage": "draft_mutation",
+}
+_MODULE_TOOL_HELP = {
+    "taxonomy.module.inspect": "Read the exact owner-approved abstract slot interface and authorized semantic teaching evidence. No source field mapping or frozen answers.",
+    "taxonomy.module.search": "Discover existing approved independent definitions for reuse. A returned catalog position is not proof of suitability.",
+    "taxonomy.module.read": "Read an exact authorized reusable module definition from the bound catalog position.",
+    "taxonomy.module.draft": "Use action=propose with a fresh draft slot and full independent definition fields; exact owner identity and semantic slots are pinned.",
+    "taxonomy.module.repair": "Use action=propose with a fresh draft slot, existing base, and full revised definition respecting the same owner slot contract.",
+    "taxonomy.module.preview": "Execute the exact selected draft or catalog definition on authorized semantic teaching evidence; not source normalization.",
+    "taxonomy.module.test": "Run independent frozen module-definition controls and inspect bounded outcomes; no publication.",
+    "taxonomy.module.stage": "Stage only the actual checked independent definition as a private dictionary candidate, not a release.",
+}
 _ALLOWED = frozenset({"read", "validate", "draft_mutation"})
 _SHAPE = {"parser": parser_shape, "normalization": normalization_shape, "taxonomy": taxonomy_shape}
 _DEFER = {"insufficient_information", "unsupported_format", "missing_dependency"}
@@ -131,8 +149,19 @@ def _strict_args(schema):
     return variants[0] if len(variants) == 1 else {"anyOf": variants}
 
 
+def _proposal_tools(domain, selected):
+    prefix = "taxonomy.module" if selected == TAXONOMY_MODULE_FORMAT else domain
+    return {prefix + ".draft", prefix + ".repair"}
+
+
+def _tool_in_format(name, effect, selected):
+    if selected == TAXONOMY_MODULE_FORMAT:
+        return _MODULE_TOOL_EFFECTS.get(name) == effect
+    return not name.startswith("taxonomy.module.")
+
+
 def _can_propose(name, env):
-    return (env["authoring"] is not None and name in {env["view"]["domain"] + k for k in (".draft", ".repair")}
+    return (env["authoring"] is not None and name in _proposal_tools(env["view"]["domain"], _research_format(env))
             and any(t["name"] == name and t["effect"] == "draft_mutation" for t in env["view"]["tools"]))
 
 
@@ -144,8 +173,13 @@ def _research_format(env):
         require(authoring is None or authoring.get("domain") == domain, "schema.unsupported")
         if selected == TAXONOMY_MULTI_FORMAT:
             checked_module_refs(authoring.get("module_refs"))
+            require("semantic_slots" not in authoring, "schema.unsupported")
+        elif selected == TAXONOMY_MODULE_FORMAT:
+            checked_semantic_slots(authoring.get("semantic_slots"))
+            require("upstream" in authoring and authoring["upstream"] is None and "module_refs" not in authoring,
+                    "schema.unsupported")
         elif authoring is not None:
-            require("module_refs" not in authoring, "schema.unsupported")
+            require("module_refs" not in authoring and "semantic_slots" not in authoring, "schema.unsupported")
         return selected
     except (ProposalError, TypeError, KeyError):
         raise EngineError("schema.unsupported") from None
@@ -165,6 +199,8 @@ def research_response_schema(env):
     selected = _research_format(env)
     variants = []
     for t in env["view"]["tools"]:
+        if not _tool_in_format(t["name"], t["effect"], selected):
+            continue
         args = _strict_args(t["input"])
         common = dict(tool_id=_literal(t["name"]), args=args)
         if (t["name"] == domain + ".report_feedback" and t["effect"] == "draft_mutation"):
@@ -173,7 +209,7 @@ def research_response_schema(env):
             feedback_text = {"type": "string", "minLength": 1, "maxLength": 180}
             variants.append(_object(action=_literal("report_feedback"), **common,
                                     feedback=_object(problem=feedback_text, requested=copy.deepcopy(feedback_text))))
-        elif t["name"] in {domain + ".draft", domain + ".repair"} and t["effect"] == "draft_mutation":
+        elif t["name"] in _proposal_tools(domain, selected) and t["effect"] == "draft_mutation":
             # K05 always binds model-authored rules on this exact settled step.
             # Offering a second plain tool variant invites an unbound mutation.
             # Direct F03 trusted callers still retain the ordinary bound tools.
@@ -182,9 +218,10 @@ def research_response_schema(env):
                 variants.append(_object(action=_literal("propose"), **common, rule=rule))
         else:
             variants.append(_object(action=_literal("tool"), **common))
-    variants += [_object(action=_literal("finish"), slot={"type": "integer", "minimum": 0, "maximum": 7}),
-                 _object(action=_literal("defer"), reason=_literal(*sorted(_DEFER)))]
-    if domain == "parser":
+    if selected != TAXONOMY_MODULE_FORMAT:
+        variants.append(_object(action=_literal("finish"), slot={"type": "integer", "minimum": 0, "maximum": 7}))
+    variants.append(_object(action=_literal("defer"), reason=_literal(*sorted(_DEFER))))
+    if domain == "parser" or selected == TAXONOMY_MODULE_FORMAT:
         variants.append(_object(action=_literal("finish"), slot={"type": "integer", "minimum": 0, "maximum": 7},
                                 target=_literal("catalog", "draft")))
     return _object(decision={"anyOf": variants})
@@ -201,7 +238,7 @@ def _context_metadata(owner, task_id, supplied):
     except ProposalError:
         raise EngineError("schema.unsupported") from None
     if raw is None:
-        require(declared != TAXONOMY_MULTI_FORMAT, "schema.unsupported")
+        require(declared in LEGACY_RULE_FORMATS, "schema.unsupported")
         return None
     require(type(raw) is dict and token(raw.get("rule_id")) and version(raw.get("version")) and
             raw.get("domain", name) == name, "schema.invalid")
@@ -224,8 +261,20 @@ def _context_metadata(owner, task_id, supplied):
             module_refs = checked_module_refs(raw["module_refs"])
         except ProposalError:
             raise EngineError("schema.unsupported") from None
+    elif selected == TAXONOMY_MODULE_FORMAT:
+        require(advertised == selected and type(actual) is dict and actual == raw
+                and set(raw) == {"domain", "rule_id", "version", "upstream", "rule_format", "semantic_slots"}
+                and raw["upstream"] is None
+                and owner.descriptor.task_types == (_MODULE_TASK_TYPE,)
+                and {t.tool_id: t.effect_class for t in owner.descriptor.tools} == _MODULE_TOOL_EFFECTS,
+                "schema.unsupported")
+        require(getattr(owner, "model_material_authorized", False) is True, "policy.denied")
+        try:
+            semantic_slots = checked_semantic_slots(raw["semantic_slots"])
+        except ProposalError:
+            raise EngineError("schema.unsupported") from None
     else:
-        require("module_refs" not in raw, "schema.unsupported")
+        require("module_refs" not in raw and "semantic_slots" not in raw, "schema.unsupported")
     # Explicit allowlist: no unknown profile keys or hidden sample corpus can enter this port.
     data = dict(domain=name, rule_id=raw["rule_id"], version=raw["version"],
                 upstream=copy.deepcopy(raw.get("upstream")))
@@ -233,22 +282,26 @@ def _context_metadata(owner, task_id, supplied):
         require(token(raw.get("source")) and version(raw.get("capture_schema")) and
                 data["upstream"] is None, "schema.invalid")
         data.update(source=raw["source"], capture_schema=raw["capture_schema"])
-    else:
+    elif selected != TAXONOMY_MODULE_FORMAT:
         (parser_shape if name == "normalization" else normalization_shape)(data["upstream"])
     if selected == TAXONOMY_MULTI_FORMAT:
         data.update(rule_format=selected, module_refs=module_refs)
+    elif selected == TAXONOMY_MODULE_FORMAT:
+        data.update(rule_format=selected, semantic_slots=semantic_slots)
     return data
 
 
 def _script_rule(native, env):
     domain = env["view"]["domain"]
-    _SHAPE[domain](native)
     selected = checked_rule_format(domain, native.get("format"))
+    (module_definition_shape if selected == TAXONOMY_MODULE_FORMAT else _SHAPE[domain])(native)
     if env.get("authoring") is not None:
         require(selected == _research_format(env), "policy.denied")
         if selected == TAXONOMY_MULTI_FORMAT:
             require([m["module_ref"] for m in native["modules"]] ==
                     checked_module_refs(env["authoring"]["module_refs"]), "policy.denied")
+        elif selected == TAXONOMY_MODULE_FORMAT:
+            require(native["slots"] == checked_semantic_slots(env["authoring"]["semantic_slots"]), "policy.denied")
     schema = response_schema(domain, rule_format=selected)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
     if domain == "parser":
         schema = next(arm for arm in schema["anyOf"] if native["codec"] in arm["properties"]["codec"]["enum"])
@@ -378,15 +431,17 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
         selected = _research_format(context)
         _require_provider_format(self.config, selected)
         multi = selected == TAXONOMY_MULTI_FORMAT
-        require((not multi and "rule_format" not in view) or
-                (multi and view.get("rule_format") == selected), "schema.unsupported")
-        instruction = _TAXONOMY_MULTI_INSTRUCTIONS if multi else _DOMAIN_INSTRUCTIONS[view["domain"]]
+        module = selected == TAXONOMY_MODULE_FORMAT
+        require((not (multi or module) and "rule_format" not in view) or
+                ((multi or module) and view.get("rule_format") == selected), "schema.unsupported")
+        instruction = (_TAXONOMY_MODULE_INSTRUCTIONS if module else
+                       _TAXONOMY_MULTI_INSTRUCTIONS if multi else _DOMAIN_INSTRUCTIONS[view["domain"]])
         return {
             "model": self.config.model, "n": 1, "store": False, "max_completion_tokens": max_output,
             "messages": [{"role": "system", "content": _SYSTEM + "\n" + instruction},
                          {"role": "user", "content": canonical_json(view).decode("utf-8")}],
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "ares_research_" + view["domain"] + ("_v11" if multi else ""),
+                "name": "ares_research_" + view["domain"] + ("_module_v10" if module else "_v11" if multi else ""),
                 "strict": True, "schema": research_response_schema(context)}},
         }
 
@@ -593,11 +648,13 @@ class ResearchBridge(GatewayDecisionAdapter):
             require(t is not None and t.tool_id in ctx.tools and t.definition_ref == row["tool_ref"] and
                     t.version == row["tool_version"] and t.effect_class == row["effect_class"] and
                     t.input.body == row["input"]["body"], "artifact.stale_validation")
-            if t.effect_class not in _ALLOWED or not name.startswith(self.owner + "."):
+            if (t.effect_class not in _ALLOWED or not name.startswith(self.owner + ".")
+                    or not _tool_in_format(name, t.effect_class, selected)):
                 continue
             refs.append(t.definition_ref)
             allowed.add(name)
-            helptext = _TOOL_HELP.get(name.rsplit(".", 1)[-1], "Use this registered local owner tool within its schema.")
+            helptext = (_MODULE_TOOL_HELP[name] if selected == TAXONOMY_MODULE_FORMAT else
+                        _TOOL_HELP.get(name.rsplit(".", 1)[-1], "Use this registered local owner tool within its schema."))
             tools.append({"name": name, "effect": t.effect_class, "description": helptext,
                           "input": copy.deepcopy(t.input.body)})
         self._model_policy(refs)
@@ -629,9 +686,9 @@ class ResearchBridge(GatewayDecisionAdapter):
                         "history": history, "issue_code": ctx.issue_code},
                "authoring": authoring,
                "authorized_refs": refs, "receipts": receipts, "hypotheses": hypotheses}
-        if selected == TAXONOMY_MULTI_FORMAT:
-            # Version only; exact approved refs remain private until actual
-            # authorized catalog observations expose them to the researcher.
+        if selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT):
+            # Version only; approved refs or abstract slots remain private until
+            # an actual authorized catalog/inspect observation exposes them.
             env["view"]["rule_format"] = selected
         progress = self._owner_progress()
         if progress is not None:
@@ -663,13 +720,14 @@ class ResearchBridge(GatewayDecisionAdapter):
             if a["action"] == "propose":
                 # Bind untrusted content ONLY after confirmed F04 accounting, under current task
                 # authority. Idempotent by task+step+slot; actual mutation is the F03 owner tool.
+                selected = checked_rule_format(self.owner, a["rule"].get("format"))
                 require(t.effect_class == "draft_mutation" and t.tool_id in
-                        {self.owner + ".draft", self.owner + ".repair"}, "policy.denied")
+                        _proposal_tools(self.owner, selected), "policy.denied")
                 try:
-                    # For the multi-module format, even a settled proposal must
-                    # still use the exact currently owner-approved mapping pins.
+                    # For the separately versioned taxonomy and module formats,
+                    # even settled proposals use the current exact owner contract.
                     # No recovery can downgrade or synthesize dependencies.
-                    if a["rule"].get("format") == TAXONOMY_MULTI_FORMAT:
+                    if selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT):
                         authoring = _context_metadata(self.domain, self.task["id"], self._authoring)
                         env = {"view": {"domain": self.owner}, "authoring": authoring}
                         _require_provider_format(self.provider.config, _research_format(env))
