@@ -14,10 +14,10 @@ Ares помогает SOC подключать новые источники т�
 
 ## Запуск локального инженерного стенда
 
-[Инструкция с командами и проверяемым учебным сценарием](docs/implementation/LOCAL_STAND.md). Нужны Docker и Docker Compose; оператор явно создаёт приватную установку, устанавливает необходимые образы и запускает JetStream без опубликованных портов. Пример начала:
+[Инструкция с командами и проверяемым учебным сценарием](docs/implementation/LOCAL_STAND.md). [Пошаговое развёртывание на VPS](docs/implementation/VPS_DEPLOYMENT.md). Нужны Docker и Docker Compose; оператор явно создаёт приватную установку, устанавливает необходимые образы и запускает JetStream без опубликованных портов. Пример начала:
 
 ```sh
-D=./private-ares-stand
+D="$HOME/private-ares-stand"
 sh scripts/stand.sh init "$D"
 sh scripts/stand.sh install "$D"
 sh scripts/stand.sh start "$D"
