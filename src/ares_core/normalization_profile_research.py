@@ -101,7 +101,7 @@ class NormalizationProfileResearch(OwnerJournal):
         self._inputs=[to_version_ref(self.profile["parser"],published=True),to_version_ref(self.profile_ref,published=True),
                       _fref(self.scope,"controls",self._controls)]
         self._goal={"criterion":TASK_KIND,"profile":self._inputs[1],"controls_ref":self._inputs[-1],
-                    "authorization":_fref(self.scope,"policy",{"synthetic":self._allow,"grants":self._grants})}
+                    "disclosure_ref":_fref(self.scope,"policy",{"synthetic":self._allow,"grants":self._grants})}
         self.descriptor=descriptor(self.scope,TASK_KIND,(
             ("profile_get","read",{},{"fields":_COUNT,"definitions":_COUNT}),
             ("profile_check","validate",{},{"passed":_FLAG,"checks":_COUNT,"training_fit":_FLAG,"binding_coverage":_FLAG}),
