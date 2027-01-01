@@ -1,0 +1,97 @@
+diff --git a/docs/implementation/K07_DECISION_DIAGNOSTICS.md b/docs/implementation/K07_DECISION_DIAGNOSTICS.md
+new file mode 100644
+index 0000000..ba30385
+--- /dev/null
++++ b/docs/implementation/K07_DECISION_DIAGNOSTICS.md
+@@ -0,0 +1,55 @@
++# K07/K05. Closed diagnostics for a settled rejected decision
++
++A public trace from Qwen study 53173314056 shows Parser's sixth settled
++model call rejected as `proposal.invalid_output`, with no F03 receipt
++and eventual `tool.invalid_arguments`. It does **not** prove which provider
++field or constraint failed. Earlier code discarded both the rejected payload
++(correct) and every structured failure category (diagnostic gap). No
++retrospective reconstruction or private trace key is justified.
++
++The K05 research HTTP route verifies the pinned model and authoritative usage
++before classifying the response. A rejected decision can retain a small
++`diagnostic` object in the existing protected, digest-bound result:
++
++- `response`: malformed choices/message/content/envelope, strict JSON decode
++  failure or unsupported provider function-call response;
++- `decision_schema`: missing/invalid action, unavailable tool, invalid
++  authorable rule structure or another response-schema constraint;
++- `tool_arguments`: schema failure inside arguments of an exact registered
++  action/tool arm (not an F03 tool receipt);
++- `proposal_materialize`: a well-shaped proposal or protected requirement
++  cannot satisfy native materialization constraints;
++- `feedback_text`: a well-shaped explicit feedback note fails its lexical gate.
++
++Each category and property-path token is a fixed enum. Array indexes become
++`$item`; tokens outside the fixed vocabulary become `$field`. Ambiguous
++unions report their containing field, not a guessed branch. Paths have at most
++12 tokens. No rejected provider JSON, tool ID, values, dynamic keys, raw response
++body, answers, exceptions, credentials, sample, or hidden reasoning are
++retained. Refusal, incomplete generation and budget overrun retain previous stop
++reasons. Missing/contradictory usage, wrong model, unknown transport or unresolved
++handoff remain UNKNOWN: no inferred decision diagnosis, settlement or new send.
++Standalone F05 proposals are unchanged; this contract is for K05 research.
++
++The optional public `decision_diagnostic` contains stage/category only, from a
++scoped digest-verified F04 settled invalid action with no F03 outcome; receipt
++is `not_applicable`, not rejected tool execution. Public analysis repeats only
++those codes and sequence under `decision_failures`. The existing owner-encrypted
++diagnostic envelope may add the closed path under the same explicit synthetic
++grant and bounded detail budget (never plaintext owner file). A later decision
++may receive this bounded diagnostic in the same authorized task-local K05
++history. Historical traces without the optional marker remain unchanged;
++missing diagnostic is not proof of successful output or a particular failure.
++
++Diagnostics do not grant another attempt or make a proposal authoritative.
++Independent F03/K07 recovery policy controls correction from settled no-effect
++evidence and existing budget. UNKNOWN never retries. Runtime publication,
++owner evidence, tool admission, materialization, schema and accounting do not
++change.
++
++Acceptance uses the actual local HTTP peer, F02/F03/F04/K05 ledger and ephemeral
++test-only encryption: malformed content, wrong registered-tool args, invalid
++native rule structure, materialization constraint, unavailable tool and extra
++field; unknown usage non-replay; strict public projection and absence of
++rejected sentinel from durable stores, public/decrypted owner artifacts and
++later prompt. These are not evidence of real model quality.
+diff --git a/src/ares_core/research_trace.py b/src/ares_core/research_trace.py
+index 64cc150..46e1dbc 100644
+--- a/src/ares_core/research_trace.py
++++ b/src/ares_core/research_trace.py
+@@ -383,6 +383,7 @@ def _turn(name, row, sequence, *, scalable=False):
+             and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+         _put(out,"local_rejection",_choice(row.get("local_rejection"),{"neighbor.proposal_rejected"}))
+     if (out.get("state")=="settled" and out["decision"].get("action")=="invalid"
++            and out["decision"].get("reason") in {"proposal.invalid_output","feedback.invalid_text"}
+             and out.get("receipt")=="not_applicable" and "decision_digest" in out
+             and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+         d = checked_public_diagnostic(row.get("decision_diagnostic"))
+@@ -462,7 +463,10 @@ def analyze(name, turns, state=None):
+                 own.setdefault("test", seq)
+             elif "test" in own and tool == "stage" and data.get("staged") is True:
+                 own.setdefault("stage", seq)
++    decision_failures = [{"sequence":r["sequence"], **r["decision_diagnostic"]}
++                         for r in turns if "decision_diagnostic" in r]
+     return {
++        **({"decision_failures":decision_failures} if decision_failures else {}),
+         "required_phases": list(basis), "verified_foundations": global_phase,
+         "missing_foundations": [p for p in foundations if p not in global_phase],
+         "slots": [{"slot": n, "verified": own,
+diff --git a/tests/test_decision_diagnostics.py b/tests/test_decision_diagnostics.py
+index bd6a24c..b93b085 100644
+--- a/tests/test_decision_diagnostics.py
++++ b/tests/test_decision_diagnostics.py
+@@ -82,6 +82,8 @@ class Diagnostics(unittest.TestCase):
+                     pub=load_json((root/PUBLIC_FILE).read_bytes())
+                     row=pub["tasks"][0]["turns"][0]
+                     self.assertEqual(row["decision_diagnostic"],{"stage":stage,"category":category})
++                    self.assertEqual(pub["tasks"][0]["analysis"]["decision_failures"],
++                                     [{"sequence":1,"stage":stage,"category":category}])
+                     self.assertEqual(row["receipt"],"not_applicable")
+                     self.assertNotIn("tool_id",row["decision"])
+                     self.assertNotIn("invocation_id",row)
