@@ -60,3 +60,26 @@ existing durable runtime flow tests. 13 legacy Python owner/compiler tests
 unchanged. New F05/F07 structural schemas generated with legacy fixture bytes
 unchanged. Graph-integrated final rebase requires the exact combined test run.
 No external model, customer data, secrets or remote publication.
+
+## K06 exact assembly and replay
+
+K06 now explicitly permits the new native Normalization rule format only with
+exactly one direct published, current chain profile component and exact Parser
+rule. It recursively visits every scoped current dependency, independently
+re-lowers the profile via the verified closure and compares exact native bytes.
+A chain retained from the previous F07 bundle must be explicitly reselected;
+it cannot be inherited without its K01 closure. This does not substitute for
+publisher evidence or Rust gate. Native Parser graph K06 component assembly is
+a separate coordinated owner integration.
+
+Actual local synthetic acceptance: two independently published source-bound
+chain profiles reuse the exact ordered transform/dictionary definitions. Their
+taxonomy rules are independently checked and published through F03. K06 admits
+with the real Rust gate, stale selected profile rejects admission and activation,
+revoked content access prevents assembly, retained chain omission rejects
+successor admission. After exact CAS activation of the first bundle an
+unknown-family observation is retained; second K06 assembly/activation keeps
+all previous frozen examples and adds the new family. Explicit F07 same-identity
+replay emits a complete event on the exact new chain Normalization release.
+This is real activation and manual F07 replay, not a claim that an F02 feedback
+occurrence was automatically resolved. 1/1 actual K06 acceptance passed.
