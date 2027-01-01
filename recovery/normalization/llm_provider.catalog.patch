@@ -1,0 +1,19 @@
+--- a/src/ares_core/llm_provider.py
++++ b/src/ares_core/llm_provider.py
+@@ -30,6 +30,7 @@
+ from .gateway import ContextAccess, ModelRequest, ProviderResult
+ from .llm_brief import brief_for
+ from .normalization_asset_wire import ASSET_FORMATS
++from .normalization_primitives import OPERATIONS as NORMALIZATION_OPERATIONS
+ 
+ MAX_WIRE = 128 * 1024
+ CATEGORY = "synthetic"
+@@ -96,7 +97,7 @@
+                     mode=_enum("token", "uint", "ipv4", "hex", "words"), words=_INT)), suffix=_STRING))
+     ]},
+     "normalization": _object(fields=_array(_object(name=_STRING, capture=_STRING,
+-        operation=_enum("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"),
++        operation=_enum(*NORMALIZATION_OPERATIONS),
+         required=_BOOL, unit={"type": ["string", "null"], "enum": ["bytes", None]},
+         mapping=_array(_PAIR)))),
+     "taxonomy": _object(class_id=_STRING, class_version=_STRING,
