@@ -17,6 +17,7 @@ postgres = ["psycopg[binary]>=3.2,<4"]
 nats = ["nats-py>=2.9,<3"]
 temporal = ["temporalio>=1.9,<2"]
 trace = ["cryptography==50.0.0"]
+logicore = ["PyYAML>=6.0,<7"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

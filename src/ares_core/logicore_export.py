@@ -297,6 +297,7 @@ def convert_prepared(prepared,config,adapter,*,approved_handoff_id,approved_conf
     _require(m["handoff_id"]==approved_handoff_id and content_digest(x)==approved_config_digest,
              "logicore.authorization")
     _yaml_module()
+    _require(type(adapter) is LocalConverterCLI,"logicore.converter_adapter")
     yaml_bytes,report_bytes=adapter.convert(config=x,converter_input=_snapshot(p["converter_input"]))
     _require(type(yaml_bytes) is bytes and type(report_bytes) is bytes
         and 0<len(yaml_bytes)<=x["max_output_bytes"] and 0<len(report_bytes)<=x["max_output_bytes"],"logicore.converter_output")
@@ -314,7 +315,7 @@ def convert_prepared(prepared,config,adapter,*,approved_handoff_id,approved_conf
     except Exception:raise BundleError("logicore.converter_report") from None
     helpers=_yaml_rule(yaml_bytes,m["parser_id"],m["xp_candidate_id"])
     result={"format":FORMAT,"handoff_id":m["handoff_id"],"xp_candidate_id":m["xp_candidate_id"],
-        "xp_formula_sha256":m["xp_formula_sha256"],"native_bundle_id":m["native_bundle_id"],
+        "xp_formula_sha256":m["xp_formula_sha256"],"parser_id":m["parser_id"],"native_bundle_id":m["native_bundle_id"],
         "native_rules_digest":m["native_rules_digest"],"native_examples_digest":m["native_examples_digest"],
         "converter_input_digest":m["converter_input_digest"],"converter_config_digest":approved_config_digest,
         "converter_version_owner_attested":x["version"],"converter_source_revision_owner_attested":x["source_revision"],
@@ -334,6 +335,9 @@ def write_converted(value,directory):
     _require(m["logicore_candidate_id"]==content_digest({k:v for k,v in m.items() if k!="logicore_candidate_id"})
         and m["yaml_sha256"]==digest_bytes(text.encode("utf-8"))
         and m["replay_cases_digest"]==content_digest(value["replay_cases"]),"logicore.converted")
+    _require((m["converter_kind"],m["status"]) in (("owner_attested_converter","converter_produced_yaml_unverified"),
+        ("protocol_fixture","protocol_fixture_not_converter_proof")),"logicore.converted")
+    _yaml_rule(text.encode("utf-8"),m["parser_id"],m["xp_candidate_id"])
     stem=m["logicore_candidate_id"]
     # Fixture output never has a deployable normalization.yml suffix.
     suffix=".normalization.yml" if m["status"]=="converter_produced_yaml_unverified" else ".fixture-only.yml"
