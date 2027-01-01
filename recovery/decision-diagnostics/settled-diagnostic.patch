@@ -1,0 +1,484 @@
+diff --git a/src/ares_core/decision_diagnostics.py b/src/ares_core/decision_diagnostics.py
+new file mode 100644
+index 0000000..9d2735f
+--- /dev/null
++++ b/src/ares_core/decision_diagnostics.py
+@@ -0,0 +1,159 @@
++"""Bounded K05 decision failure classifications, never the rejected decision.
++
++Only fixed enums and schema-property tokens are persisted. No provider text,
++exception messages, rejected values/keys, regexes, indexes, expected answers or
++tool IDs are copied. These are diagnostic hints, not authorization or proof
++that a request was dispatched, settled, or eligible for another decision.
++"""
++from __future__ import annotations
++
++from jsonschema import Draft202012Validator
++
++STAGES = frozenset({"response", "decision_schema", "tool_arguments",
++                    "proposal_materialize", "feedback_text"})
++CATEGORIES = frozenset({"invalid_shape", "invalid_json", "missing_field",
++    "unexpected_field", "invalid_type", "invalid_value", "out_of_range",
++    "invalid_length", "invalid_choice", "unsupported_call", "constraint_rejected"})
++PATH_FIELDS = frozenset({
++    "choices","message","content","decision","action","tool_id","args","rule",
++    "slot","base","sample","target","mode","kind","index","hit","limit","after",
++    "field","focus","reason","component","operation","feedback_slot",
++    "category","problem","remedy","evidence","blocking","feedback","requested",
++    "codec","max_bytes","captures","discriminators","key","name","required",
++    "value","pointer","literal","template","path","prefix","suffix",
++    "fields","mapping","type","unit","source","capture","transform","default",
++    "semantic_slot","capture_slot","transform_slots","bindings","semantic_slots",
++    "module_slot","module_slots","module_relations","slots","class","class_name",
++    "class_slot","conditions","condition","roles","role","relation","relations",
++    "selector","selectors","layers","layer","layer_id","component_slot",
++    "component_slots","steps","input","output","format","parameters","dictionary",
++    "dictionary_slot","entries","from","to","variants","canonical",
++    "$field","$item",
++})
++MAX_PATH = 12
++_SCHEMA_CATEGORY = {
++    "required":"missing_field", "additionalProperties":"unexpected_field",
++    "type":"invalid_type", "enum":"invalid_choice", "const":"invalid_choice",
++    "minimum":"out_of_range", "maximum":"out_of_range",
++    "exclusiveMinimum":"out_of_range", "exclusiveMaximum":"out_of_range",
++    "minLength":"invalid_length", "maxLength":"invalid_length",
++    "minItems":"invalid_length", "maxItems":"invalid_length",
++    "minProperties":"invalid_length", "maxProperties":"invalid_length",
++    "pattern":"invalid_value", "uniqueItems":"invalid_value", "format":"invalid_value",
++}
++
++
++def diagnostic(stage, category, path=()):
++    path = ["$item" if type(v) is int else v if type(v) is str and v in PATH_FIELDS
++            else "$field" for v in path][:MAX_PATH]
++    out = {"stage":stage, "category":category, "path":path}
++    if checked_diagnostic(out) is None:
++        raise ValueError("diagnostic.invalid")
++    return out
++
++
++def checked_public_diagnostic(value):
++    """Strict projection validation; never strip arbitrary extra fields."""
++    if (type(value) is not dict or set(value) != {"stage","category"} or
++            type(value["stage"]) is not str or value["stage"] not in STAGES or
++            type(value["category"]) is not str or value["category"] not in CATEGORIES):
++        return None
++    return dict(value)
++
++
++def checked_diagnostic(value):
++    if type(value) is not dict or set(value) != {"stage","category","path"}:
++        return None
++    public = checked_public_diagnostic({k:value[k] for k in ("stage","category")})
++    path = value["path"]
++    if (public is None or type(path) is not list or len(path) > MAX_PATH or
++            any(type(v) is not str or v not in PATH_FIELDS for v in path)):
++        return None
++    return {**public, "path":list(path)}
++
++
++def invalid(stage, category, path=(), *, reason="proposal.invalid_output"):
++    return {"action":"invalid", "reason":reason, "diagnostic":diagnostic(stage,category,path)}
++
++
++def _matches(arm, obj, key):
++    values = arm.get("properties", {}).get(key, {}).get("enum")
++    return type(values) is list and key in obj and obj[key] in values
++
++
++def _select(arms, obj):
++    """Choose only schema arms matching trusted discriminants, never a guessed tool."""
++    if type(obj) is not dict:
++        return []
++    selected = list(arms)
++    for key in ("action","tool_id","codec","kind","type","operation"):
++        matched = [a for a in selected if _matches(a,obj,key)]
++        if matched:
++            selected = matched
++        elif any(key in a.get("properties",{}) and "enum" in a["properties"][key] for a in selected):
++            return []
++    # Optional finish target selects the explicitly supplied shape.
++    if len(selected)>1 and "target" in obj:
++        chosen = [a for a in selected if "target" in a.get("properties",{})]
++        if chosen:
++            selected=chosen
++    return selected
++
++
++def _first_error(schema, obj, path):
++    # All schemas were already generated locally and validation already failed.
++    # For nested unions, only interpret a uniquely matching discriminant arm.
++    error = next(Draft202012Validator(schema).iter_errors(obj), None)
++    if error is None:
++        return "invalid_shape", path
++    subpath = list(error.path)
++    here = path + subpath
++    if error.validator in ("anyOf","oneOf"):
++        selected = _select(error.validator_value, error.instance)
++        if len(selected) == 1:
++            return _first_error(selected[0], error.instance, here)
++        return "invalid_choice", here
++    category = _SCHEMA_CATEGORY.get(error.validator, "constraint_rejected")
++    if error.validator == "required" and type(error.instance) is dict:
++        missing = sorted(k for k in error.validator_value if k not in error.instance)
++        if len(missing) == 1:
++            # Only the schema-defined missing field, never an unknown supplied key.
++            here += missing
++    return category, here
++
++
++def schema_failure(schema, a):
++    """Called only after a decision failed the full unmodified local schema.
++
++    Classify arguments only for one registered action/tool arm, not for a
++    provider-invented or privileged tool. A schema failure never becomes F03
++    receipt evidence. For ambiguous union branches report the union itself.
++    """
++    try:
++        if type(a) is not dict:
++            return invalid("decision_schema","invalid_type",("decision",))
++        arms = schema["properties"]["decision"]["anyOf"]
++        if "action" not in a:
++            return invalid("decision_schema","missing_field",("decision","action"))
++        selected = [arm for arm in arms if _matches(arm,a,"action")]
++        if not selected:
++            return invalid("decision_schema","invalid_choice",("decision","action"))
++        if any("tool_id" in arm["properties"] for arm in selected):
++            if "tool_id" not in a:
++                return invalid("decision_schema","missing_field",("decision","tool_id"))
++            selected = [arm for arm in selected if _matches(arm,a,"tool_id")]
++            if not selected:
++                return invalid("decision_schema","unsupported_call",("decision","tool_id"))
++        if len(selected)>1:
++            target = "target" in a
++            exact = [arm for arm in selected if ("target" in arm["properties"])==target]
++            if exact:
++                selected=exact
++        if len(selected)!=1:
++            return invalid("decision_schema","invalid_choice",("decision",))
++        category,path = _first_error(selected[0],a,["decision"])
++        stage = "tool_arguments" if path[:2] == ["decision","args"] else "decision_schema"
++        return invalid(stage,category,path)
++    except Exception:
++        # Diagnostics can never introduce a new transport failure or expose exception details.
++        return invalid("decision_schema","constraint_rejected",("decision",))
+diff --git a/src/ares_core/research_gateway.py b/src/ares_core/research_gateway.py
+index ef5b886..cd37b1e 100644
+--- a/src/ares_core/research_gateway.py
++++ b/src/ares_core/research_gateway.py
+@@ -34,6 +34,7 @@ from .normalization_asset_wire import (ASSET_FORMATS, TASK_KIND as _ASSET_TASK_K
+ from . import parser_asset_wire as _parser_asset
+ from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
+ from .tool_rejection import is_public_tool_rejection
++from .decision_diagnostics import invalid as _invalid_decision, schema_failure
+ 
+ _SYSTEM = """You are the owner-domain researcher in one ongoing ARES research task. Choose exactly one
+ next action in the supplied JSON schema; no prose, hidden reasoning or markdown. History is your own
+@@ -433,21 +434,32 @@ def _materialize_research(authoring,wire):
+ 
+ def _action(raw, env, *, native_allowed=False):
+     """Validate the provider decision before retaining any output. Invalid output is never echoed."""
++    stage, path = "decision_schema", ("decision",)
+     try:
+-        require(type(raw) is dict and len(canonical_json(raw)) <= MAX_RESULT_BYTES, "schema.invalid")
++        if type(raw) is not dict:
++            return _invalid_decision(stage, "invalid_type", path)
++        if len(canonical_json(raw)) > MAX_RESULT_BYTES:
++            return _invalid_decision(stage, "invalid_length", path)
+         a = copy.deepcopy(raw)
+         original = None
+         if (native_allowed and a.get("action") == "propose" and type(a.get("rule")) is dict
+                 and "format" in a["rule"]):
+             original = a["rule"]
++            stage, path = "proposal_materialize", ("decision","rule")
+             a["rule"] = _script_rule(original, env)
+-        require(Draft202012Validator(research_response_schema(env)).is_valid({"decision": a}), "schema.invalid")
++        stage, path = "decision_schema", ("decision",)
++        schema = research_response_schema(env)
++        if not Draft202012Validator(schema).is_valid({"decision": a}):
++            return schema_failure(schema,a)
+         if a["action"] == "propose":
+-            require(type(a["args"].get("slot")) is int and 0 <= a["args"]["slot"] <= 7, "schema.invalid")
++            if type(a["args"].get("slot")) is not int or not 0 <= a["args"]["slot"] <= 7:
++                return _invalid_decision("tool_arguments","out_of_range",("decision","args","slot"))
++            stage, path = "proposal_materialize", ("decision","rule")
+             data = _materialize_research(env["authoring"],a["rule"])
+             a["rule"] = data["rule"]
+             require(original is None or original == a["rule"], "policy.denied")
+         elif a["action"] == "propose_requirement":
++            stage, path = "proposal_materialize", ("decision","requested")
+             from .neighbor_requirements import capabilities
+             a["requested"]=capabilities(env["view"]["domain"],a["requested"])
+         elif a["action"] == "report_feedback":
+@@ -459,10 +471,11 @@ def _action(raw, env, *, native_allowed=False):
+                 a["feedback"] = validate_feedback_text(a["feedback"])
+             except FeedbackError as exc:
+                 # Discard the rejected text before the protected turn store.
+-                return {"action": "invalid", "reason": feedback_rejection(exc)}
++                return _invalid_decision("feedback_text","constraint_rejected",("decision","feedback"),
++                                         reason=feedback_rejection(exc))
+         return a
+     except Exception:
+-        return {"action": "invalid", "reason": "proposal.invalid_output"}
++        return _invalid_decision(stage,"constraint_rejected",path)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -584,22 +597,32 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
+             cost = cfg.cost(tin, tout)
+             # A refusal, malformed candidate or incomplete generation WITH trusted usage
+             # settles the original request. No implicit retries or alternate provider.
+-            a = {"action": "invalid", "reason": "proposal.invalid_output"}
++            a = _invalid_decision("response","invalid_shape",("choices",))
+             if (tin > request.estimated_input_tokens or tout > request.estimated_output_tokens or
+                     Decimal(cost["amount"]) > Decimal(request.estimated_max_cost["amount"])):
+                 a = {"action": "stop", "reason": "proposal.budget_overrun"}
+             else:
++                # Only trusted model/usage passed above. Force closed diagnostics
++                # instead of retaining partial JSON, provider text or exception messages.
+                 try:
+                     choices = reply["choices"]
+                     require(type(choices) is list and len(choices) == 1, "schema.invalid")
+-                    choice, msg = choices[0], choices[0]["message"]
++                    choice = choices[0]
++                    a = _invalid_decision("response","invalid_shape",("choices","$item","message"))
++                    msg = choice["message"]
++                    require(type(msg) is dict, "schema.invalid")
+                     if msg.get("refusal"):
+                         a = {"action": "stop", "reason": "proposal.refused"}
+                     elif choice["finish_reason"] != "stop":
+                         a = {"action": "stop", "reason": "proposal.incomplete"}
+                     else:
++                        a = _invalid_decision("response","unsupported_call",("choices","$item","message"))
+                         require(not (msg.get("tool_calls") or msg.get("function_call")), "schema.invalid")
++                        a = _invalid_decision("response","invalid_type",("choices","$item","message","content"))
++                        require(type(msg.get("content")) is str, "schema.invalid")
++                        a = _invalid_decision("response","invalid_json",("choices","$item","message","content"))
+                         envelope = load_json(msg["content"])
++                        a = _invalid_decision("response","invalid_shape",("decision",))
+                         require(type(envelope) is dict and set(envelope) == {"decision"}, "schema.invalid")
+                         a = _action(envelope["decision"], env)
+                 except Exception:
+diff --git a/src/ares_core/research_material.py b/src/ares_core/research_material.py
+index fb815eb..10ca690 100644
+--- a/src/ares_core/research_material.py
++++ b/src/ares_core/research_material.py
+@@ -262,6 +262,11 @@ class ResearchMaterial:
+             # Never repeat generated rule text, invalid output or arbitrary model prose in a transcript.
+             item = {"call_id": r["call"], "step_id": r["step"],
+                     **{k: copy.deepcopy(a[k]) for k in ("action", "tool_id", "args", "slot", "target", "reason") if k in a}}
++            if a["action"] == "invalid":
++                from .decision_diagnostics import checked_diagnostic
++                d = checked_diagnostic(a.get("diagnostic"))
++                if d is not None:
++                    item["diagnostic"] = d  # fixed fields only; no rejected output
+             if a["action"]=="propose_requirement":
+                 resolution=load_json(r["resolved"])
+                 if type(resolution) is dict and "neighbor_rejected" in resolution:
+diff --git a/src/ares_core/research_trace.py b/src/ares_core/research_trace.py
+index 758fd53..64cc150 100644
+--- a/src/ares_core/research_trace.py
++++ b/src/ares_core/research_trace.py
+@@ -19,6 +19,7 @@ from pathlib import Path
+ from uuid import UUID
+ 
+ from .contracts import MAX_WIRE_BYTES, canonical_json, content_digest, load_json
++from .decision_diagnostics import checked_diagnostic, checked_public_diagnostic
+ 
+ VERSION = "ares.synthetic.research.trace/1"
+ EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
+@@ -381,6 +382,12 @@ def _turn(name, row, sequence, *, scalable=False):
+             and name in ("normalization","taxonomy") and out.get("receipt")=="not_applicable"
+             and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+         _put(out,"local_rejection",_choice(row.get("local_rejection"),{"neighbor.proposal_rejected"}))
++    if (out.get("state")=="settled" and out["decision"].get("action")=="invalid"
++            and out.get("receipt")=="not_applicable" and "decision_digest" in out
++            and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
++        d = checked_public_diagnostic(row.get("decision_diagnostic"))
++        if d is not None:
++            out["decision_diagnostic"] = d
+     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
+         _put(out, key, _number(row.get(key)))
+     for key in ("actual_cost", "estimated_max_cost"):
+@@ -844,6 +851,12 @@ class ResearchTrace:
+                         row["receipt"] = "pending" if not effect else "unverified"
+                     else:
+                         row["receipt"] = "not_applicable"
++                    if not effect and a.get("action")=="invalid" and set(a)=={"action","reason","diagnostic"}:
++                        d=checked_diagnostic(a["diagnostic"])
++                        if d is not None:
++                            row["decision_diagnostic"]={k:d[k] for k in ("stage","category")}
++                            if self._key is not None:
++                                self._details.setdefault(cid,{})["decision_diagnostic"]=d
+                     # Resolve a previously settled feedback binding attempt
+                     # from the trusted private K05 resolution, before any F03
+                     # invocation. No effect => no invocation/result IDs.
+@@ -909,6 +922,9 @@ class ResearchTrace:
+                 row.pop("mismatches", None)
+                 row.pop("diagnostic_codes", None)
+                 row.pop("local_rejection", None)
++                row.pop("decision_diagnostic", None)
++                if cid in self._details:
++                    self._details[cid].pop("decision_diagnostic",None)
+                 row["receipt"] = "unverified"
+             ordered.append((n, entry.get("created_at", ""), cid, row))
+         pending = cp.get("pending") or {}
+diff --git a/tests/test_decision_diagnostics.py b/tests/test_decision_diagnostics.py
+new file mode 100644
+index 0000000..bd6a24c
+--- /dev/null
++++ b/tests/test_decision_diagnostics.py
+@@ -0,0 +1,139 @@
++"""Real localhost HTTP, F02/F03/F04/K05 and encrypted diagnostic artifacts."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import sqlite3
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric import rsa
++
++from ares_core.contracts import canonical_json, load_json
++from ares_core.decision_diagnostics import checked_diagnostic, diagnostic
++from ares_core.research_trace import (OWNER_FILE, PUBLIC_FILE, ResearchTrace,
++                                      decrypt_owner, public_projection)
++from test_research_gateway import Harness, Peer, KEY, proposal, response, tool
++
++MARKER = "untrusted-secret-shaped-example-never-retain"
++
++
++def malformed_json(_):
++    reply = response({})
++    reply["choices"][0]["message"]["content"] = "{" + MARKER
++    return reply
++
++
++def bad_args(_):
++    return response(tool("probe",sample=MARKER))
++
++
++def bad_wire(_):
++    r=proposal(True); r["captures"][0]["required"]=MARKER
++    return response({"action":"propose","tool_id":"parser.draft","args":{"slot":0},"rule":r})
++
++
++def bad_material(_):
++    r=proposal(True);r["discriminators"]=[{"key":"x","value":MARKER},{"key":"x","value":"other"}]
++    return response({"action":"propose","tool_id":"parser.draft","args":{"slot":0},"rule":r})
++
++
++def unknown(_):
++    r=malformed_json(_);del r["usage"];return r
++
++
++class Diagnostics(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.key=rsa.generate_private_key(public_exponent=65537,key_size=3072)
++        pub=cls.key.public_key()
++        cls.pem=pub.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
++        cls.pin=hashlib.sha256(pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
++
++    def test_settled_distinct_diagnostics_private_path_public_codes_and_history(self):
++        cases=[
++            (malformed_json, "response","invalid_json",["choices","$item","message","content"]),
++            (bad_args,"tool_arguments","invalid_type",["decision","args","sample"]),
++            (bad_wire,"decision_schema","invalid_type",["decision","rule","captures","$item","required"]),
++            (bad_material,"proposal_materialize","constraint_rejected",["decision","rule"]),
++            (lambda _:response({"action":"tool","tool_id":MARKER,"args":{}}),
++                "decision_schema","unsupported_call",["decision","tool_id"]),
++            (lambda _:response(tool("probe",sample=0,**{MARKER:True})),
++                "tool_arguments","unexpected_field",["decision","args"]),
++        ]
++        for answer,stage,category,path in cases:
++            with self.subTest(stage=stage,category=category), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++                root=Path(tmp);p=Peer(lambda view: answer(view) if not view["history"] else response({"action":"defer","reason":"insufficient_information"}));h=Harness(root,peer=p)
++                try:
++                    trace=ResearchTrace(root,synthetic_authorized=True,public_key=self.pem,fingerprint=self.pin)
++                    end=h.run()
++                    entry=min(h.calls(),key=lambda c:h.store._row(c["call_id"])["n"])
++                    self.assertEqual(entry["state"],"settled")
++                    self.assertEqual(entry["actual_cost"]["amount"],"0.000115")
++                    _,stored=h.store._settled(entry,h.adm["task_ref"],h.route)
++                    d={"stage":stage,"category":category,"path":path}
++                    self.assertEqual(stored,{"action":"invalid","reason":"proposal.invalid_output","diagnostic":d})
++                    self.assertEqual(end.tool_calls,0)
++                    self.assertEqual(len(p.views),2)
++                    self.assertEqual(p.views[1]["history"][-1]["diagnostic"],d)
++                    trace.capture(h.session,h.store,h.domain,h.adm["task_ref"],h.route,h.wf,h.gateway)
++                    pub=load_json((root/PUBLIC_FILE).read_bytes())
++                    row=pub["tasks"][0]["turns"][0]
++                    self.assertEqual(row["decision_diagnostic"],{"stage":stage,"category":category})
++                    self.assertEqual(row["receipt"],"not_applicable")
++                    self.assertNotIn("tool_id",row["decision"])
++                    self.assertNotIn("invocation_id",row)
++                    self.assertNotIn("path",row["decision_diagnostic"])
++                    self.assertEqual(public_projection(pub),pub)
++                    private=decrypt_owner(load_json((root/OWNER_FILE).read_bytes()),pub,self.key,self.pin)
++                    self.assertEqual(private["owner_diagnostics"][0]["detail"]["decision_diagnostic"],d)
++                    self.assertEqual(private["explicit_feedback"],[])
++                    for data in (pub,private,stored,p.views[1]):
++                        self.assertNotIn(MARKER.encode(),canonical_json(data))
++                    for file in ("model-private.sqlite","f02.sqlite"):
++                        with sqlite3.connect(root/file) as db:
++                            self.assertNotIn(MARKER,"\n".join(db.iterdump()))
++                finally:
++                    h.close();p.close()
++
++    def test_unknown_usage_never_diagnostic_or_resend(self):
++        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++            root=Path(tmp);p=Peer(unknown);h=Harness(root,peer=p)
++            try:
++                trace=ResearchTrace(root,synthetic_authorized=True,public_key=self.pem,fingerprint=self.pin)
++                end=h.run()
++                self.assertEqual(end.reason_code,"effect.unknown")
++                self.assertEqual(h.calls()[0]["state"],"unknown")
++                h.wf.reconcile(h.tid)
++                trace.capture(h.session,h.store,h.domain,h.adm["task_ref"],h.route,h.wf,h.gateway)
++                pub=load_json((root/PUBLIC_FILE).read_bytes())
++                row=pub["tasks"][0]["turns"][0]
++                self.assertNotIn("decision_diagnostic",row)
++                self.assertNotIn("actual_cost",row)
++                private=decrypt_owner(load_json((root/OWNER_FILE).read_bytes()),pub,self.key,self.pin)
++                self.assertEqual(private["owner_diagnostics"],[])
++                self.assertEqual(len(p.views),1)
++            finally:
++                h.close();p.close()
++
++    def test_public_marker_is_conditional_and_path_never_projected(self):
++        from uuid import uuid4
++        base={"state":"settled","receipt":"not_applicable","decision":{"action":"invalid","reason":"proposal.invalid_output",
++                "diagnostic":diagnostic("tool_arguments","invalid_type",["decision","args","sample"])},
++              "call_id":str(uuid4()),"decision_digest":"sha256:"+"a"*64,
++              "decision_diagnostic":{"stage":"tool_arguments","category":"invalid_type"}}
++        # Rejected path cannot be passed as a freeform string or unknown field.
++        self.assertIsNone(checked_diagnostic({"stage":"response","category":"invalid_type","path":[MARKER]}))
++        self.assertEqual(diagnostic("response","invalid_type",[MARKER]),{"stage":"response","category":"invalid_type","path":["$field"]})
++        for patch_row in ({"state":"unknown"},{"receipt":"rejected"},{"invocation_id":str(uuid4())},
++                {"decision":{"action":"tool"}},{"decision_diagnostic":{"stage":"response","category":"invalid_type","path":[MARKER]}},
++                {"decision_diagnostic":{"stage":MARKER,"category":"invalid_type"}}):
++            with self.subTest(row=patch_row):
++                row=public_projection({"run":{"status":"stopped"},"tasks":[{"domain":"parser","turns":[{**base,**patch_row}]}]})["tasks"][0]["turns"][0]
++                self.assertNotIn("decision_diagnostic",row)
++                self.assertNotIn(MARKER.encode(),canonical_json(row))
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_feedback_repair.py b/tests/test_feedback_repair.py
+index 99c5559..413dcad 100644
+--- a/tests/test_feedback_repair.py
++++ b/tests/test_feedback_repair.py
+@@ -217,6 +217,7 @@ class FeedbackRepair(unittest.TestCase):
+                 entry=h.calls()[0]
+                 self.assertEqual(entry["state"],"settled")
+                 _, stored=h.store._settled(entry,h.adm["task_ref"],h.route)
+-                self.assertEqual(stored,{"action":"invalid","reason":"feedback.invalid_text"})
++                self.assertEqual(stored,{"action":"invalid","reason":"feedback.invalid_text",
++                    "diagnostic":{"stage":"feedback_text","category":"constraint_rejected","path":["decision","feedback"]}})
+                 self.assertEqual(h.session.get_checkpoint(h.tid)["checkpoint"]["tool_calls"],0)
+             finally:h.close()
