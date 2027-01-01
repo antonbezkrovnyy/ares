@@ -36,8 +36,9 @@ _MODULE = frozenset({
     "module.target_head_changed",
     "module.search_unavailable",
 })
+_CLASS = frozenset(code.replace("module.", "class.", 1) for code in _MODULE)
 PUBLIC_TOOL_REJECTIONS = MappingProxyType({
-    "parser": _PARSER, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM | _MODULE,
+    "parser": _PARSER, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM | _MODULE | _CLASS,
 })
 
 
