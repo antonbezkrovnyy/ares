@@ -36,3 +36,17 @@ complete events. The Rust candidate adds graph execution and separate local,
 bounded inspect-graph preview. Native verification requires the newly
 compiled executable; do not use the earlier binary as evidence for graph
 support. No change to main or deployment authorization is implied.
+
+## Local verification of the reconstructed implementation
+
+Rust 1.85.1 / Cargo 1.85.1, locked dependency build:
+13 native tests passed, including frozen mixed graph/legacy controls and
+rehashed component/dispatch mutation rejection. Newly compiled executable:
+41 targeted Python/reference/native integration tests passed, zero skips.
+The direct native inspect tests compare exact five-layer
+component→CEF→KV→JSON→CSV outputs, protected traces and resource counters;
+regular-repeat/optional/ambiguous-choice controls likewise compare native and
+reference results. A bounded inspection response uses the existing F01 wire
+byte limit. Twelve pre-existing F05/F07 fixture files remained byte-identical.
+These are local verification results on the recovery candidate, not performance
+or production deployment claims; normal repository CI remains independent.

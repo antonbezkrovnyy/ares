@@ -331,7 +331,10 @@ def _atom_match(a,t,m):
         try:(IPv4Address if k=="ipv4" else IPv6Address)(t);return "%"not in t
         except ValueError:return False
     if k=="words":return bool(t) and not t.startswith(" ")and not t.endswith(" ")and all(c==" "or not c.isspace()for c in t)and len([s for s in t.split(" ")if s])==a["count"]
-    if k=="ascii-class":return a["min"]<=len(t)<=a["max"]and all(any(lo<=ord(c)<=hi for lo,hi in a["ranges"])for c in t)
+    if k=="ascii-class":
+        matched=a["min"]<=len(t)<=a["max"]
+        for c in t:m.charge(len(a["ranges"]));matched &= any(lo<=ord(c)<=hi for lo,hi in a["ranges"])
+        return matched
     return _regular(a["expression"],t,m)
 
 
@@ -414,7 +417,7 @@ class ComponentSet:
                 try:return b[:mode["count"]].decode("utf-8")
                 except UnicodeError:pass
         elif k=="words":
-            i=0
+            m.charge(_bytes(t));i=0
             for n in range(mode["count"]):
                 if i>=len(t) or t[i]==" ":break
                 j=t.find(" ",i);j=len(t)if j==-1 else j
@@ -427,7 +430,9 @@ class ComponentSet:
         try:
             k=d["kind"]
             if k=="literal":
-                if t not in d["values"]:raise _NoMatch("parser.graph.component_no_match")
+                matched=False
+                for candidate in d["values"]:m.charge(_bytes(candidate));matched |= candidate==t
+                if not matched:raise _NoMatch("parser.graph.component_no_match")
                 value=t
             elif k=="atom":
                 if not _atom_match(d["matcher"],t,m):raise _NoMatch("parser.graph.component_no_match")
@@ -465,8 +470,8 @@ class ComponentSet:
                             cursor=end+len(match[1])
                             if cursor==len(t):raise _NoMatch("parser.graph.component_no_match")
                     if len(value)<e["min"]:raise _NoMatch("parser.graph.component_no_match")
-            status="matched"
             if value is not _MISSING:m.value(value)
+            status="matched"
             return value
         except _Ambiguous:status="ambiguous";raise
         finally:m.row({"kind":"component","layer":layer,"component_ref":r,"byte_start":offset,"byte_length":_bytes(t),"status":status})

@@ -1,6 +1,6 @@
 //! Closed graph parser. Exact definition refs, independently checked source
 //! shape and owner resource policy. No arbitrary regex or generated code.
-use super::{check, decode, digest, strict, shape, Ref, Parser, Codec, Res, V, Obj, TOKEN, MAX_INPUT, MAX_INT};
+use super::{check, decode, strict, shape, Ref, Parser, Codec, Res, V, Obj, TOKEN, MAX_INPUT, MAX_INT};
 use serde::Deserialize;
 use serde_json::{json, Map};
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,9 +269,9 @@ impl<'a> Program<'a>{
     }
     fn literals(&self,r:&V)->Res<&'a Vec<V>>{let d=self.resolve(r)?;check(d["kind"]=="literal",INVALID)?;arr(&d["values"])}
     fn prefix<'t>(&self,r:&V,t:&'t str,m:&mut Meter)->Res<&'t str>{
-        let mut found=None;
-        for v in self.literals(r)?{let v=st(v)?;m.charge(v.len(),self.limits)?;if t.starts_with(v){if found.is_some(){return Err(AMBIGUOUS)}found=Some(&t[..v.len()]);}}
-        found.ok_or(NOMATCH)
+        let mut found=None;let mut matches=0;
+        for v in self.literals(r)?{let v=st(v)?;m.charge(v.len(),self.limits)?;if t.starts_with(v){matches+=1;found=Some(&t[..v.len()]);}}
+        check(matches<=1,AMBIGUOUS)?;found.ok_or(NOMATCH)
     }
     fn delimiter<'t>(&self,r:&V,t:&'t str,m:&mut Meter)->Res<Option<(usize,&'t str)>>{
         let mut found=None;let mut ambiguous=false;
@@ -292,7 +292,7 @@ impl<'a> Program<'a>{
             "until"=>self.delimiter(&mode["delimiter_ref"],t,m)?.map(|(i,_)|&t[..i]).ok_or(NOMATCH),
             "bytes"=>{m.charge(t.len(),self.limits)?;t.get(..mode["count"].as_u64().ok_or(INVALID)?as usize).ok_or(NOMATCH)}
             "words"=>{
-                let count=mode["count"].as_u64().ok_or(INVALID)?;let mut i=0;
+                m.charge(t.len(),self.limits)?;let count=mode["count"].as_u64().ok_or(INVALID)?;let mut i=0;
                 for n in 0..count{
                     if i>=t.len()||t.as_bytes()[i]==b' '{break}
                     let j=t[i..].find(' ').map_or(t.len(),|x|i+x);
@@ -307,7 +307,7 @@ impl<'a> Program<'a>{
         let d=self.resolve(r)?;let p=self.limits;m.visit(p)?;m.charge(t.len(),p)?;
         let result=(||->Res<Maybe>{
             let v=match st(&d["kind"])?{
-                "literal"=>{check(arr(&d["values"])?.iter().any(|v|v.as_str()==Some(t)),NOMATCH)?;Some(json!(t))}
+                "literal"=>{let mut hit=false;for v in arr(&d["values"])?{let s=st(v)?;m.charge(s.len(),p)?;hit|=s==t;}check(hit,NOMATCH)?;Some(json!(t))}
                 "atom"=>{check(atom_match(&d["matcher"],t,m,p)?,NOMATCH)?;Some(json!(t))}
                 _=>{
                     let e=&d["expression"];match st(&e["kind"])?{
@@ -398,7 +398,7 @@ fn atom_match(a:&V,t:&str,m:&mut Meter,p:&Limits)->Res<bool>{
             t.split(' ').filter(|x|!x.is_empty()).count()as u64==a["count"].as_u64().ok_or(INVALID)?,
         "ascii-class"=>{
             let count=t.chars().count()as u64;let mut hit=a["min"].as_u64().ok_or(INVALID)?<=count&&count<=a["max"].as_u64().ok_or(INVALID)?;
-            for c in t.chars(){hit&=in_ranges(&a["ranges"],c)?;}hit
+            for c in t.chars(){m.charge(arr(&a["ranges"])?.len(),p)?;hit&=in_ranges(&a["ranges"],c)?;}hit
         }
         "regular"=>regular(&a["expression"],t,m,p)?,
         _=>return Err(INVALID),

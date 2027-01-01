@@ -842,8 +842,8 @@ fn template_capture(raw: &str, t: &Template) -> Option<Obj> {
     }
     (remaining==t.suffix).then_some(out)
 }
-fn capture_path(p: &Parser, key: &str) -> String {
-    format!("{}{}",match p.codec { Codec::JsonObject=>"/", Codec::OrderedKv=>"token:", Codec::LiteralTemplate=>"template:",Codec::ComponentGraph=>return parser_graph::capture_path(p,key).unwrap_or_default() },key)
+fn capture_path(p: &Parser, key: &str) -> Res<String> {
+    Ok(format!("{}{}",match p.codec {Codec::JsonObject=>"/",Codec::OrderedKv=>"token:",Codec::LiteralTemplate=>"template:",Codec::ComponentGraph=>return parser_graph::capture_path(p,key)},key))
 }
 static OFFSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-][0-9]{2}:[0-9]{2}\z").unwrap());
 static SYSLOG_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([0-9]{1,2}) +([0-9]{4}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\z").unwrap());
@@ -987,15 +987,15 @@ fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> 
                 .captures
                 .iter()
                 .map(|c| {
-                    (
+                    Ok((
                         c.name.as_str(),
                         (
                             rec.get(&c.key).cloned(),
-                            capture_path(p,&c.key),
+                            capture_path(p,&c.key)?,
                         ),
-                    )
+                    ))
                 })
-                .collect();
+                .collect::<Res<_>>()?;
             hits.push((*p, caps));
         }
         let mut matched: Vec<_> = hits.iter().map(|(p, _)| p.r.clone()).collect();
@@ -1313,7 +1313,16 @@ fn run() -> Res<V> {
         if args[1]=="inspect-graph"{
             check(preview.parsers.len()==1&&preview.parsers[0].codec==Codec::ComponentGraph,"preview.graph_single")?;
             let p=&preview.parsers[0];
-            return Ok(V::Array(inputs.iter().map(|x|{x.validate()?;check(x.source==p.source,"parser.source")?;parser_graph::run(p,&preview.components,&x.raw)}).collect::<Res<_>>()?));
+            let mut out=Vec::new();let mut size=2usize;
+            for x in &inputs{
+                x.validate()?;check(x.source==p.source,"parser.source")?;
+                let row=parser_graph::run(p,&preview.components,&x.raw)?;
+                let bytes=serde_json_canonicalizer::to_vec(&row).map_err(|_|"preview.response_resource")?.len();
+                size=size.checked_add(bytes+usize::from(!out.is_empty())).ok_or("preview.response_resource")?;
+                // Existing F01 wire bound, not an arbitrary operational cap.
+                check(size as u64<=MAX_FILE,"preview.response_resource")?;out.push(row);
+            }
+            return Ok(V::Array(out));
         }
         return Ok(V::Array(inputs.iter().map(|x| parser_preview_all(&preview.parsers,&preview.components,x)).collect::<Res<_>>()?));
     }
