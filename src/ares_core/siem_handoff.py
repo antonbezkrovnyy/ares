@@ -193,9 +193,12 @@ def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, sta
                        "mapping": f["mapping"]} for f in n["fields"]]
         } for n in data["normalizers"]]
         documents = {
-            "source_normalization_rules":{"parsers":data["parsers"],"normalizers":data["normalizers"]},
+            "source_normalization_rules":{"parsers":data["parsers"],"normalizers":data["normalizers"],
+                **({"parser_components":data["parser_components"]} if "parser_components" in data else {})},
             "semantic_contract":{"profiles":semantic,"field_namespace":"ares_normalized_fields_not_vendor_taxonomy",
-                                 "formats":{"parser":FORMAT_SPEC["parser"],"normalization":FORMAT_SPEC["normalization"]},
+                                 "formats":{"parser":FORMAT_SPEC["parser"] if "parser_components" not in data else
+                                    "ares.parser/1.1.0 component-graph; exact content refs to included sorted independent parser_components; owner execution_limits; typed scalar capture paths",
+                                    "normalization":FORMAT_SPEC["normalization"]},
                                  "failure_policy":"no partial normalized output on rejected parser or required normalization failure"},
             "stage_controls":packaged,
             "local_validation":{**validation,"admitted_full_chain_gate_passed":True,

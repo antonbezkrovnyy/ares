@@ -53,8 +53,18 @@ def capability_matrix():
             _cap("literal-template","bounded printable ASCII/full consumption","TEXT REST, COND, length/substr/find_substr/replace/drop [511735563,735707915,343488267,345396747,345437707,1256747275,3607594123]","one exact source/parser; byte bound, first delimiter, suffix; REST whitespace unverified"),
             _cap("literal-template/token,uint,ipv4,hex,words","exact lexical constraints","substring/replace class/strip_all [6528210059]","preserve lexemes, no NUMBER token, no shorthand"),
             _cap("json-object","strict closed JSON, duplicate rejection","JSON [735751307]","duplicates, scalar types, null/missing/extra not proved",True),
-            _cap("ordered-kv","ordered keys and Unicode token semantics","TEXT","UTF-8 byte bound/Unicode whitespace not proved",True),
-            _cap("parser graph and nested layers","unique alternatives, component provenance","submessage/subformula [735274379,898652811]","nested failure/ambiguity/resource not proved",True),
+            _cap("ordered-kv/ASCII-success-subset","exact ordered tokens, optional absence/empty, first bare token",
+                 "TEXT REST, length/substr/find_substr/replace/drop [511735563,343488267,345396747,345437707,1256747275,3607594123]",
+                 "every capture has a required native ASCII-domain normalization witness; no loss of successful output; exact source isolation"),
+            _cap("ordered-kv/general","ordered keys and Unicode token semantics","TEXT / KEYVALUE [511302027,347137419]",
+                 "documented length counts chars, not UTF-8; no Unicode raw success-domain proof",True),
+            _cap("parser graph/ASCII-root unquoted KV","native exact ASCII-class root, strict unquoted KV, unique keys, scalar exports",
+                 "TEXT REST, split/join/map/filter/unique [511735563,6524713483,1519476235,12132175883,6524712075]",
+                 "exact two-layer component closure; static native resource proof; single source; no dictionary duplicate assumption"),
+            _cap("parser graph/fixed-flat JSON string grammar","native exact literal/class regular root then strict JSON object",
+                 "TEXT REST, exact literal/substr/replace class [511735563,345396747,1256747275]",
+                 "flat fixed unique object skeleton, whole string value variables, no escapes, bounded native regular resource proof"),
+            _cap("parser graph/general or JSON nested layers","unique alternatives, component provenance","submessage/subformula [735274379,898652811]","general nested failure/ambiguity/resource and JSON strict closure not proved",True),
             _cap("multiple parsers","all candidates; ambiguity fails","COND first match [735707915,12570079371]","no precedence approximation",True),
             _cap("nonempty-string","exact string","assignment","no string() coercion"),
             _cap("uint-bytes/uint-port/uint-count","canonical unsigned 0..2^53-1/65535","number [344993547]","digits, no sign/leading zero/prefix, length/range/null; precision unverified"),
@@ -78,7 +88,7 @@ class Stmt:
     expr:Expr|None=None
     body:tuple["Stmt",...]=()
 _FN={"length":1,"substr":3,"find_substr":2,"replace":3,"strip_all":3,"number":1,"datetime":1,
-     "datetime_to_epoch":1,"epoch_to_datetime":1,"ipv4":1}
+     "datetime_to_epoch":1,"epoch_to_datetime":1,"ipv4":1,"split":2,"join":2,"unique":1,"hex_to_string":1}
 _BIN=frozenset(("+","-","mod","<","<=",">",">=","==","!=","and","or"))
 def lit(v):
     _require(v is None or type(v) in (str,int),"xp.literal")
@@ -108,16 +118,34 @@ def length(x):return call("length",x)
 def find(v,s):return call("find_substr",v,lit(s))
 def digits(v,pattern="[0-9]"):return eq(call("replace",v,lit(""),lit(pattern)),lit(""))
 def nonempty(v):return allof(ne(v,lit(None)),ne(v,lit("")))
-def _render(e):
+def list_item():
+    # The special expression is only renderable within map/filter, never an
+    # arbitrary variable name supplied by a source rule.
+    return Expr("item","_")
+def list_at(values,index):
+    _require(type(index) is int and 0<=index<=MAX_INT,"xp.list_index");return Expr("list_at",index,(values,))
+def list_each(kind,values,body):
+    _require(kind in ("map","filter"),"xp.list_operator");return Expr(kind,None,(values,body))
+def _render(e,item_scope=False):
     if e.kind=="literal":
         v=e.value
         if v is None:return "null"
         if type(v) is int:return str(v)
         lit(v);q="'" if '"' in v else '"';return q+v+q
     if e.kind=="var":return var(e.value).value
-    if e.kind=="call":call(e.value,*e.args);return e.value+"("+", ".join(map(_render,e.args))+")"
-    if e.kind=="bin":binary(e.value,*e.args);return "("+_render(e.args[0])+" "+e.value+" "+_render(e.args[1])+")"
-    if e.kind=="not":return "(not "+_render(e.args[0])+")"
+    if e.kind=="item":
+        _require(item_scope and e.value=="_" and not e.args,"xp.list_item_scope");return "_"
+    if e.kind=="list_at":
+        _require(not item_scope and len(e.args)==1,"xp.list_scope")
+        list_at(e.args[0],e.value);return _render(e.args[0])+"["+str(e.value)+"]"
+    if e.kind in ("map","filter"):
+        _require(not item_scope and len(e.args)==2,"xp.list_scope")
+        return "("+_render(e.args[0])+" "+e.kind+" "+_render(e.args[1],True)+")"
+    if e.kind=="call":
+        _require(not item_scope or e.value not in ("split","join","unique"),"xp.list_scope")
+        call(e.value,*e.args);return e.value+"("+", ".join(_render(arg,item_scope) for arg in e.args)+")"
+    if e.kind=="bin":binary(e.value,*e.args);return "("+_render(e.args[0],item_scope)+" "+e.value+" "+_render(e.args[1],item_scope)+")"
+    if e.kind=="not":return "(not "+_render(e.args[0],item_scope)+")"
     raise BundleError("xp.syntax")
 def _statements(rows,depth=0):
     lines=[];i="    "*depth
@@ -271,7 +299,8 @@ def _checked_mapping(p,n,mapping):
         and mapping["source_id"]==p["source"] and mapping["parser"]==ref(p) and mapping["normalization"]==ref(n),"xp.mapping_pin")
     fields=mapping["fields"];_require(type(fields) is list and 0<len(fields)<=len(TARGET_TYPES),"xp.mapping")
     names=[];nf={f["name"]:f for f in n["fields"]};nc={c["name"]:c["key"] for c in p["captures"]}
-    modes={part["key"]:part["mode"] for part in p["template"]["parts"]}
+    from .mp_xp_parser import capture_modes
+    modes=capture_modes(p)
     for row in fields:
         _require(type(row) is dict and row.get("target") in TARGET_TYPES and type(row.get("required")) is bool,"xp.mapping")
         t=row["target"];names.append(t);_require(t not in MANDATORY or row["required"],"xp.mandatory")
@@ -313,12 +342,13 @@ def _map(b,fields,normalized):
 def _compile(rules,mapping):
     d=rules.to_dict();_require(len(d["parsers"])==len(d["normalizers"])==1,"xp.parser_ambiguity")
     p=d["parsers"][0];n=d["normalizers"][0]
-    _require(p.get("codec")=="literal-template" and p.get("format")=="ares.parser/1.0.0" and n.get("format")=="ares.normalization/1.0.0","xp.unsupported_codec_or_format")
+    _require(n.get("format")=="ares.normalization/1.0.0","xp.unsupported_codec_or_format")
     _require(n["parser"]==ref(p) and p["capture_schema"]==n["capture_schema"],"xp.mapping_pin")
-    fields=_checked_mapping(p,n,mapping);b=Builder();captures=_parse(b,p);normalized=_normalize(b,n,captures);_map(b,fields,normalized)
-    prefix=p["template"]["parts"][0]["literal"];raw=var("$ares_raw");cond=ne(raw,lit(None))
-    if prefix:cond=allof(cond,eq(find(raw,prefix),lit(0)))
-    return cond,tuple(b.rows)
+    from .mp_xp_parser import check_parser,compile_parser,parser_condition
+    components=d.get("parser_components")
+    check_parser(p,n,components)
+    fields=_checked_mapping(p,n,mapping);b=Builder();captures=compile_parser(b,p,n,components);normalized=_normalize(b,n,captures);_map(b,fields,normalized)
+    return parser_condition(p),tuple(b.rows)
 def compile_xp(rules,mapping):
     try:
         _require(type(rules) is RuleSet,"xp.rules");cond,rows=_compile(rules,_snapshot(mapping))
