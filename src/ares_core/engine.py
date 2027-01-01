@@ -12,7 +12,7 @@ from typing import Any
 
 from .contracts import ContractError, content_digest
 from .state import StateError
-from .tool_rejection import rejection_reason
+from .tool_rejection import is_public_tool_rejection, rejection_reason
 from .engine_types import (
     CLASSES, PURE, TOKEN, VERSION, Access, Decision, Domain, DomainDescriptor,
     EngineError, EngineWait, Gateway, Invocation, Json, Limits, ModelContext, ModelNotDispatched, NoEffect, OwnerFence,
@@ -410,7 +410,10 @@ class _Execution:
                 key = self._mutation_key(row)
                 require(not mutation or key not in self.cp["failed_keys"], "tool.repeated_failed_mutation")
                 receipt = self.one(row)
-                if mutation and receipt.get("reason_code") == "tool.rejected":
+                if (mutation and receipt["status"] == "rejected"
+                        and is_public_tool_rejection(self.e.desc.domain_id, receipt.get("reason_code"))):
+                    # Closed owner diagnostics have the same proven-no-effect semantics
+                    # as generic rejection, including the unchanged-mutation guard.
                     self.cp["failed_keys"].append(key)
                 self._record(receipt)
                 p["next"] += 1

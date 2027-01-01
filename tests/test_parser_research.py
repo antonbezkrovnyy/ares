@@ -231,9 +231,17 @@ class ParserResearchTests(unittest.TestCase):
         g = ScriptedGateway([self.action("draft", slot=0), self.action("draft", slot=0)])
         self.assertEqual(self.drive(d, g).reason_code, "tool.repeated_failed_mutation")
         self.assertIsNone(d.candidate_for_slot(self.tid, 0))
+        first, = self.control.get_checkpoint(self.tid)["checkpoint"]["outcomes"]
+        self.assertEqual((first["status"], first["reason_code"]), ("rejected", "parser.slot_unbound"))
+        effect = self.control.get_effect(first["operation_id"])
+        self.assertEqual((effect["state"], effect["dispatch_count"]), ("REJECTED", 1))
         self.start(d)
         g = ScriptedGateway([self.action("feedback", reason="ambiguous")] * 2)
         self.assertEqual(self.drive(d, g).reason_code, "tool.repeated_failed_mutation")
+        first, = self.control.get_checkpoint(self.tid)["checkpoint"]["outcomes"]
+        self.assertEqual((first["status"], first["reason_code"]), ("rejected", "parser.unsupported_signal"))
+        effect = self.control.get_effect(first["operation_id"])
+        self.assertEqual((effect["state"], effect["dispatch_count"]), ("REJECTED", 1))
         self.start(d)
         g = ScriptedGateway([self.action("probe", sample=0), self.action("draft", slot=0, rule=rule())] +
                             [self.action("draft", slot=0, rule=rule())])
