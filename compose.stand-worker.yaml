@@ -4,7 +4,7 @@
 services:
   worker:
     profiles: ["worker"]
-    image: "${ARES_STAND_PROJECT:?Use the existing private stand.env}-operator"
+    image: "${COMPOSE_PROJECT_NAME:?Use the verified existing project name}-operator"
     entrypoint: ["python", "-m", "ares_core.stand_worker", "--root", "/var/lib/ares"]
     command: ["run", "--poll-seconds", "5", "--collect-limit", "32"]
     user: "65532:65532"

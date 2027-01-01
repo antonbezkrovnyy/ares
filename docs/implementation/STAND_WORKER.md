@@ -52,6 +52,8 @@ private installation /var/lib/ares-demo:
 
 ```sh
 project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' /var/lib/ares-demo/stand.env)"
+printf '%s\n' "$project" | grep -Eq '^ares-stand-[0-9a-f]{16}$' || exit 1
+export COMPOSE_PROJECT_NAME="$project"
 docker compose --project-name "$project" --env-file /var/lib/ares-demo/stand.env -f compose.stand.yaml -f compose.stand-worker.yaml --profile worker up -d --no-deps --pull never --no-build worker
 ```
 
@@ -70,7 +72,9 @@ docker compose --project-name "$project" --env-file /var/lib/ares-demo/stand.env
 
 The existing authenticated dashboard can show the same worker metadata.
 If busy, wait for the next poll. Do not expose ports or Docker socket to
-worker/dashboard. This overlay does not provision a model peer.
+worker/dashboard. The overlay selects the existing project operator image via
+its verified COMPOSE_PROJECT_NAME rather than an unrelated ambient
+ARES_STAND_PROJECT. This overlay does not provision a model peer.
 
 ## Separate owner approval for a bounded Parser research run
 
