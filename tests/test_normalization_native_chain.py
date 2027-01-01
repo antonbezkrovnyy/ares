@@ -13,7 +13,7 @@ from ares_core.domains.pipeline import evaluate
 from ares_core.engine_types import Decision,ToolCall
 from ares_core.f07_pilot import RustRuntime,runtime_binary
 from ares_core.normalization_chain import CHAIN_PROFILE_FORMAT,CHAIN_RULE_FORMAT,CHAIN_OUTPUT_SCHEMA,CHAIN_EXTENSION,catalog_pin
-from ares_core.normalization_knowledge import source_controls,lower_profile
+from ares_core.normalization_knowledge import source_controls,lower_profile,LOOKUP,TRANSFORM
 from ares_core.normalization_profile_research import NormalizationProfileResearch
 from ares_core.contracts import content_digest
 from ares_core.runtime_flow import _validate_result,FlowError
@@ -28,13 +28,27 @@ class NativeChainTests(unittest.TestCase):
     run_script=h.NormalizationRecoveryTests.run_script
     def prepare_chain(self):
         self.prepare();fields=demo_rules().to_dict()["normalizers"][0]["fields"]
+        # Two independently published real semantic conversions, not merely
+        # an identity step: source read/list -> view/enumerate -> read/list.
+        aliases=[]
+        for id,mapping in (("intermediate",{"read":"view","list":"enumerate"}),
+                           ("canonical",{"view":"read","enumerate":"list"})):
+            a,b=list(mapping.items())
+            controls=[h.case("positive","positive",a[0],h.accepted(a[1])),
+                      h.case("boundary","boundary",b[0],h.accepted(b[1])),
+                      h.case("negative","negative","unmapped",h.rejected("unknown_enum"))]
+            dictionary=self.asset({"format":LOOKUP,"id":"chain.lookup."+id,"version":"1.0.0",
+                          "input":"string","output":"string","mapping":mapping,"unknown":"reject"},controls)
+            transform=self.asset({"format":TRANSFORM,"id":"chain.transform."+id,"version":"1.0.0",
+                          "input":"scalar","operation":"enum","type":"string","unit":None,"parameters":{},"dictionary":dictionary},controls)
+            aliases.append((transform,dictionary))
         b=[];lineage={}
         for f in fields:
-            op=f["operation"];ops=["nonempty-string",op] if op=="enum" else [op]
-            pins=[self.transforms[o] for o in ops]
+            op=f["operation"]
+            pairs=aliases if op=="enum" else [(self.transforms[op],None)]
+            pins=[p for p,_ in pairs]
             b.append({"capture":f["capture"],"required":f["required"],"semantic":self.sems[f["name"]],"transforms":pins})
-            lineage[f["name"]]={"catalog":catalog_pin(),"steps":[{"transform":p,"dictionary":self.lookup if o=="enum" else None,
-                                                           "operation":o} for p,o in zip(pins,ops)]}
+            lineage[f["name"]]={"catalog":catalog_pin(),"steps":[{"transform":p,"dictionary":d,"operation":op} for p,d in pairs]}
         profile={"format":CHAIN_PROFILE_FORMAT,"id":"archive.chain","version":"1.0.0","parser":self.p_ref,
             "capture_schema":"1.0.0","bindings":b,"chain_policy":{"max_steps":2,"max_total_steps":6,"max_intermediate_utf8_bytes":64},
             "primitive_catalog":catalog_pin()}
