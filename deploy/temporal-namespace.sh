@@ -1,4 +1,5 @@
 #!/bin/sh
+# Keep LF line endings for Docker/Linux, including Windows checkouts.
 # TCP alone is insufficient: wait for real gRPC health, create default namespace,
 # then require the namespace to be describable.
 set -eu

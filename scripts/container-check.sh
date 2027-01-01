@@ -1,4 +1,5 @@
 #!/bin/sh
+# Keep LF line endings for Docker/Linux, including Windows checkouts.
 set -eu
 case "${ARES_TEST_POSTGRES_DSN:?}" in postgresql://ares:*@postgres:5432/ares) ;; *) echo 'Refusing non-smoke PostgreSQL DSN' >&2; exit 2;; esac
 case "${ARES_TEST_NATS_URL:?}" in nats://ares:*@nats:4222) ;; *) echo 'Refusing non-smoke NATS URL' >&2; exit 2;; esac

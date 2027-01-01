@@ -1,4 +1,5 @@
 #!/bin/sh
+# Keep LF line endings for Docker/Linux, including Windows checkouts.
 # Fresh disposable Temporal database only. Never run on an existing installation.
 set -eu
 : "${SQL_PASSWORD:?Disposable Temporal database password required}"

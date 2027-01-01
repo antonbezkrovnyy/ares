@@ -1,0 +1,43 @@
+name: Compose acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/compose-smoke.yml'
+      - '.gitattributes'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
+      - 'deploy/**'
+      - 'scripts/**'
+      - 'src/**'
+      - 'schemas/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+permissions: {}
+concurrency:
+  group: compose-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out public commit and verify Linux scripts under Windows-style Git conversion
+        shell: bash
+        run: |
+          git clone -c core.autocrlf=true --no-checkout https://github.com/antonbezkrovnyy/ares.git "$RUNNER_TEMP/ares"
+          cd "$RUNNER_TEMP/ares"
+          git checkout --detach "$GITHUB_SHA"
+          git ls-files --eol -- 'deploy/*.sh' 'scripts/*.sh'
+          python - <<'PY'
+          from pathlib import Path
+          scripts = [*Path('deploy').glob('*.sh'), *Path('scripts').glob('*.sh')]
+          assert scripts and all(b'\r\n' not in p.read_bytes() for p in scripts)
+          PY
+      - name: Run isolated Docker Compose acceptance
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares
+        run: sh scripts/compose-smoke.sh

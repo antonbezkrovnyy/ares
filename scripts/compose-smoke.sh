@@ -1,4 +1,5 @@
 #!/bin/sh
+# Keep LF line endings for Docker/Linux, including Windows checkouts.
 # Run in a fresh Compose project. Never use an existing customer's database.
 set -eu
 cd "$(dirname "$0")/.."

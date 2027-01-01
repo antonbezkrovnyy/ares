@@ -1,0 +1,2 @@
+# Linux scripts are also executed from Windows checkouts through Docker Desktop.
+*.sh text eol=lf
