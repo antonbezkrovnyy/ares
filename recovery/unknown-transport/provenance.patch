@@ -1,0 +1,799 @@
+diff --git a/docs/implementation/K07_UNKNOWN_TRANSPORT_PROVENANCE.md b/docs/implementation/K07_UNKNOWN_TRANSPORT_PROVENANCE.md
+new file mode 100644
+index 0000000..ebadbf4
+--- /dev/null
++++ b/docs/implementation/K07_UNKNOWN_TRANSPORT_PROVENANCE.md
+@@ -0,0 +1,53 @@
++# K07/F04. Transport provenance for an unresolved model call
++
++Study 53181826341: Parser completed six settled tool decisions. The seventh F04
++row was UNKNOWN with provider elapsed time 136087 ms. Six documented HTTP
++handoffs and an empty decision do not prove whether the seventh reached the
++endpoint, which transport stage failed, whether a response was received, or
++whether usage exists. Do not reconstruct a cause or replay that call.
++
++F04 still commits DISPATCHED before invoking the trusted provider, and UNKNOWN
++keeps the original reservation, accounting and one-send fence. A bounded
++observation can accompany the existing F02 UNKNOWN effect evidence in the
++same transaction; it has no authority to release, settle, send again, or create
++a decision. No separate accounting source or database schema is introduced.
++
++Observed checkpoints include local preflight/payload failure before socket,
++connect/DNS/TLS, postconnect authorization before POST, POST invocation,
++response headers, response body, strict outer response decoding, pinned
++model/usage checks, local result storage, and gateway settlement failure.
++Timeout categories require a caught timeout or actual local deadline
++check/interrupt observation. An observed timer interrupt does not assert
++the remote cause. Non-200 HTTP responses are classified by **status class**
++only; no URL, exact response status, response body, headers, remote message,
++model value, exception text, key or token is retained. Missing, unusable and
++contradictory usage are distinct only when observed in the actual response.
++No error category inferred from elapsed time, missing output or an HTTP
++handoff count.
++
++The closed handoff indicator is local observation: `not_started` means the
++instrumented path failed before entering the POST operation, `possible` means
++POST began or a response was received (not proof of receipt, processing or
++billing), `unobserved` applies to a returned provider result whose F04
++settlement failed without transport proof. Even `not_started` does not certify
++a releasable F04 effect. Uninstrumented exceptions, a killed process or a
++lease sweep carry the old UNKNOWN reason with no provenance. The original
++UNKNOWN transition is never rewritten. Authoritative late reconciliation
++still takes precedence; current settled/released traces do not project a
++stale UNKNOWN diagnostic.
++
++The scoped readback checks task, route, step, call, scope, F04 request digest,
++corresponding current F02 UNKNOWN effect and single dispatch. Public trace
++adds optional `transport_provenance` with closed handoff/category/status class
++and `analysis.transport_failures` with sequence. No decision, tool receipt,
++result digest or actual cost is invented. The authorized synthetic encrypted
++owner artifact may add the exact observed stage; all fields are closed and
++bounded. The normal trace projection is reused by study and archive; legacy
++traces without the marker are unchanged.
++
++Acceptance uses loopback HTTP 503 and 302, missing/unusable/contradictory usage,
++wrong pinned model, malformed outer response, truncated body, observed timeout,
++connection refusal, postconnect authorization failure, durable reopened
++readback, cross-step/route denial and generic legacy UNKNOWN. It verifies no
++second send or released reservation, and no private sentinel in public/owner
++artifact or F02/K05 stores. No external provider requests or real key access.
+diff --git a/src/ares_core/gateway.py b/src/ares_core/gateway.py
+index 47c4b68..d756c00 100644
+--- a/src/ares_core/gateway.py
++++ b/src/ares_core/gateway.py
+@@ -12,6 +12,7 @@ from fractions import Fraction
+ from typing import Mapping, Protocol
+ 
+ from .contracts import content_digest, validate_contract
++from .transport_provenance import TransportUnknown, checked_provenance, provenance
+ from ._f04 import (ControlError, check_id, count, dump, check_time, expires, provision, reject,
+                    scope, timestamp, token, uid)
+ 
+@@ -393,9 +394,13 @@ class ModelGateway:
+         self.session.get_task(row["task_id"])
+         return ref
+ 
+-    def _unknown(self,c,row):
++    def _unknown(self,c,row,observation=None):
+         if row["state"]=="dispatched":
+-            self.session.reconcile_effect(row["operation_id"],to_state="UNKNOWN",evidence={"reason_code":"effect.unknown"},operation_id=uid())
++            evidence={"reason_code":"effect.unknown"}
++            observed=checked_provenance(observation)
++            if observed is not None:
++                evidence["transport_provenance"]=observed
++            self.session.reconcile_effect(row["operation_id"],to_state="UNKNOWN",evidence=evidence,operation_id=uid())
+             c.execute("UPDATE f04_call SET state='unknown',reason='effect.unknown' WHERE scope=? AND call_id=?",
+                       (self.skey,row["call_id"]))
+         elif row["state"]!="unknown":
+@@ -438,6 +443,41 @@ class ModelGateway:
+             row = self._row(c,call_id); self._guard_ledger(row)
+             return self._unknown(c,row)
+ 
++    def _mark_invocation_unknown(self,r,admission_id,observation):
++        # Only the trusted invocation path supplies a bounded diagnostic.
++        # A prior sweep/unknown/reconciled row is never rewritten.
++        self.session.require_role("gateway","ledger","operator")
++        with self.session.atomic() as c:
++            row=self._existing(c,r,admission_id)
++            self._guard_ledger(row)
++            return self._unknown(c,row,observation)
++
++    def unknown_transport(self,call_id, *, task_ref, route, step_id):
++        """Exact current scoped UNKNOWN readback, not a release/retry capability."""
++        self.session.require_role("gateway","ledger","worker","domain","operator","reader","control")
++        with self.session.atomic() as c:
++            self.session.authorize("gateway.read",subject=task_ref)
++            row=self._row(c,call_id)
++            if row is None:
++                return None
++            self._read(row)
++            req=json.loads(row["request"])
++            if (req["task_ref"]!=task_ref or req["route_policy_ref"]!=route or req["step_id"]!=step_id
++                    or task_ref.get("scope")!=self.scope or row["task_id"]!=task_ref["id"]):
++                reject("scope.denied")
++            if row["state"]!="unknown":
++                return None
++            effect=self.session.get_effect(row["operation_id"])
++            if (effect["scope"]!=self.scope or effect["task_id"]!=row["task_id"]
++                    or effect["effect_id"]!=row["operation_id"] or effect["state"]!="UNKNOWN"
++                    or effect["dispatch_count"]!=1 or effect["request"]!={"kind":"model.call","step_id":step_id,
++                        "call_id":call_id,"request_digest":row["request_digest"]}):
++                reject("integrity.failed")
++            ev=effect.get("evidence")
++            if type(ev) is not dict or set(ev)!={"reason_code","transport_provenance"} or ev["reason_code"]!="effect.unknown":
++                return None
++            return checked_provenance(ev["transport_provenance"])
++
+     def _checked_result(self,row,result):
+         if not isinstance(result,ProviderResult):
+             reject("schema.invalid")
+@@ -553,17 +593,25 @@ class ModelGateway:
+                         c.execute("UPDATE f04_call SET state='released',reason=? WHERE scope=? AND call_id=?",
+                                   (exc.code,self.skey,r.call_id))
+             raise
++        returned=False
+         try:
+             result = self.providers[entry["provider_resource_key"]](r)
++            returned=True
+             with self.session.atomic() as c:
+                 row = self._row(c,r.call_id); self._guard_ledger(row)
+                 return self._settle(c,row,result,late=False)
+-        except Exception:
++        except Exception as exc:
+             # A timeout, malformed receipt, or revoked epoch cannot prove nonexecution.
+-            # No provider error text, prompt, credentials or secondary send is exposed.
++            # Closed diagnostics only from the trusted adapter or observed settlement failure.
+             try:
+-                self.mark_unknown(r.call_id)
++                observed=(provenance("gateway_settlement","ledger_unconfirmed") if returned else
++                          checked_provenance(exc.observation) if isinstance(exc,TransportUnknown) else None)
++                self._mark_invocation_unknown(r,admission_id,observed)
+             except Exception:
+-                # DISPATCHED is itself a conservative durable marker if accounting is temporarily unavailable.
+-                pass
++                # Optional diagnosis must not interfere with the existing conservative mark.
++                try:
++                    self.mark_unknown(entry["call_id"])
++                except Exception:
++                    # DISPATCHED is conservative if accounting is temporarily unavailable.
++                    pass
+             raise ControlError("effect.unknown") from None
+diff --git a/src/ares_core/llm_provider.py b/src/ares_core/llm_provider.py
+index c35203e..f84a454 100644
+--- a/src/ares_core/llm_provider.py
++++ b/src/ares_core/llm_provider.py
+@@ -17,7 +17,7 @@ import time
+ from dataclasses import dataclass
+ from datetime import datetime, timezone
+ from decimal import Decimal, localcontext
+-from threading import RLock, Timer
++from threading import Event, RLock, Timer
+ from urllib.parse import urlsplit
+ from uuid import uuid4
+ 
+@@ -28,6 +28,7 @@ from .domains.rules import (DomainError, RuleSet, MAX_FIELDS, normalization_shap
+                             ref, taxonomy_shape, module_definition_shape, token, version)
+ from .domains.validation import validate_rules
+ from .gateway import ContextAccess, ModelRequest, ProviderResult
++from .transport_provenance import TransportUnknown, checked_usage, provenance
+ from .llm_brief import brief_for
+ from .normalization_asset_wire import ASSET_FORMATS
+ from .normalization_primitives import OPERATIONS as NORMALIZATION_OPERATIONS
+@@ -47,6 +48,14 @@ class ProposalError(ValueError):
+     """Stable reason, never a provider's error, prompt or key."""
+ 
+ 
++class _ProposalTransportUnknown(TransportUnknown, ProposalError):
++    """Preserve the one-shot F07 adapter's error class and closed F04 observation."""
++    def __init__(self, observation):
++        super().__init__(observation)
++        self.code="provider.outcome_unknown"
++        self.args=(self.code,)
++
++
+ def _require(ok, code="proposal.invalid"):
+     if not ok:
+         raise ProposalError(code)
+@@ -559,21 +568,27 @@ class OpenAIProposalProvider:
+         return len(canonical_json(self._payload(context, max_output))) + 1024
+ 
+     def _send(self, payload, key, timeout, *, before_send=None):
+-        url = urlsplit(self.config.endpoint)
+-        deadline = time.monotonic() + timeout
+-        connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
+-                         context=ssl.create_default_context()) if url.scheme == "https" else
+-                      http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
+-        response = timer = None
++        # This observation is diagnostic only. F04 has already marked DISPATCHED;
++        # even a local pre-POST failure is not a ledger release or retry proof.
++        stage, connection, response, timer = "pre_socket", None, None, None
++        interrupted = Event()
++        def fail(category, *, status=None):
++            raise TransportUnknown(provenance(stage,category,status=status)) from None
+         try:
++            url = urlsplit(self.config.endpoint)
++            deadline = time.monotonic() + timeout
++            connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
++                             context=ssl.create_default_context()) if url.scheme == "https" else
++                          http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
+             # Establish DNS/TLS before writing any credential or model content.
+-            # Socket-wide deadline covers slow response headers, chunks and body,
+-            # not only idle periods. DNS itself may overrun; recheck before POST.
++            stage = "connect"
+             connection.connect()
+             sock = connection.sock
+             remaining = deadline - time.monotonic()
+-            _require(remaining > 0 and sock is not None, "provider.outcome_unknown")
++            if remaining <= 0: fail("deadline_elapsed")
++            if sock is None: fail("transport_error")
+             def interrupt():
++                interrupted.set()  # observed local timer interrupt, not a guessed remote cause
+                 try:
+                     sock.shutdown(socket.SHUT_RDWR)
+                 except OSError:
+@@ -581,42 +596,78 @@ class OpenAIProposalProvider:
+             timer = Timer(remaining, interrupt)
+             timer.daemon = True
+             timer.start()
++            stage = "before_post"
+             if before_send is not None:
+-                before_send()  # reauthorize after DNS/TLS, before any credential or sample bytes
++                try:
++                    before_send()  # reauthorize after DNS/TLS, before any credential/sample bytes
++                except Exception:
++                    fail("local_guard_refused")
+             remaining = deadline - time.monotonic()
+-            _require(remaining > 0, "provider.outcome_unknown")
++            if remaining <= 0: fail("deadline_elapsed")
+             sock.settimeout(remaining)
++            stage = "post"  # from this line onward partial handoff is possible
+             connection.request("POST", url.path, body=payload, headers={
+                 "Content-Type": "application/json", "Accept": "application/json",
+                 "Authorization": "Bearer " + key, "Connection": "close",
+             })
+-            # Keep the socket reference for response reads even if http.client
+-            # detaches it due to Connection: close. This is a per-call connection.
++            # Keep the socket reference for response reads even if http.client detaches it.
++            stage = "response_headers"
+             remaining = deadline - time.monotonic()
+-            _require(remaining > 0, "provider.outcome_unknown")
++            if remaining <= 0: fail("deadline_elapsed")
+             if sock and sock.fileno() >= 0:
+                 sock.settimeout(remaining)
+             response = connection.getresponse()
+-            _require(response.status == 200, "provider.outcome_unknown")
++            if response.status != 200:
++                fail("http_status_non200",status=response.status)
++            stage = "response_body"
+             chunks = bytearray()
+             while True:
+                 remaining = deadline - time.monotonic()
+-                _require(remaining > 0, "provider.outcome_unknown")
++                if remaining <= 0: fail("deadline_elapsed")
+                 if sock and sock.fileno() >= 0:
+                     sock.settimeout(remaining)
+                 chunk = response.read1(min(16384, MAX_WIRE + 1 - len(chunks)))
+                 if not chunk:
+                     break
+                 chunks.extend(chunk)
+-                _require(len(chunks) <= MAX_WIRE, "provider.outcome_unknown")
+-            _require(time.monotonic() <= deadline and response.length in (None, 0), "provider.outcome_unknown")
++                if len(chunks) > MAX_WIRE: fail("response_too_large")
++            if time.monotonic() > deadline: fail("deadline_elapsed")
++            if response.length not in (None,0): fail("response_truncated")
++            stage = "response_decode"
+             return _decode(bytes(chunks))
++        except TransportUnknown:
++            raise
++        except Exception as exc:
++            # Never record exception text, errno, URL, response bytes or TLS identity.
++            if stage == "pre_socket":
++                fail("transport_setup_failed")
++            elif stage == "response_decode":
++                fail("response_invalid")
++            elif isinstance(exc, TimeoutError):
++                fail("socket_timeout")
++            elif interrupted.is_set():
++                fail("deadline_interrupt_observed")
++            elif stage == "connect" and isinstance(exc, socket.gaierror):
++                fail("dns_error")
++            elif stage == "connect" and isinstance(exc, ssl.SSLError):
++                fail("tls_error")
++            elif stage == "connect" and isinstance(exc, ConnectionRefusedError):
++                fail("connection_refused")
++            elif stage == "response_body" and isinstance(exc, http.client.IncompleteRead):
++                fail("response_truncated")
++            elif isinstance(exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)):
++                fail("connection_closed")
++            elif isinstance(exc, OSError):
++                fail("io_error")
++            else:
++                fail("transport_error")
+         finally:
+             if timer is not None:
+                 timer.cancel()
+             if response is not None:
+                 response.close()
+-            connection.close()
++            if connection is not None:
++                connection.close()
+ 
+     def _credential(self):
+         """Trusted configuration only; callers may isolate the env-derived secret from child processes."""
+@@ -660,15 +711,20 @@ class OpenAIProposalProvider:
+     def __call__(self, request: ModelRequest) -> ProviderResult:
+         try:
+             cfg = self.config
+-            context, key, timeout = self._preflight(request)
+-            payload = canonical_json(self._payload(context, request.estimated_output_tokens))
++            try:
++                context, key, timeout = self._preflight(request)
++            except Exception:
++                raise TransportUnknown(provenance("preflight","local_preflight_failed")) from None
++            try:
++                payload = canonical_json(self._payload(context, request.estimated_output_tokens))
++            except Exception:
++                raise TransportUnknown(provenance("preflight","local_payload_failed")) from None
+             reply = self._send(payload, key, timeout, before_send=lambda: self._check_current_payload(request, payload, key))
+-            _require(type(reply) is dict and reply.get("model") == cfg.model, "provider.outcome_unknown")
+-            usage = reply["usage"]
+-            tin, tout = usage["prompt_tokens"], usage["completion_tokens"]
+-            _require(type(tin) is int and 0 <= tin <= 2**53-1 and
+-                     type(tout) is int and 0 <= tout <= 2**53-1, "provider.outcome_unknown")
+-            cost = cfg.cost(tin, tout)
++            tin,tout = checked_usage(reply,cfg.model,check_total=False)
++            try:
++                cost = cfg.cost(tin, tout)
++            except Exception:
++                raise TransportUnknown(provenance("accounting","local_accounting_failed")) from None
+             # Known usage + rejected/refused output is settled accounting, never a
+             # retry. Never store the provider response, model prose or invalid rule.
+             result = {"kind": "rejected", "reason": "proposal.invalid_output"}
+@@ -689,7 +745,12 @@ class OpenAIProposalProvider:
+                     result = _materialize(context, _decode(message["content"]))
+             except (ProposalError, DomainError, TypeError, KeyError, ValueError, RecursionError, AttributeError):
+                 pass
+-            return ProviderResult(self.store.save(request, result), tin, tout, cost)
++            try:
++                return ProviderResult(self.store.save(request, result), tin, tout, cost)
++            except Exception:
++                raise TransportUnknown(provenance("result_store","local_result_failed")) from None
++        except TransportUnknown as exc:
++            raise _ProposalTransportUnknown(exc.observation) from None
+         except Exception:
+             # No exception chain exposing HTTP request/response or credentials.
+             raise ProposalError("provider.outcome_unknown") from None
+diff --git a/src/ares_core/research_gateway.py b/src/ares_core/research_gateway.py
+index 7aad3d8..3eff3f1 100644
+--- a/src/ares_core/research_gateway.py
++++ b/src/ares_core/research_gateway.py
+@@ -35,6 +35,7 @@ from . import parser_asset_wire as _parser_asset
+ from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
+ from .tool_rejection import is_public_tool_rejection
+ from .decision_diagnostics import invalid as _invalid_decision, schema_failure
++from .transport_provenance import TransportUnknown, checked_usage, provenance
+ 
+ _SYSTEM = """You are the owner-domain researcher in one ongoing ARES research task. Choose exactly one
+ next action in the supplied JSON schema; no prose, hidden reasoning or markdown. History is your own
+@@ -589,18 +590,21 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
+     def __call__(self, request):
+         try:
+             cfg = self.config
+-            env, key, timeout = self._preflight(request)
+-            payload = canonical_json(self._payload(env, request.estimated_output_tokens))
++            try:
++                env, key, timeout = self._preflight(request)
++            except Exception:
++                raise TransportUnknown(provenance("preflight","local_preflight_failed")) from None
++            try:
++                payload = canonical_json(self._payload(env, request.estimated_output_tokens))
++            except Exception:
++                raise TransportUnknown(provenance("preflight","local_payload_failed")) from None
+             reply = self._send(payload, key, timeout,
+                                before_send=lambda: self._check_current_payload(request, payload, key))
+-            require(type(reply) is dict and reply.get("model") == cfg.model, "effect.unknown")
+-            tin, tout = reply["usage"]["prompt_tokens"], reply["usage"]["completion_tokens"]
+-            require(all(type(t) is int and 0 <= t <= (1 << 53) - 1 for t in (tin, tout)), "effect.unknown")
+-            usage = reply["usage"]
+-            if "total_tokens" in usage:
+-                total = usage["total_tokens"]
+-                require(type(total) is int and total == tin + tout, "effect.unknown")
+-            cost = cfg.cost(tin, tout)
++            tin,tout = checked_usage(reply,cfg.model,check_total=True)
++            try:
++                cost = cfg.cost(tin, tout)
++            except Exception:
++                raise TransportUnknown(provenance("accounting","local_accounting_failed")) from None
+             # A refusal, malformed candidate or incomplete generation WITH trusted usage
+             # settles the original request. No implicit retries or alternate provider.
+             a = _invalid_decision("response","invalid_shape",("choices",))
+@@ -633,7 +637,12 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
+                         a = _action(envelope["decision"], env)
+                 except Exception:
+                     pass
+-            return ProviderResult(self.store._save_result(request, a), tin, tout, cost)
++            try:
++                return ProviderResult(self.store._save_result(request, a), tin, tout, cost)
++            except Exception:
++                raise TransportUnknown(provenance("result_store","local_result_failed")) from None
++        except TransportUnknown:
++            raise
+         except Exception:
+             raise EngineError("effect.unknown") from None
+ 
+diff --git a/src/ares_core/research_trace.py b/src/ares_core/research_trace.py
+index 46e1dbc..4fe8ae5 100644
+--- a/src/ares_core/research_trace.py
++++ b/src/ares_core/research_trace.py
+@@ -20,6 +20,7 @@ from uuid import UUID
+ 
+ from .contracts import MAX_WIRE_BYTES, canonical_json, content_digest, load_json
+ from .decision_diagnostics import checked_diagnostic, checked_public_diagnostic
++from .transport_provenance import checked_provenance, checked_public_provenance
+ 
+ VERSION = "ares.synthetic.research.trace/1"
+ EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
+@@ -389,6 +390,15 @@ def _turn(name, row, sequence, *, scalable=False):
+         d = checked_public_diagnostic(row.get("decision_diagnostic"))
+         if d is not None:
+             out["decision_diagnostic"] = d
++    # A diagnostic never upgrades an unresolved F04 call to a verified receipt.
++    if (out.get("state")=="unknown" and out.get("reason")=="effect.unknown"
++            and not out["decision"] and "call_id" in out and "step_id" in out
++            and row.get("receipt") in (None,"pending","unverified")
++            and not any(k in row for k in ("operation_id","invocation_id","tool_digest","args_digest",
++                "result_digest","effect_digest","decision_digest","actual_cost","actual_input_tokens","actual_output_tokens"))):
++        d=checked_public_provenance(row.get("transport_provenance"))
++        if d is not None:
++            out["transport_provenance"]=d
+     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
+         _put(out, key, _number(row.get(key)))
+     for key in ("actual_cost", "estimated_max_cost"):
+@@ -465,8 +475,11 @@ def analyze(name, turns, state=None):
+                 own.setdefault("stage", seq)
+     decision_failures = [{"sequence":r["sequence"], **r["decision_diagnostic"]}
+                          for r in turns if "decision_diagnostic" in r]
++    transport_failures = [{"sequence":r["sequence"], **r["transport_provenance"]}
++                          for r in turns if "transport_provenance" in r]
+     return {
+         **({"decision_failures":decision_failures} if decision_failures else {}),
++        **({"transport_failures":transport_failures} if transport_failures else {}),
+         "required_phases": list(basis), "verified_foundations": global_phase,
+         "missing_foundations": [p for p in foundations if p not in global_phase],
+         "slots": [{"slot": n, "verified": own,
+@@ -815,6 +828,12 @@ class ResearchTrace:
+         ordered = []
+         for c in ledger:
+             cid = c["call_id"]
++            # An earlier UNKNOWN may later reconcile; do not relabel a current
++            # settled/released row or keep stale private provenance in the snapshot.
++            if cid in self._details:
++                self._details[cid].pop("transport_provenance",None)
++                if not self._details[cid]:
++                    self._details.pop(cid)
+             entry = gateway.get(cid)
+             if not entry or entry["scope"] != owner.scope or entry["state"] != c["state"]:
+                 raise ValueError("trace.ledger")
+@@ -832,6 +851,15 @@ class ResearchTrace:
+                 if b["task"] != task_ref or b["route"] != route or b["call"] != cid:
+                     raise ValueError("trace.scope")
+                 row["step_id"], n = b["step"], m["n"]
++                if entry["state"]=="unknown" and not outcomes.get(b["step"]):
++                    try:
++                        d=checked_provenance(gateway.unknown_transport(cid,task_ref=task_ref,route=route,step_id=b["step"]))
++                        if d is not None:
++                            row["transport_provenance"]={k:v for k,v in d.items() if k!="stage"}
++                            if self._key is not None:
++                                self._details.setdefault(cid,{})["transport_provenance"]=d
++                    except Exception:
++                        pass  # optional readback only; absent evidence never supplies a diagnosis
+                 if entry["state"] == "settled":
+                     binding, a = material._settled(entry, task_ref, route)
+                     if binding != b:
+@@ -927,8 +955,10 @@ class ResearchTrace:
+                 row.pop("diagnostic_codes", None)
+                 row.pop("local_rejection", None)
+                 row.pop("decision_diagnostic", None)
++                row.pop("transport_provenance", None)
+                 if cid in self._details:
+                     self._details[cid].pop("decision_diagnostic",None)
++                    self._details[cid].pop("transport_provenance",None)
+                 row["receipt"] = "unverified"
+             ordered.append((n, entry.get("created_at", ""), cid, row))
+         pending = cp.get("pending") or {}
+diff --git a/src/ares_core/transport_provenance.py b/src/ares_core/transport_provenance.py
+new file mode 100644
+index 0000000..e3dc9fe
+--- /dev/null
++++ b/src/ares_core/transport_provenance.py
+@@ -0,0 +1,109 @@
++"""Closed observations from trusted local model transport boundaries.
++
++These classify an unresolved F04 effect, not a provider receipt, non-application
++proof, retry authority or accounting outcome. Never retain HTTP body/headers,
++URLs, endpoint/model values, exception text, credentials or provider errors.
++"""
++from __future__ import annotations
++
++from .engine_types import EngineError
++
++_IO = frozenset({"socket_timeout","deadline_interrupt_observed","io_error","connection_closed","transport_error"})
++_STAGE = {
++    "preflight": ("not_started", frozenset({"local_preflight_failed","local_payload_failed"})),
++    "pre_socket": ("not_started", frozenset({"transport_setup_failed"})),
++    "connect": ("not_started", _IO | {"dns_error","tls_error","connection_refused","deadline_elapsed"}),
++    "before_post": ("not_started", _IO | {"deadline_elapsed","local_guard_refused"}),
++    "post": ("possible", _IO | {"deadline_elapsed"}),
++    "response_headers": ("possible", _IO | {"deadline_elapsed","http_status_non200"}),
++    "response_body": ("possible", _IO | {"deadline_elapsed","response_too_large","response_truncated"}),
++    "response_decode": ("possible", frozenset({"response_invalid"})),
++    "accounting": ("possible", frozenset({"response_invalid","model_unusable","model_mismatch",
++                                         "usage_missing","usage_unusable","usage_inconsistent","local_accounting_failed"})),
++    "result_store": ("possible", frozenset({"local_result_failed"})),
++    "gateway_settlement": ("unobserved", frozenset({"ledger_unconfirmed"})),
++}
++_STATUS_CLASSES = frozenset({"1xx","2xx","3xx","4xx","5xx","other"})
++
++
++def checked_provenance(value):
++    """Return a closed copy or None; no string coercion or unknown extra fields."""
++    if type(value) is not dict or set(value) not in (
++            {"stage","handoff","category"},{"stage","handoff","category","status_class"}):
++        return None
++    stage, handoff, category = (value[k] for k in ("stage","handoff","category"))
++    if not all(type(v) is str for v in (stage,handoff,category)) or stage not in _STAGE:
++        return None
++    h, categories = _STAGE[stage]
++    if handoff != h or category not in categories:
++        return None
++    if category == "http_status_non200":
++        c = value.get("status_class")
++        if type(c) is not str or c not in _STATUS_CLASSES:
++            return None
++    elif "status_class" in value:
++        return None
++    return dict(value)
++
++
++def provenance(stage, category, *, status=None):
++    value = {"stage":stage,"handoff":_STAGE[stage][0],"category":category}
++    if category == "http_status_non200":
++        if type(status) is not int or status == 200:
++            raise ValueError("transport.invalid_provenance")
++        value["status_class"]=f"{status//100}xx" if 100 <= status <= 599 else "other"
++    elif status is not None:
++        raise ValueError("transport.invalid_provenance")
++    checked=checked_provenance(value)
++    if checked is None:
++        raise ValueError("transport.invalid_provenance")
++    return checked
++
++
++def checked_public_provenance(value):
++    if type(value) is not dict or set(value) not in (
++            {"handoff","category"},{"handoff","category","status_class"}):
++        return None
++    # Public cannot infer the exact local stage; accept only an existing closed projection.
++    for stage in _STAGE:
++        if checked_provenance({"stage":stage,**value}) is not None:
++            return dict(value)
++    return None
++
++
++class TransportUnknown(EngineError):
++    """Trusted adapter's bounded observation; still an UNKNOWN accounting effect."""
++    def __init__(self, observation):
++        checked=checked_provenance(observation)
++        if checked is None:
++            raise ValueError("transport.invalid_provenance")
++        self.observation=checked
++        super().__init__("effect.unknown")
++
++
++def checked_usage(reply, model, *, check_total):
++    """Classify only what is explicitly observable from the decoded response."""
++    def fail(code):
++        raise TransportUnknown(provenance("accounting",code))
++    if type(reply) is not dict:
++        fail("response_invalid")
++    actual = reply.get("model")
++    if type(actual) is not str or not actual:
++        fail("model_unusable")
++    if actual != model:
++        fail("model_mismatch")
++    if "usage" not in reply:
++        fail("usage_missing")
++    usage=reply["usage"]
++    if type(usage) is not dict:
++        fail("usage_unusable")
++    if not {"prompt_tokens","completion_tokens"} <= set(usage):
++        fail("usage_missing")
++    tin,tout=usage["prompt_tokens"],usage["completion_tokens"]
++    if not all(type(v) is int and 0 <= v <= (1<<53)-1 for v in (tin,tout)):
++        fail("usage_unusable")
++    if check_total and "total_tokens" in usage:
++        total=usage["total_tokens"]
++        if type(total) is not int or total != tin+tout:
++            fail("usage_inconsistent")
++    return tin,tout
+diff --git a/tests/test_unknown_transport.py b/tests/test_unknown_transport.py
+new file mode 100644
+index 0000000..66645c6
+--- /dev/null
++++ b/tests/test_unknown_transport.py
+@@ -0,0 +1,175 @@
++"""Actual local HTTP and durable F04 UNKNOWN evidence, no external calls."""
++import hashlib
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++import json
++import os
++from dataclasses import replace
++from pathlib import Path
++import socket
++import sqlite3
++from threading import Thread
++from time import sleep
++import tempfile
++import unittest
++from uuid import uuid4
++from unittest.mock import patch
++
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric import rsa
++
++from ares_core._f04 import ControlError
++from ares_core.contracts import canonical_json, load_json
++from ares_core.gateway import ModelGateway
++from ares_core.research_trace import OWNER_FILE, PUBLIC_FILE
++from ares_core.scheduler import Scheduler
++from ares_core.state import SQLiteStateStore
++from ares_core.study_trace import StudyTrace, decrypt_study_owner, validate_public_study_trace
++from ares_core.transport_provenance import checked_provenance, checked_public_provenance, provenance
++from test_research_gateway import Harness, KEY, response, tool
++
++MARKER="not-provider-error-detail-to-retain"
++
++
++class Peer:
++    def __init__(self,*,status=200,body=None,delay=0,truncate=False):
++        self.requests=0
++        body=body if isinstance(body,bytes) else json.dumps(body if body is not None else response(tool("probe",sample=0))).encode()
++        outer=self
++        class Handler(BaseHTTPRequestHandler):
++            def log_message(self,*_): pass
++            def do_POST(self):
++                self.rfile.read(int(self.headers["Content-Length"]))
++                outer.requests+=1
++                if delay: sleep(delay)
++                try:
++                    self.send_response(status)
++                    self.send_header("Content-Length",str(len(body)+(10 if truncate else 0)))
++                    self.end_headers()
++                    self.wfile.write(body)
++                except OSError:
++                    pass
++        self.server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
++        self.thread=Thread(target=self.server.serve_forever,kwargs={"poll_interval":0.02},daemon=True)
++        self.thread.start()
++        self.endpoint=f"http://127.0.0.1:{self.server.server_port}/v1/chat/completions"
++    def close(self):
++        self.server.shutdown();self.server.server_close();self.thread.join()
++
++
++class UnknownTransportTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.key=rsa.generate_private_key(public_exponent=65537,key_size=3072)
++        pub=cls.key.public_key()
++        cls.pem=pub.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
++        cls.pin=hashlib.sha256(pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
++
++    def _verify(self,root,h,expected,peer,requests):
++        end=h.run()
++        self.assertEqual((end.state,end.reason_code,end.tool_calls),("WAIT_RETRY","effect.unknown",0))
++        entry,=h.calls()
++        self.assertEqual((entry["state"],entry["accounting_status"]),("unknown","unknown"))
++        self.assertNotIn("actual_cost",entry); self.assertGreater(entry["reserved_input_tokens"],0)
++        cid=entry["call_id"]; b=load_json(h.store._row(cid)["binding"])
++        kwargs={"task_ref":h.adm["task_ref"],"route":h.route,"step_id":b["step"]}
++        d=h.gateway.unknown_transport(cid,**kwargs)
++        self.assertEqual(d["stage"],expected["stage"])
++        self.assertEqual(d["handoff"],expected["handoff"])
++        cats=expected["category"]
++        self.assertIn(d["category"],cats if isinstance(cats,tuple) else (cats,))
++        self.assertEqual(d.get("status_class"),expected.get("status_class"))
++        effect=h.session.get_effect(entry["operation_id"])
++        self.assertEqual(effect["dispatch_count"],1)
++        self.assertEqual(effect["evidence"],{"reason_code":"effect.unknown","transport_provenance":d})
++        self.assertEqual(effect["state"],"UNKNOWN")
++        with self.assertRaises(ControlError):h.gateway.unknown_transport(cid,**{**kwargs,"step_id":str(uuid4())})
++        with self.assertRaises(ControlError):h.gateway.unknown_transport(cid,**{**kwargs,"route":{**h.route,"revision":h.route["revision"]+1}})
++        trace=StudyTrace(root,"parser.value_dispatch_gap",run_id=str(uuid4()),case_id=str(uuid4()),
++                         manifest_digest="a"*64,synthetic_authorized=True,public_key=self.pem,fingerprint=self.pin)
++        trace.capture(h.session,h.store,h.domain,h.adm["task_ref"],h.route,h.wf,h.gateway)
++        public=load_json((root/PUBLIC_FILE).read_bytes())
++        self.assertEqual(validate_public_study_trace(public),public)
++        turn=public["tasks"][0]["turns"][0]; projection={k:v for k,v in d.items() if k!="stage"}
++        self.assertEqual(turn["transport_provenance"],projection)
++        self.assertEqual(public["tasks"][0]["analysis"]["transport_failures"],[{"sequence":1,**projection}])
++        self.assertEqual(turn["decision"],{})
++        self.assertNotIn("actual_cost",turn);self.assertNotIn("decision_digest",turn)
++        private=decrypt_study_owner(load_json((root/OWNER_FILE).read_bytes()),public,self.key,self.pin)
++        self.assertEqual(private["owner_diagnostics"][0]["detail"]["transport_provenance"],d)
++        self.assertEqual(private["explicit_feedback"],[])
++        for value in (public,private,effect):
++            self.assertNotIn(MARKER.encode(),canonical_json(value))
++        h.wf.reconcile(h.tid); h.gateway.mark_unknown(cid)
++        self.assertEqual(peer.requests,requests)
++        self.assertEqual(h.gateway.unknown_transport(cid,**kwargs),d)
++        # A second durable scoped reader has exact evidence; no new provider configured or called.
++        with SQLiteStateStore(root/"f02.sqlite") as db:
++            session=db.session(h.scope,h.principal,roles=("owner",))
++            g=ModelGateway(session,Scheduler(session,{"research":2}))
++            self.assertEqual(g.unknown_transport(cid,**kwargs),d)
++        for name in ("f02.sqlite","model-private.sqlite"):
++            with sqlite3.connect(root/name) as db:
++                dump="\n".join(db.iterdump())
++                self.assertNotIn(MARKER,dump)
++                self.assertNotIn(KEY,dump)
++
++    def test_observed_http_non200_missing_usage_model_invalid_and_timeout(self):
++        missing=response({});del missing["usage"]
++        bad_usage=response({});bad_usage["usage"]["completion_tokens"]=-1
++        wrong=response({});wrong["model"]=MARKER
++        mismatch=response({});mismatch["usage"]["total_tokens"]=999
++        cases=[
++            ({"status":503,"body":MARKER.encode()}, {"stage":"response_headers","handoff":"possible","category":"http_status_non200","status_class":"5xx"}),
++            ({"status":302,"body":MARKER.encode()}, {"stage":"response_headers","handoff":"possible","category":"http_status_non200","status_class":"3xx"}),
++            ({"body":missing}, {"stage":"accounting","handoff":"possible","category":"usage_missing"}),
++            ({"body":bad_usage}, {"stage":"accounting","handoff":"possible","category":"usage_unusable"}),
++            ({"body":mismatch}, {"stage":"accounting","handoff":"possible","category":"usage_inconsistent"}),
++            ({"body":wrong}, {"stage":"accounting","handoff":"possible","category":"model_mismatch"}),
++            ({"body":MARKER.encode()}, {"stage":"response_decode","handoff":"possible","category":"response_invalid"}),
++            ({"truncate":True}, {"stage":"response_body","handoff":"possible","category":"response_truncated"}),
++            ({"delay":0.5}, {"stage":"response_headers","handoff":"possible","category":("socket_timeout","deadline_interrupt_observed","deadline_elapsed")}),
++        ]
++        for opts,expected in cases:
++            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++                root=Path(tmp);p=Peer(**opts);h=Harness(root,peer=p)
++                if "delay" in opts:
++                    h.provider.config=replace(h.provider.config,timeout_seconds=0.15)
++                try:self._verify(root,h,expected,p,1)
++                finally:h.close();p.close()
++
++    def test_connect_refused_and_postconnect_guard_never_release_or_resend(self):
++        # Hold an actual bound non-listening loopback socket; no remote traffic or race.
++        with socket.socket() as sock, tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++            sock.bind(("127.0.0.1",0))
++            class Refused:
++                endpoint=f"http://127.0.0.1:{sock.getsockname()[1]}/v1/chat/completions"
++                requests=0
++            root=Path(tmp);p=Refused();h=Harness(root,peer=p)
++            try:self._verify(root,h,{"stage":"connect","handoff":"not_started","category":"connection_refused"},p,0)
++            finally:h.close()
++        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++            root=Path(tmp);p=Peer();h=Harness(root,peer=p)
++            try:
++                with patch.object(h.provider,"_check_current_payload",side_effect=ValueError(MARKER)):
++                    self._verify(root,h,{"stage":"before_post","handoff":"not_started","category":"local_guard_refused"},p,0)
++            finally:h.close();p.close()
++
++    def test_legacy_unknown_no_claim_and_public_shape_strict(self):
++        from test_gateway import Harness as F04Harness
++        with tempfile.TemporaryDirectory() as tmp,SQLiteStateStore(Path(tmp)/"f02.sqlite") as db:
++            h=F04Harness(db);g=h.gw
++            a,r=h.request();g.reserve(r,admission_id=a["admission_id"]);g.dispatch(r,admission_id=a["admission_id"])
++            g.mark_unknown(r.call_id)
++            self.assertIsNone(g.unknown_transport(r.call_id,task_ref=r.task_ref,route=r.route_policy_ref,step_id=r.step_id))
++            self.assertEqual(h.session.get_effect(r.operation_id)["evidence"],{"reason_code":"effect.unknown"})
++            # Unclassified trusted adapter exception provides no fabricated detail.
++            a,r=h.request();g.providers["offline"]=lambda _:(_ for _ in ()).throw(ValueError(MARKER))
++            with self.assertRaises(ControlError):g.invoke(r,admission_id=a["admission_id"])
++            self.assertIsNone(g.unknown_transport(r.call_id,task_ref=r.task_ref,route=r.route_policy_ref,step_id=r.step_id))
++        self.assertIsNone(checked_provenance({"stage":"post","handoff":"not_started","category":"socket_timeout"}))
++        self.assertIsNone(checked_public_provenance({"handoff":"possible","category":"http_status_non200"}))
++        self.assertIsNone(checked_public_provenance({"handoff":"possible","category":"usage_missing","status_class":"5xx"}))
++        self.assertIsNone(checked_public_provenance({"handoff":"possible","category":MARKER}))
++
++if __name__=="__main__":
++    unittest.main()
