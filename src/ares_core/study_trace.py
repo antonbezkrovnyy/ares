@@ -19,6 +19,9 @@ from .study_metrics import (StudyError, case_binding, validate_case_result, vali
 
 TRACE_VERSION = "ares.synthetic.study.trace/1"
 OWNER_EVIDENCE = "owner-evidence"
+# Frozen study/1 representation, not F03 or provider-wide limits.
+STUDY_V1_TASK_MODELS = 64
+STUDY_V1_TASK_TOOLS = 64
 MAX_STUDY_TURNS = 192
 # Separate study artifact bounds: 192 maximally projected turns + analysis/
 # feedback duplication can exceed the smaller archive cap. Decoded envelope

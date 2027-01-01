@@ -1,0 +1,53 @@
+# Persistent, local engineering stand (not the disposable Compose smoke).
+# Only JetStream is a long-lived service. The operator CLI is a one-shot
+# process; no assumed HTTP service, worker, model client or published port.
+services:
+  nats:
+    image: nats:2.14.11-alpine
+    command:
+      - "-js"
+      - "-sd"
+      - "/data"
+      - "-m"
+      - "8222"
+      - "--user"
+      - "ares"
+      - "--pass"
+      - "${ARES_STAND_NATS_PASSWORD:?Initialize with scripts/stand.sh}"
+    volumes:
+      - nats-state:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [stand]
+    restart: "no"
+  operator:
+    profiles: ["operator"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["python", "-m", "ares_core.runtime_stand", "--root", "/var/lib/ares"]
+    command: ["status"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    environment:
+      ARES_STAND_NATS_URL: nats://ares:${ARES_STAND_NATS_PASSWORD:?Initialize with scripts/stand.sh}@nats:4222
+    volumes:
+      - runtime-state:/var/lib/ares
+    networks: [stand]
+    restart: "no"
+
+networks:
+  stand:
+    internal: true
+
+volumes:
+  runtime-state:
+  nats-state:

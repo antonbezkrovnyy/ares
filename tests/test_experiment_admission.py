@@ -4,7 +4,7 @@ from ares_core.research_gateway import ResearchProviderConfig
 from ares_core.research_trace import _task, public_projection
 from ares_core.experiment_admission import (
     AdmissionError, CaseClock, CONFIRMED_CHAT_PLAN, ExperimentAdmission, OWNER_EVIDENCE,
-    ProviderPlan, REGRESSION, TASK_DECISION_LIMIT, TRACE_CALL_LIMIT)
+    ProviderPlan, REGRESSION, TASK_DECISION_LIMIT, TRACE_CALL_LIMIT, TASK_TOOL_LIMIT)
 
 
 class FakeClock:
@@ -24,7 +24,10 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual((p.plan.max_concurrent,p.plan.requests_per_minute,p.plan.context_tokens,p.plan.max_completion_tokens),
                          (12,120,138000,16384))
         self.assertEqual(p.calls,90)
-        self.assertEqual(p.task_ceiling(),TASK_DECISION_LIMIT)
+        self.assertEqual(p.task_ceiling(),90)
+        explicit=self.policy(calls=360,task_model_calls=120,task_tool_calls=240)
+        self.assertEqual((explicit.task_ceiling(),explicit.task_tool_ceiling()),(120,240))
+        self.assertEqual(explicit.report()["representation"]["domain_tool_invocations"],TASK_TOOL_LIMIT)
         self.assertEqual(self.policy(calls=7).task_ceiling(),7)
         self.assertEqual(p.report()["run"]["io_timeout_ms"],900000)
         args = ("http://127.0.0.1:9/v1/chat/completions","fake.model","KEY","customer_local","customer","USD","0","0")

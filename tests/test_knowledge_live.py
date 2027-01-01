@@ -50,7 +50,7 @@ def _decision(view, mode):
                     "discriminators": [{"key": key, "value": sample[key]}],
                     "captures": [{"name": ("wrong-name" if wrong and k == "user" else k), "key": k,
                                   "required": k not in contract["optional"]} for k in sample if k != key]}
-        if mode in ("owner_minimal", "owner_long"):
+        if mode in ("owner_minimal", "owner_long", "owner_scale"):
             progress = view["host_progress"]
             if not progress["source_evidence_steps"]:
                 return _tool(name,"probe",sample=0)
@@ -59,7 +59,8 @@ def _decision(view, mode):
             # Exercise >32 model decisions, retaining authoritative old evidence
             # while provider-visible history remains compact. This is deliberately
             # an inefficient fake policy; never recommend the number as a quota.
-            if mode == "owner_long" and progress["observed_turns"] < 34:
+            if ((mode == "owner_long" and progress["observed_turns"] < 34) or
+                    (mode == "owner_scale" and progress["observed_turns"] < 66)):
                 return _tool(name,"capabilities")
             assert progress["finish_slots"] == [0]
             return {"action":"finish","slot":0}
@@ -155,7 +156,7 @@ def _decision(view, mode):
         slot = 3 if skip_preview else 4
         assert slot in progress["finish_slots"]
         return {"action":"finish","slot":slot}
-    if mode in ("owner_minimal", "owner_long"):
+    if mode in ("owner_minimal", "owner_long", "owner_scale"):
         # Different valid strategy: honest source and vocabulary inspection,
         # test and stage the actual rule without scripted research ordering.
         seq = [inspect,catalog,downstream,lambda:test(3),lambda:stage(3)]
@@ -215,7 +216,7 @@ def peer(mode):
         server.shutdown(); t.join(); server.server_close()
 
 
-def cli(args, runtime=None, *, break_accounting=False, extra_env=None):
+def cli(args, runtime=None, *, break_accounting=False, extra_env=None, break_trace=False):
     env = {**os.environ, "PYTHONPATH":str(ROOT / "src"), KEY_ENV:TEST_KEY, "OPENAI_API_KEY":"unrelated-synthetic-marker", "PYTHONDONTWRITEBYTECODE":"1"}
     env.update(extra_env or {})
     if runtime:
@@ -223,6 +224,17 @@ def cli(args, runtime=None, *, break_accounting=False, extra_env=None):
     command = ["-m","ares_core.knowledge_live"] if not break_accounting else ["-c",
         "from unittest.mock import patch; from ares_core.knowledge_live import main; "
         "patch('ares_core.knowledge_live._account',side_effect=OSError()).start(); raise SystemExit(main())"]
+    if break_trace:
+        command = ["-c", """from ares_core.knowledge_live import main
+from ares_core.research_trace import ResearchTrace, TraceCapacityError
+ordinary=ResearchTrace.snapshot
+def oversized(self,journal):
+    if journal.get("http_attempts",0):
+        raise TraceCapacityError()
+    return ordinary(self,journal)
+ResearchTrace.snapshot=oversized
+raise SystemExit(main())
+"""]
     p = subprocess.run([sys.executable,*command,*map(str,args)],cwd=ROOT,env=env,
                        capture_output=True,text=True,timeout=180)
     assert TEST_KEY not in (p.stdout+p.stderr)
@@ -230,11 +242,13 @@ def cli(args, runtime=None, *, break_accounting=False, extra_env=None):
 
 
 def flags(path, server, *, policy="activate-synthetic-if-passed", count=38, input_cap=131072,
-          acceptance="k07-regression", case_seconds=900, output_cap=2048, corrections=1, io_seconds=45):
+          acceptance="k07-regression", case_seconds=900, output_cap=2048, corrections=1, io_seconds=45,
+          task_models=120,task_tools=240):
     return ["--execute","--model",PIN,"--endpoint",f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
             "--allow-loopback-http","--route","customer_local","--payer","customer","--currency","USD",
             "--input-rate","1","--output-rate","2","--max-input-tokens",input_cap,"--max-output-tokens",output_cap,
             "--max-cost","0.20","--max-call-cost","0.17","--max-calls",count,
+            "--task-model-calls",task_models,"--task-tool-calls",task_tools,
             "--provider-max-concurrent",12,"--provider-requests-per-minute",120,
             "--provider-context-tokens",138000,"--provider-max-output-tokens",16384,
             "--case-timeout-seconds",case_seconds,"--timeout-seconds",io_seconds,"--finish-corrections",corrections,
@@ -270,6 +284,7 @@ class LiveDefaults(unittest.TestCase):
         base = ["--execute","--github-confirmed-chat-plan","--route","customer_provider","--payer","customer",
                 "--currency","RUB","--input-rate","0","--output-rate","0","--max-cost","0","--max-call-cost","0",
                 "--max-calls","36","--max-input-tokens","65536","--max-output-tokens","4096",
+                "--task-model-calls","120","--task-tool-calls","240",
                 "--provider-max-concurrent","12","--provider-requests-per-minute","120",
                 "--provider-context-tokens","138000","--provider-max-output-tokens","16384",
                 "--case-timeout-seconds","900","--timeout-seconds","45","--finish-corrections","1",
@@ -284,7 +299,9 @@ class LiveDefaults(unittest.TestCase):
             (base, {"GITHUB_RUN_ATTEMPT":"2"}, "config.included_plan_not_authorized"),
             (base, {"ARES_INCLUDED_CHAT_CONFIRMED":"false"}, "config.included_plan_not_authorized"),
             (base+["--endpoint","https://other.invalid/v1/chat/completions"], {}, "config.included_plan_not_authorized"),
-            (base+["--max-calls","193"], {}, "config.representation_call_limit"),
+            (base+["--max-calls","361"], {}, "config.representation_call_limit"),
+            (base+["--task-model-calls","121"], {}, "config.representation_task_limit"),
+            (base+["--task-tool-calls","241"], {}, "config.representation_task_limit"),
             (base+["--provider-requests-per-minute","121"], {}, "config.included_plan_limit_exceeded"),
             (base+["--max-calls","96"], {}, "config.rust_runtime_required")]:
             rc,r,_ = cli(args, extra_env={**env, **changes})
@@ -312,14 +329,14 @@ class LiveDefaults(unittest.TestCase):
 
 @unittest.skipUnless(runtime_binary(), "build trusted Rust binary or supply ARES_RUNTIME_BIN")
 class LiveHttpPath(unittest.TestCase):
-    def run_study(self, temp, server, *, break_accounting=False, **kwargs):
+    def run_study(self, temp, server, *, break_accounting=False, break_trace=False, **kwargs):
         # Exercise the real executable. A wrapper denies even startup if the CLI's
         # model credential escaped into the Rust child's environment, including on reuse.
         exe = Path(temp)/"key-free-runtime"
         check = '#!/bin/sh\n[ -z "${ARES_MODEL_API_KEY+x}${OPENAI_API_KEY+x}" ] || exit 89\nexec '+shlex.quote(str(runtime_binary()))+' "$@"\n'
         exe.write_text(check); exe.chmod(0o700)
         state = Path(temp)/"run"
-        code, res, err = cli(flags(state,server,**kwargs),exe,break_accounting=break_accounting)
+        code, res, err = cli(flags(state,server,**kwargs),exe,break_accounting=break_accounting,break_trace=break_trace)
         self.assertFalse(server.problems,server.problems)
         self.assertEqual(err,"")
         self.assertEqual(json.loads((state/"report.json").read_text()),res)
@@ -387,8 +404,24 @@ class LiveHttpPath(unittest.TestCase):
             self.assertEqual([t["model_calls"] for t in r["tasks"]],[3,6,6])
             self.assertTrue(all(t["witness"]["owner_validation"] for t in r["tasks"]))
             trace=json.loads((d/"trace-public.json").read_text())
-            self.assertEqual(trace["version"],"ares.synthetic.research.trace/2")
+            self.assertEqual(trace["version"],"ares.synthetic.research.trace/3")
             self.assertTrue(all(t["analysis"]["false_acceptance"] is None for t in trace["tasks"]))
+            from ares_core.trace_metrics import analyze_traces, validate_public_trace
+            self.assertEqual(validate_public_trace(trace),trace)
+            observed,=analyze_traces([trace])["runs"]
+            self.assertEqual(observed["observed_completion"],"verified_synthetic_complete")
+            self.assertEqual(observed["metrics"]["turn_rows_observed"],15)
+
+    def test_http_owner_evidence_over64_decisions_with_old_source_receipt(self):
+        with TemporaryDirectory() as tmp, peer("owner_scale") as server:
+            code,r,d = self.run_study(tmp,server,acceptance="owner-evidence",count=90,input_cap=110000,output_cap=16384,
+                                      task_models=120,task_tools=240,case_seconds=3600,io_seconds=900)
+            self.assertEqual((code,r["status"],r["http_attempts"]),(0,"verified_replay_and_reuse",79),r)
+            self.assertEqual([t["model_calls"] for t in r["tasks"]],[67,6,6])
+            self.assertTrue(r["tasks"][0]["witness"]["owner_validation"])
+            trace=json.loads((d/"trace-public.json").read_text())
+            self.assertEqual(trace["version"],"ares.synthetic.research.trace/3")
+            self.assertEqual(len(trace["tasks"][0]["turns"]),67)
 
     def test_owner_evidence_survives_compaction_without_per_domain_16_or_32_cap(self):
         with TemporaryDirectory() as tmp, peer("owner_long") as server:
@@ -417,6 +450,30 @@ class LiveHttpPath(unittest.TestCase):
             self.assertEqual(r["tasks"][0]["finish_rejections"],1)
             self.assertEqual(r["tasks"][0]["reason"],"tool.invalid_arguments")
             self.assertFalse(r["activated"])
+
+    def test_trace_capacity_after_paid_or_unknown_handoff_persists_safe_final_accounting(self):
+        for mode, expected in (("ok","settled"),("unknown","unknown")):
+            with self.subTest(mode=mode),TemporaryDirectory() as tmp,peer(mode) as server:
+                code,r,d=self.run_study(tmp,server,break_trace=True)
+                self.assertEqual((code,r["status"],r["http_attempts"]),(1,"stopped",1),r)
+                self.assertEqual(r["trace_status"],"trace.capacity_exceeded")
+                self.assertEqual([c["state"] for c in r["accounting"]["calls"]],[expected])
+                public=json.loads((d/"trace-public.json").read_text())
+                self.assertEqual(public["run"]["trace_status"],"trace.capacity_exceeded")
+                self.assertEqual([t["state"] for p in public["tasks"] for t in p["turns"]],[expected])
+                from ares_core.trace_metrics import analyze_traces
+                observed,=analyze_traces([public])["runs"]
+                self.assertEqual(observed["observed_completion"],"trace_evidence_omitted")
+                self.assertIsNone(observed["metrics"]["tokens"]["input"]["confirmed_total"])
+                self.assertEqual(observed["metrics"]["action_evidence"]["status"],"omitted")
+                self.assertFalse(r["activated"])
+                self.assertEqual(r["published_rule_refs"],[])
+                if expected=="unknown":
+                    self.assertIsNone(r["accounting"]["confirmed_cost"])
+                    self.assertEqual(r["accounting"]["unsettled_calls"],1)
+                else:
+                    self.assertIsNotNone(r["accounting"]["confirmed_cost"])
+                    self.assertEqual(r["accounting"]["unsettled_calls"],0)
 
     def test_first_uncertain_http_is_not_retried_or_overwritten(self):
         with TemporaryDirectory() as tmp, peer("unknown") as server:

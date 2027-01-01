@@ -180,6 +180,19 @@ class StudyProtocol(unittest.TestCase):
         full[-1]["turns"].append(full[-1]["turns"][0])
         with self.assertRaises(StudyError): trace(b,full)
 
+    def test_study_v1_canonical_projection_does_not_accept_archive_v3_capacity_fields(self):
+        b=binding(roster(),0)
+        valid=trace(b,[task("parser")])
+        for change in (
+                {"capacity_stop":{"kind":"checkpoint_bytes","planned_bytes":100,"reserved_growth_bytes":200,"limit_bytes":250}},
+                {"trace_status":"trace.capacity_exceeded"},
+                {"reason":"research.checkpoint_capacity"},
+                {"model_calls":65},
+                {"tool_calls":120}):
+            altered=copy.deepcopy(valid); altered["tasks"][0].update(change)
+            with self.subTest(change=change),self.assertRaises(StudyError):
+                validate_public_study_trace(altered)
+
     def test_actual_local_k05_capture_keeps_study_profile_and_no_heldout(self):
         from test_research_gateway import Harness, HELD, TRAINING
         m=roster(); b=binding(m,0)

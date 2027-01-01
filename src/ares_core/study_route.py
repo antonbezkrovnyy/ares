@@ -25,6 +25,7 @@ from .llm_provider import ProviderConfig
 from .orchestration import LocalWorkflow
 from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig
 from .research_trace import validate_recipient
+from .study_trace import MAX_STUDY_TURNS, STUDY_V1_TASK_MODELS, STUDY_V1_TASK_TOOLS
 
 
 def _need(ok, reason):
@@ -73,6 +74,12 @@ class StudyRoute:
               type(self.included_plan_authorized) is bool and self.allowed_endpoint == c.endpoint and
               a.acceptance_policy == OWNER_EVIDENCE and a.io_timeout_seconds == c.timeout_seconds,
               "authorization")
+        # A scalable F03 does not silently enlarge an existing study/1 artifact
+        # or accounting denominator. A future study trace version can opt in.
+        _need(a.calls <= MAX_STUDY_TURNS and
+              (a.task_model_calls is None or a.task_model_calls <= STUDY_V1_TASK_MODELS) and
+              (a.task_tool_calls is None or a.task_tool_calls <= STUDY_V1_TASK_TOOLS),
+              "trace_v1_capacity")
         _need(all(type(n) is int and 1 <= n <= (1 << 53) - 1 for n in (self.max_input_total, self.max_output_total)),
               "token_totals")
         _need(self.credential is None or callable(self.credential), "credential")
@@ -102,6 +109,15 @@ class StudyRoute:
             validate_recipient(self.owner_public_key, self.owner_fingerprint)
         object.__setattr__(self, "max_cost", deepcopy(total))
         object.__setattr__(self, "max_call_cost", deepcopy(per))
+
+    def study_model_ceiling(self):
+        a = self.admission
+        return min(a.task_ceiling(), STUDY_V1_TASK_MODELS)
+
+    def study_tool_ceiling(self):
+        a = self.admission
+        return (min(self.study_model_ceiling(), STUDY_V1_TASK_TOOLS) if a.task_tool_calls is None
+                else min(a.task_tool_ceiling(), STUDY_V1_TASK_TOOLS))
 
     def limits(self, calls=None):
         n = self.admission.calls if calls is None else calls
@@ -236,7 +252,7 @@ class StudyHost:
         _need(owner_domain in {"parser", "normalization", "taxonomy"}, "domain")
         c = self.route.config
         return self.gateway.install_route(RoutePolicy(uid(), owner_domain, "study", c.model,
-            c.route_kind, c.payer, ("synthetic",), self.route.limits(self.route.admission.task_ceiling()),
+            c.route_kind, c.payer, ("synthetic",), self.route.limits(self.route.study_model_ceiling()),
             customer_authorized=self.route.customer_authorized))
 
     def authorize_task(self, task_ref, route_ref):
@@ -260,8 +276,8 @@ class StudyHost:
 
     def engine_limits(self):
         a = self.route.admission
-        n = a.task_ceiling()
-        return EngineLimits(max_model_calls=n, max_tool_calls=n, context_results=min(n, CONTEXT_RESULT_LIMIT),
+        n, tools = self.route.study_model_ceiling(), self.route.study_tool_ceiling()
+        return EngineLimits(max_model_calls=n, max_tool_calls=tools, context_results=min(tools, CONTEXT_RESULT_LIMIT),
                             context_evidence=64, max_corrections=a.finish_corrections)
 
     def capture(self, domain, task_ref, route_ref):

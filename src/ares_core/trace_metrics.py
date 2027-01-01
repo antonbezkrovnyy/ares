@@ -1,6 +1,6 @@
 """Offline analysis of *public* synthetic K07 traces only.
 
-One v1 trace is a snapshot of a synthetic research run, not a customer case or
+One archive trace is a snapshot of a synthetic research run, not a customer case or
 an independently labelled corpus item. All metrics are descriptive observations.
 Never read owner envelopes, raw/model payloads, or a live provider.
 """
@@ -19,9 +19,14 @@ from .research_trace import DOMAINS, MAX_PUBLIC, PUBLIC_FILE, public_projection
 # Pin semantics independently of the projector's current default.
 VERSION = "ares.synthetic.research.trace/1"
 EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
+SCALABLE_VERSION = "ares.synthetic.research.trace/3"
 PROFILE = "k06.synthetic.archive-read.v1"
 LEGACY_PUBLIC = 192 * 1024
 LEGACY_CALLS = 48
+V2_PUBLIC = 768 * 1024
+_V3_ONLY_REASONS = {"research.checkpoint_capacity", "trace.capacity_exceeded"}
+_OMISSION = {"trace.capacity_exceeded", "trace.unavailable"}
+_PUBLIC_LIMITS = {VERSION: LEGACY_PUBLIC, EXPLICIT_VERSION: V2_PUBLIC, SCALABLE_VERSION: MAX_PUBLIC}
 REGRESSION = "k07-regression"
 OWNER_EVIDENCE = "owner-evidence"
 _V2_ONLY_REASONS = {"research.case_deadline", "research.uncertain_activity"}
@@ -71,15 +76,37 @@ def _legacy_version_guard(payload, byte_count):
                   "metrics.not_public_trace")
 
 
+def _pre_scalable_guard(payload):
+    """The newer projector also recognizes a few /3-only fields. Do not
+    retroactively allow those fields in historical /1 or /2 artifacts."""
+    run = payload["run"]
+    experiment = run.get("experiment", {})
+    _need("trace_status" not in run
+          and not (set(experiment.get("run", {})) & {"task_model_calls", "task_tool_calls"})
+          and not (set(experiment.get("representation", {})) & {"domain_model_decisions", "domain_tool_invocations"})
+          and run.get("reason") not in _V3_ONLY_REASONS, "metrics.not_public_trace")
+    for task in payload["tasks"]:
+        _need("capacity_stop" not in task and task.get("trace_status") != "trace.capacity_exceeded"
+              and task.get("reason") not in _V3_ONLY_REASONS, "metrics.not_public_trace")
+        for row in task["turns"]:
+            action = row["decision"]
+            _need(not any(v in _V3_ONLY_REASONS for v in
+                          (row.get("reason"), action.get("reason"),
+                           action.get("args", {}).get("code"), row.get("summary", {}).get("code"))),
+                  "metrics.not_public_trace")
+
+
 def validate_public_trace(payload):
     """Reject extra, nonpublic or malformed fields; projecting them away is NOT acceptance."""
     try:
-        _need(type(payload) is dict and payload.get("version") in (VERSION, EXPLICIT_VERSION)
+        _need(type(payload) is dict and payload.get("version") in _PUBLIC_LIMITS
               and payload.get("profile") == PROFILE, "metrics.trace_version_or_profile")
         encoded = canonical_json(payload)
-        _need(len(encoded) <= MAX_PUBLIC, "metrics.trace_limit")
+        _need(len(encoded) <= _PUBLIC_LIMITS[payload["version"]], "metrics.trace_limit")
         projected = public_projection(payload)
         _need(canonical_json(projected) == encoded, "metrics.not_public_trace")
+        if payload["version"] != SCALABLE_VERSION:
+            _pre_scalable_guard(projected)
         if payload["version"] == VERSION:
             _legacy_version_guard(projected, len(encoded))
         else:
@@ -179,6 +206,8 @@ def _task_accounted(task):
 
 def _run_accounted(trace):
     r, rows = trace["run"], _turns(trace)
+    if _trace_omitted(trace) or any(_trace_omitted(trace, task) for task in trace["tasks"]):
+        return False
     a = r.get("accounting", {})
     attempts = r.get("http_attempts")
     if r.get("status") == "no_network":
@@ -245,34 +274,78 @@ def _validation(rows):
             "failure_diagnostic_codes": dict(sorted(diagnostics.items()))}
 
 
-def _stats(rows, accounted):
-    tool_rows = [r for r in rows if _tool(r)]
-    feedback = [r for r in rows if _short(r) in _FEEDBACK_WRITE or _kind(r) == "report_feedback"]
-    repair = [r for r in rows if _short(r) == "repair" and _kind(r) == "propose"]
-    return {
+def _stats(rows, accounted, *, evidence_rows=None, coverage=None):
+    # Ledger rows are not necessarily model/tool chronology. An explicit
+    # accounting-only/unavailable projection makes behavioral evidence unknown.
+    evidence = rows if evidence_rows is None else evidence_rows
+    tool_rows = [r for r in evidence if _tool(r)]
+    feedback = [r for r in evidence if _short(r) in _FEEDBACK_WRITE or _kind(r) == "report_feedback"]
+    repair = [r for r in evidence if _short(r) == "repair" and _kind(r) == "propose"]
+    out = {
         "turn_rows_observed": len(rows),
         "call_states": _counts(_state(r) for r in rows),
-        "decision_actions": _counts(_kind(r) for r in rows),
+        "decision_actions": _counts(_kind(r) for r in evidence),
         "selected_tools": _counts(_tool(r) for r in tool_rows),
         "tool_receipts": _counts(r.get("receipt", "missing") for r in tool_rows),
         "receipt_confirmed_tools": _counts(_tool(r) for r in tool_rows if _receipt_confirmed(r)),
         "receipt_confirmed_tool_effects": sum(_receipt_confirmed(r) and r["receipt"] == "success" and "effect_digest" in r for r in tool_rows),
-        "validation": _validation(rows),
+        "validation": _validation(evidence),
         "feedback": {
             "reports_or_gap_actions_selected": len(feedback),
             "reports_or_gap_receipts_success": sum(_receipt_confirmed(r) and r["receipt"] == "success" for r in feedback),
-            "read_actions_selected": sum(_short(r) in _FEEDBACK_READ for r in rows),
-            "explicit_model_defers": sum(_kind(r) == "defer" and _state(r) == "settled" for r in rows),
+            "read_actions_selected": sum(_short(r) in _FEEDBACK_READ for r in evidence),
+            "explicit_model_defers": sum(_kind(r) == "defer" and _state(r) == "settled" for r in evidence),
         },
         "repair": {"proposals_selected": len(repair),
                    "draft_receipts_success": sum(_receipt_confirmed(r) and r["receipt"] == "success" for r in repair)},
         "tokens": _tokens(rows, accounted),
-        "provider_attempt_latency_ms": _distribution([r["provider_ms"] for r in rows if "provider_ms" in r]),
-        "provider_latency_rows_missing": sum("provider_ms" not in r for r in rows),
+        "provider_attempt_latency_ms": _distribution([r["provider_ms"] for r in evidence if "provider_ms" in r]),
+        "provider_latency_rows_missing": sum("provider_ms" not in r for r in evidence),
     }
+    if coverage is not None:
+        out["action_evidence"] = {**coverage,
+                                  "turn_rows_with_projection": len(evidence),
+                                  "turn_rows_excluded": len(rows) - len(evidence)}
+        if coverage["status"] == "omitted":
+            # Do not report zero tools/tests/repairs for a ledger-only trace.
+            for key in ("decision_actions", "selected_tools", "tool_receipts", "receipt_confirmed_tools",
+                        "receipt_confirmed_tool_effects", "validation", "feedback", "repair",
+                        "provider_attempt_latency_ms", "provider_latency_rows_missing"):
+                out[key] = None
+    return out
 
 
-def _call_metrics(turn):
+def _trace_omitted(trace, task=None):
+    if trace["version"] != SCALABLE_VERSION:
+        return False
+    return (any(trace["run"].get(k) in _OMISSION for k in ("trace_status", "reason"))
+            or (task is not None and any(task.get(k) in _OMISSION for k in ("trace_status", "reason"))))
+
+
+def _evidence_stats(groups, accounted, *, scalable=False):
+    """groups: (trace, task) pairs; count ledger rows for all, behavior only
+    from projected chronology. A run-level omission may have no task rows."""
+    rows = [r for _, t in groups for r in t["turns"]]
+    if not scalable:
+        return _stats(rows, accounted)
+    usable = [t for trace, t in groups if not _trace_omitted(trace, t)]
+    excluded = len(groups) - len(usable)
+    evidence = [r for t in usable for r in t["turns"]]
+    return _stats(rows, accounted, evidence_rows=evidence, coverage={
+        "status": "partial" if excluded and usable else "omitted" if excluded else "projected" if usable else "not_observed",
+        "tasks_with_projection": len(usable), "tasks_excluded": excluded})
+
+
+def _run_stats(trace):
+    rows = _turns(trace)
+    if _trace_omitted(trace) and not trace["tasks"]:
+        return _stats(rows, False, evidence_rows=[], coverage={
+            "status": "omitted", "tasks_with_projection": 0, "tasks_excluded": 0})
+    return _evidence_stats([(trace, task) for task in trace["tasks"]], _run_accounted(trace),
+                           scalable=trace["version"] == SCALABLE_VERSION)
+
+
+def _call_metrics(turn, *, omitted=False):
     # Deliberately whitelist metrics; do not copy the model action or
     # observation object as a whole, even from an already validated trace.
     out = {"sequence": turn["sequence"], "state": _state(turn),
@@ -288,9 +361,16 @@ def _call_metrics(turn):
     # upstream document carries those numeric fields.
     for k in ("actual_input_tokens", "actual_output_tokens", "actual_cost"):
         out[k] = turn.get(k) if _state(turn) == "settled" else None
-    if _tool(turn):
-        out["tool_id"] = _tool(turn)
-    out["action"] = _kind(turn)
+    if omitted:
+        # A previously captured partial decision is not the final chronology.
+        for key in ("step_id", "operation_id", "invocation_id", "receipt"):
+            out.pop(key, None)
+        out["provider_ms"] = None
+        out["action"] = None
+    else:
+        if _tool(turn):
+            out["tool_id"] = _tool(turn)
+        out["action"] = _kind(turn)
     return out
 
 
@@ -319,6 +399,17 @@ def _task_owner_witness(task, policy):
 def _completion(trace):
     r = trace["run"]
     policy = r.get("acceptance_policy", REGRESSION)
+    if trace["version"] == SCALABLE_VERSION:
+        if _trace_omitted(trace) or any(_trace_omitted(trace, task) for task in trace["tasks"]):
+            return "trace_evidence_omitted"
+        if (r.get("reason") == "research.checkpoint_capacity"
+                or any("capacity_stop" in task for task in trace["tasks"])):
+            # This is an infrastructure stop, not an evidence-supported model
+            # abstention. Prior metered calls can still be fully accounted.
+            if r.get("status") == "stopped":
+                return "checkpoint_capacity_stop"
+            if r.get("status") in _TERMINAL:
+                return "terminal_claim_missing_evidence"
     owners_complete = (set(t["domain"] for t in trace["tasks"]) == set(DOMAINS)
                        and all(_task_owner_witness(t, policy) for t in trace["tasks"]))
     if r.get("status") == "verified_replay_and_reuse":
@@ -354,23 +445,29 @@ def _totals_distributions(stats):
                 used[name].append(int(val))
     result = {name + "_tokens_per_accounted_unit": _distribution(xs) for name, xs in used.items()}
     result["observed_attempt_ms_subtotal_per_unit"] = _distribution([
-        int(s["provider_attempt_latency_ms"]["sum"]) for s in stats if s["provider_attempt_latency_ms"]["n"] > 0
+        int(s["provider_attempt_latency_ms"]["sum"]) for s in stats if (s["provider_attempt_latency_ms"] or {}).get("n", 0) > 0
     ])
     return result
 
 
-def _task_metrics(task):
-    return {"domain": task["domain"], "task_id": task.get("task_id"), "state": task.get("state", "missing"),
+def _task_metrics(task, trace):
+    omitted = _trace_omitted(trace, task)
+    scalable = trace["version"] == SCALABLE_VERSION
+    out = {"domain": task["domain"], "task_id": task.get("task_id"), "state": task.get("state", "missing"),
             "reason": task.get("reason"), "checkpoint_model_calls": task.get("model_calls"),
             "checkpoint_tool_calls": task.get("tool_calls"),
             "trace_status": task.get("trace_status"),
             "acceptance_policy": task.get("acceptance_policy", REGRESSION),
-            "research_protocol_false_acceptance": task["analysis"]["false_acceptance"],
-            "finish_rejections": len(task.get("finish_rejection_history", [])),
-            "phase_missing_at_finish": task["analysis"].get("missing_at_finish"),
-            "reference_regression_missing_at_finish": task["analysis"].get("regression_missing_at_finish"),
-            "metrics": _stats(task["turns"], _task_accounted(task)),
-            "calls": [_call_metrics(row) for row in task["turns"]]}
+            "research_protocol_false_acceptance": None if omitted else task["analysis"]["false_acceptance"],
+            "finish_rejections": None if omitted else len(task.get("finish_rejection_history", [])),
+            "phase_missing_at_finish": None if omitted else task["analysis"].get("missing_at_finish"),
+            "reference_regression_missing_at_finish": None if omitted else task["analysis"].get("regression_missing_at_finish"),
+            "metrics": _evidence_stats([(trace, task)], not omitted and _task_accounted(task), scalable=scalable),
+            "calls": [_call_metrics(row, omitted=omitted) for row in task["turns"]]}
+    if scalable:
+        out["capacity_stop"] = task.get("capacity_stop")
+        out["action_evidence_omitted"] = omitted
+    return out
 
 
 def analyze_traces(payloads):
@@ -398,15 +495,17 @@ def analyze_traces(payloads):
         unique[digest] = t
     _need(bool(unique), "metrics.no_traces")
     runs, domain_tasks = [], {d: [] for d in DOMAINS}
-    aggregate_rows = []
+    scalable = any(t["version"] == SCALABLE_VERSION for t in unique.values())
+    aggregate_groups = []
+    empty_omissions = 0
     for digest, t in sorted(unique.items()):
-        rows = _turns(t)
-        aggregate_rows.extend(rows)
+        aggregate_groups.extend((t, task) for task in t["tasks"])
+        empty_omissions += int(_trace_omitted(t) and not t["tasks"])
         task_metrics = []
         for task in t["tasks"]:
-            m = _task_metrics(task)
+            m = _task_metrics(task, t)
             task_metrics.append(m)
-            domain_tasks[task["domain"]].append((task, m))
+            domain_tasks[task["domain"]].append((t, task, m))
         r = t["run"]
         runs.append({
             "trace_digest": digest, "source_trace_version": t["version"],
@@ -414,27 +513,34 @@ def analyze_traces(payloads):
             "acceptance_policy": r.get("acceptance_policy", REGRESSION),
             "declared_experiment": r.get("experiment"), "observed_case_elapsed_ms": r.get("case_elapsed_ms"),
             "observed_completion": _completion(t), "http_attempts_reported": r.get("http_attempts"),
-            "accounting": r.get("accounting", {}), "metrics": _stats(rows, _run_accounted(t)),
+            "accounting": r.get("accounting", {}), "metrics": _run_stats(t),
             "gate": r.get("gate"), "activation_requested": r.get("activation_policy"),
             "activated": r.get("activated"), "replay": r.get("replay"), "reuse": r.get("reuse"),
             "published_domains": r.get("published_domains", []), "tasks": task_metrics,
         })
+        if t["version"] == SCALABLE_VERSION:
+            runs[-1]["trace_status"] = r.get("trace_status")
+            runs[-1]["checkpoint_capacity_stops"] = sum("capacity_stop" in task for task in t["tasks"])
     domains = {}
     for domain, tasks in domain_tasks.items():
-        mts = [m for _, m in tasks]
+        mts = [m for _, _, m in tasks]
         stats = [m["metrics"] for m in mts]
-        accounted = sum(_task_accounted(t) for t, _ in tasks)
-        domain_rows = [r for t, _ in tasks for r in t["turns"]]
+        accounted = sum(not _trace_omitted(trace, t) and _task_accounted(t) for trace, t, _ in tasks)
         domains[domain] = {
             "tasks_observed": len(tasks), "accounted_tasks": accounted,
             "task_states": _counts(m["state"] for m in mts),
             "model_calls_reported": _distribution([m["checkpoint_model_calls"] for m in mts if m["checkpoint_model_calls"] is not None]),
             "tool_calls_reported": _distribution([m["checkpoint_tool_calls"] for m in mts if m["checkpoint_tool_calls"] is not None]),
             "research_protocol_false_acceptance_count": sum(m["research_protocol_false_acceptance"] is True for m in mts),
-            "research_protocol_not_applicable_count": sum(m["research_protocol_false_acceptance"] is None for m in mts),
-            "metrics": _stats(domain_rows, bool(tasks) and accounted == len(tasks)),
+            "research_protocol_not_applicable_count": sum(m["research_protocol_false_acceptance"] is None and not m.get("action_evidence_omitted") for m in mts),
+            "metrics": _evidence_stats([(trace, task) for trace, task, _ in tasks],
+                                       bool(tasks) and accounted == len(tasks), scalable=scalable),
             "per_accounted_task": _totals_distributions(stats),
         }
+        if scalable:
+            domains[domain]["action_evidence_omitted_tasks"] = sum(
+                bool(m.get("action_evidence_omitted")) for m in mts)
+            domains[domain]["checkpoint_capacity_stops"] = sum(m.get("capacity_stop") is not None for m in mts)
     # Deliberately separate acceptance policies. Mixed data does not justify a
     # causal comparison or treating named reference phases as universal gates.
     by_policy = {}
@@ -450,9 +556,27 @@ def analyze_traces(payloads):
                 "reference_regression_false_acceptance_count": sum(
                     t["research_protocol_false_acceptance"] is True for r in selected for t in r["tasks"]),
                 "reference_regression_not_applicable_count": sum(
-                    t["research_protocol_false_acceptance"] is None for r in selected for t in r["tasks"]),
+                    t["research_protocol_false_acceptance"] is None and not t.get("action_evidence_omitted")
+                    for r in selected for t in r["tasks"]),
             }
+            if scalable:
+                by_policy[policy]["reference_regression_evidence_unknown_count"] = sum(
+                    bool(t.get("action_evidence_omitted")) for r in selected for t in r["tasks"])
+                by_policy[policy]["action_evidence_omitted_runs"] = sum(
+                    r["observed_completion"] == "trace_evidence_omitted" for r in selected)
     versions = sorted({t["version"] for t in unique.values()})
+    aggregate = _evidence_stats(aggregate_groups, all(_run_accounted(t) for t in unique.values()),
+                                scalable=scalable)
+    if scalable:
+        # A run with omitted chronology and no task rows is not a zero-action
+        # run. Expose its missing denominator even in mixed-version analysis.
+        coverage = aggregate["action_evidence"]
+        coverage["runs_with_no_projected_task_rows_and_omission"] = empty_omissions
+        if empty_omissions and not coverage["tasks_with_projection"]:
+            aggregate = _stats([r for _, task in aggregate_groups for r in task["turns"]],
+                               False, evidence_rows=[], coverage={**coverage, "status": "omitted"})
+        elif empty_omissions:
+            coverage["status"] = "partial"
     return {
         "version": METRICS_VERSION,
         "source_trace_version": versions[0] if len(versions) == 1 else None,
@@ -467,7 +591,7 @@ def analyze_traces(payloads):
                          "failed" if (r.get("gate") or {}).get("passed") is False else "not_observed"
                          for r in runs),
                      "semantic_correctness": "not_measured_without_preregistered_case_identity_and_ground_truth"},
-        "aggregate": _stats(aggregate_rows, all(_run_accounted(t) for t in unique.values())),
+        "aggregate": aggregate,
         "per_accounted_run": _totals_distributions([r["metrics"] for r in runs]),
         "by_acceptance_policy": by_policy, "domains": domains, "runs": runs,
     }

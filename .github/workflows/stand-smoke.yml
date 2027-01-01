@@ -1,0 +1,45 @@
+name: Persistent local stand acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/stand-smoke.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.stand.yaml'
+      - 'scripts/stand*.sh'
+      - 'src/ares_core/runtime_stand.py'
+      - 'src/ares_core/runtime_flow.py'
+      - 'src/ares_core/fixture_ingress.py'
+      - 'src/ares_core/stand_sample.py'
+      - 'src/ares_core/stand_input.py'
+      - 'src/ares_core/bundle_registry.py'
+      - 'src/ares_core/research_reconcile.py'
+      - 'src/ares_core/nats_transport.py'
+      - 'runtime/**'
+      - 'tests/test_stand_ops.py'
+permissions: {}
+concurrency:
+  group: local-stand-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stand:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no model or other secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-stand"
+          cd "$RUNNER_TEMP/ares-stand"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build isolated images and exercise actual stand lifecycle
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-stand
+        run: sh scripts/stand-ci.sh

@@ -11,6 +11,8 @@ from dataclasses import asdict
 from typing import Any
 
 from .contracts import ContractError, content_digest
+from .control_capacity import (checkpoint_capacity_note, checkpoint_fits, MAX_TOOL_CHECKPOINT_GROWTH,
+                               MAX_VALIDATION_CHECKPOINT_GROWTH)
 from .state import StateError
 from .tool_rejection import is_public_tool_rejection, rejection_reason
 from .engine_types import (
@@ -21,6 +23,12 @@ from .engine_types import (
 )
 
 _ACTIVE = {"RUNNING", "VALIDATING", "VALIDATED"}
+
+
+class _CheckpointCapacity(EngineError):
+    def __init__(self):
+        super().__init__("resource.quota_exhausted")
+
 
 
 def _unique(refs: list[Json]) -> list[Json]:
@@ -130,6 +138,8 @@ class _Execution:
         return t, grant
 
     def save(self) -> None:
+        if not checkpoint_fits(self.cp):
+            raise _CheckpointCapacity()
         t = self.task()
         row = self.s.save_checkpoint(self.task_id, epoch=self.epoch, expected_revision=self.rev,
                                      expected_task_revision=t["revision"], attempt_id=self.attempt, checkpoint=self.cp,
@@ -154,7 +164,34 @@ class _Execution:
         if t["state"] not in ("RUNNING", "VALIDATED") and target == "WAIT_RESOURCE":
             target = "WAIT_RETRY"
         self.cp["issue_code"] = code
-        self.save()
+        try:
+            self.save()
+        except _CheckpointCapacity:
+            return self._capacity_halt()
+        self.transition(target, reason_code=code)
+        return self.result(target, code)
+
+    def _capacity_halt(self) -> RunResult:
+        """Preserve exact last durable intent/ledger if an unexpected byte bound is hit.
+
+        Normal preflight reserves worst-case receipt growth before dispatch. If
+        a legacy checkpoint, adapter defect or changed policy still overflows,
+        never save a partial receipt or erase a possibly applied operation.
+        """
+        saved = self.s.get_checkpoint(self.task_id)
+        if saved is not None:
+            self.rev, self.cp = saved["revision"], saved["checkpoint"]
+        else:
+            # No intent was durable, so no dispatch under this F03 attempt.
+            self.cp["pending"] = None
+            self.cp["model_calls"] = self.cp["tool_calls"] = 0
+        task = self.task()
+        pending = self.cp.get("pending")
+        target = ("WAIT_RETRY" if pending is not None or task["state"] not in ("RUNNING", "VALIDATED")
+                  else "WAIT_RESOURCE")
+        code = "effect.unknown" if target == "WAIT_RETRY" else "resource.quota_exhausted"
+        # The old checkpoint may itself exceed the new bound. Do not rewrite it
+        # just to report a reason; F02 task transition carries the safe status.
         self.transition(target, reason_code=code)
         return self.result(target, code)
 
@@ -207,6 +244,8 @@ class _Execution:
                         if stopped:
                             return stopped
             return self.result(self.task()["state"], "engine.yield")
+        except _CheckpointCapacity:
+            return self._capacity_halt()
         except StateError as err:
             if err.code == "effect.unknown":  # e.g. independent unsettled F02 effect
                 return self.halt(err.code, "WAIT_RETRY")
@@ -294,6 +333,13 @@ class _Execution:
             # Intent and charged logical slot exist BEFORE gateway dispatch.
             self.cp["pending"] = pending
             self.cp["model_calls"] += 1
+            if not checkpoint_fits(self.cp, reserve=512):
+                # No intent was written; don't consume a model slot or pretend
+                # a provider accepted a request.
+                self.cp["capacity_stop"] = checkpoint_capacity_note(self.cp, 512)
+                self.cp["pending"] = None
+                self.cp["model_calls"] -= 1
+                return self.halt("resource.quota_exhausted", "WAIT_RESOURCE")
             self.save()
             try:
                 # If authority narrowed between pinning and dispatch, don't send this
@@ -343,6 +389,10 @@ class _Execution:
             if decision.kind == "finish":
                 self.cp["pending"] = {"kind": "finish",
                                       "candidate_ref": checked_ref(decision.candidate_ref, self.e.scope)}
+                if not checkpoint_fits(self.cp, reserve=MAX_VALIDATION_CHECKPOINT_GROWTH):
+                    self.cp["capacity_stop"] = checkpoint_capacity_note(self.cp, MAX_VALIDATION_CHECKPOINT_GROWTH)
+                    self.cp["pending"] = None
+                    return self.halt("resource.quota_exhausted", "WAIT_RESOURCE")
             else:
                 require(self.cp["tool_calls"] + len(decision.calls) <= self.cp["budget"]["tool"],
                         "resource.quota_exhausted")
@@ -362,6 +412,15 @@ class _Execution:
                                 "policy_ref": grant.policy_ref})
                 self.cp["pending"] = {"kind": "tools", "invocations": inv, "next": 0}
                 self.cp["tool_calls"] += len(inv)
+                # Bound actual planned args/refs plus ALL possible bounded
+                # owner receipts/evidence before claiming ANY tool effect.
+                if not checkpoint_fits(self.cp, reserve=len(inv) * MAX_TOOL_CHECKPOINT_GROWTH):
+                    self.cp["capacity_stop"] = checkpoint_capacity_note(self.cp, len(inv) * MAX_TOOL_CHECKPOINT_GROWTH)
+                    self.cp["pending"] = None
+                    self.cp["tool_calls"] -= len(inv)
+                    # The preceding model decision is already metered; never
+                    # decrement that slot or request it again implicitly.
+                    return self.halt("resource.quota_exhausted", "WAIT_RESOURCE")
             self.cp["issue_code"] = None
         except EngineError as err:
             if err.code != "tool.invalid_arguments":
@@ -392,6 +451,10 @@ class _Execution:
     def batch(self, p: Json) -> RunResult | None:
         require(self.cp["tool_calls"] <= self.cp["budget"]["tool"], "resource.quota_exhausted")
         rows = p["invocations"][p["next"]:]
+        # Applies on recovery too: an older pending plan may be larger than
+        # today's byte capacity. Preserve operation IDs for owner reconciliation.
+        if not checkpoint_fits(self.cp, reserve=len(rows) * MAX_TOOL_CHECKPOINT_GROWTH):
+            raise _CheckpointCapacity()
         if len(rows) > 1 and all(self.e.tools[r["tool_id"]].effect_class == "read" for r in rows):
             completed = {}
             with ThreadPoolExecutor(max_workers=self.e.limits.max_parallel_reads) as pool:
@@ -439,6 +502,8 @@ class _Execution:
 
     def finish(self, candidate: Json) -> RunResult:
         candidate = checked_ref(candidate, self.e.scope)
+        if not checkpoint_fits(self.cp, reserve=MAX_VALIDATION_CHECKPOINT_GROWTH):
+            raise _CheckpointCapacity()
         if self.task()["state"] == "RUNNING":
             self.transition("VALIDATING")
         proof = self._proof(candidate)  # revalidate on restart even if VALIDATED was committed

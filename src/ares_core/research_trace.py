@@ -18,20 +18,53 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
-from .contracts import canonical_json, content_digest, load_json
+from .contracts import MAX_WIRE_BYTES, canonical_json, content_digest, load_json
 
 VERSION = "ares.synthetic.research.trace/1"
 EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
-from .experiment_admission import OWNER_EVIDENCE, REGRESSION, TRACE_CALL_LIMIT, TASK_DECISION_LIMIT
+SCALABLE_VERSION = "ares.synthetic.research.trace/3"
+from .experiment_admission import OWNER_EVIDENCE, REGRESSION, TRACE_CALL_LIMIT, TASK_DECISION_LIMIT, TASK_TOOL_LIMIT
 PROFILE = "k06.synthetic.archive-read.v1"
 PUBLIC_FILE = "trace-public.json"
 OWNER_FILE = "trace-owner.enc.json"
-MAX_PUBLIC = 768 * 1024
-MAX_PRIVATE = 1280 * 1024
-MAX_ENVELOPE = 1720 * 1024
+LEGACY_MAX_PUBLIC = 192 * 1024
+V2_MAX_PUBLIC = 768 * 1024
+V2_MAX_PRIVATE = 1280 * 1024
+V2_MAX_ENVELOPE = 1720 * 1024
 MAX_DETAIL = 48 * 1024
 LEGACY_MAX_CALLS = 48
+V2_MAX_CALLS = 192
+V2_TASK_CALLS = 64
 MAX_CALLS = TRACE_CALL_LIMIT
+# Fit encrypted artifact within F01's decoder limit. RSA wrapped key, nonce,
+# authenticated header and JSON wrapper occupy far less than the 16 KiB reserve.
+# AES-GCM adds 16 bytes and base64 rounds to groups of four.
+MAX_ENVELOPE = MAX_WIRE_BYTES
+MAX_PRIVATE = ((MAX_ENVELOPE - 16 * 1024) // 4) * 3 - 16
+# Each explicit K09 note has at most 2*180 Unicode scalars (4 UTF-8 bytes each),
+# plus IDs and bounded wrapper. Reserve detail omission markers and JSON overhead.
+MAX_PRIVATE_FEEDBACK_BYTES = MAX_CALLS * (2 * 180 * 4 + 512)
+MAX_PUBLIC = MAX_PRIVATE - MAX_DETAIL - MAX_PRIVATE_FEEDBACK_BYTES - MAX_CALLS * 256 - 16 * 1024
+
+
+class TraceCapacityError(ValueError):
+    def __init__(self):
+        super().__init__("trace.capacity_exceeded")
+
+
+def _scalable(run):
+    experiment = run.get("experiment")
+    rep = experiment.get("representation") if isinstance(experiment, dict) else None
+    if not isinstance(rep, dict):
+        return False
+    return (rep.get("domain_model_decisions") == TASK_DECISION_LIMIT and
+            rep.get("domain_tool_invocations") == TASK_TOOL_LIMIT)
+
+
+def _public_limit(version):
+    return {VERSION: LEGACY_MAX_PUBLIC, EXPLICIT_VERSION: V2_MAX_PUBLIC,
+            SCALABLE_VERSION: MAX_PUBLIC}.get(version, 0)
+
 DOMAINS = ("parser", "normalization", "taxonomy")
 _PHASES = {
     "parser": ("search", "read", "probe", "compare_catalog", "propose", "preview", "test"),
@@ -55,7 +88,7 @@ _CALL_STATES = {"intent", "reserved", "dispatching", "dispatched", "settled", "r
 _RUN_STATES = {"running", "stopped", "verified_replay_and_reuse", "admitted_not_activated", "no_network"}
 _REASONS = {
     "research.missing_tool_evidence", "research.finish_unverified", "research.task_stopped",
-    "research.case_deadline", "research.uncertain_activity",
+    "research.case_deadline", "research.uncertain_activity", "research.checkpoint_capacity", "trace.capacity_exceeded", "trace.unavailable",
     "research.unsettled_effect", "research.receipt_mismatch", "research.unexpected_binding",
     "research.failed_closed", "research.incomplete", "research.finish_rejected",
     "config_or_execution_failed_closed", "accounting.reconciliation_required",
@@ -160,10 +193,14 @@ def _money(value):
     return None
 
 
-def _reason(value, domain=None):
+_SCALABLE_REASONS = {"research.checkpoint_capacity", "trace.capacity_exceeded"}
+
+
+def _reason(value, domain=None, *, scalable=False):
     if value is None:
         return None
-    return _choice(value, _REASONS | _REJECTIONS.get(domain, set())) or "unknown"
+    reasons = _REASONS if scalable else _REASONS - _SCALABLE_REASONS
+    return _choice(value, reasons | _REJECTIONS.get(domain, set())) or "unknown"
 
 
 def _put(out, key, value):
@@ -171,13 +208,13 @@ def _put(out, key, value):
         out[key] = value
 
 
-def _projection(value, *, args=False):
+def _projection(value, *, args=False, scalable=False):
     if not isinstance(value, dict):
         return {}
     out = {}
     for key, choices in _ENUM_FIELDS.items():
         _put(out, key, _choice(value.get(key), choices))
-    _put(out, "code", _choice(value.get("code"), _REASONS | _DIAGNOSTICS | _MISMATCHES |
+    _put(out, "code", _choice(value.get("code"), (_REASONS if scalable else _REASONS - _SCALABLE_REASONS) | _DIAGNOSTICS | _MISMATCHES |
         set.union(*_REJECTIONS.values()) | _ENUM_FIELDS["outcome"] | _ENUM_FIELDS["reason"] |
         {"parser.source", "parser.encoding", "parser.resource", "parser.decode", "parser.no_match", "parser.multiple"}))
     for key in (_ARG_NUMBERS if args else _RESULT_NUMBERS):
@@ -197,7 +234,7 @@ def _projection(value, *, args=False):
     return out
 
 
-def _action(name, row):
+def _action(name, row, *, scalable=False):
     if not isinstance(row, dict):
         return {}
     out = {}
@@ -205,29 +242,29 @@ def _action(name, row):
     tools = {name + "." + t for t in _TOOLS[name] | _FEEDBACK_TOOLS}
     _put(out, "tool_id", _choice(row.get("tool_id"), tools))
     if isinstance(row.get("args"), dict):
-        out["args"] = _projection(row["args"], args=True)
+        out["args"] = _projection(row["args"], args=True, scalable=scalable)
     _put(out, "slot", _number(row.get("slot"), 7))
     _put(out, "target", _choice(row.get("target"), {"catalog", "draft"}))
-    _put(out, "reason", _reason(row.get("reason"), name))
+    _put(out, "reason", _reason(row.get("reason"), name, scalable=scalable))
     return out
 
 
-def _turn(name, row, sequence):
+def _turn(name, row, sequence, *, scalable=False):
     """Idempotent strict projection, also used by artifact validator."""
-    out = {"sequence": sequence, "decision": _action(name, row.get("decision", {}))}
+    out = {"sequence": sequence, "decision": _action(name, row.get("decision", {}), scalable=scalable)}
     for key in ("call_id", "step_id", "operation_id", "invocation_id"):
         _put(out, key, _id(row.get(key)))
     for key in ("tool_digest", "args_digest", "result_digest", "effect_digest", "decision_digest"):
         _put(out, key, _digest(row.get(key)))
     _put(out, "state", _choice(row.get("state"), _CALL_STATES))
-    _put(out, "reason", _reason(row.get("reason"), name))
+    _put(out, "reason", _reason(row.get("reason"), name, scalable=scalable))
     _put(out, "receipt", _choice(row.get("receipt"), {"success", "rejected", "unverified", "pending", "not_applicable"}))
     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
         _put(out, key, _number(row.get(key)))
     for key in ("actual_cost", "estimated_max_cost"):
         _put(out, key, _money(row.get(key)))
     if isinstance(row.get("summary"), dict):
-        out["summary"] = _projection(row["summary"])
+        out["summary"] = _projection(row["summary"], scalable=scalable)
     if isinstance(row.get("diagnostic_codes"), list):
         out["diagnostic_codes"] = sorted(set(x for x in row["diagnostic_codes"] if isinstance(x, str) and x in _DIAGNOSTICS))
     if isinstance(row.get("mismatches"), list):
@@ -309,20 +346,25 @@ def analyze(name, turns, state=None):
     }
 
 
-def _task(name, row, policy=None):
+def _task(name, row, policy=None, *, scalable=False):
     turns = row.get("turns", [])
-    if not isinstance(turns, list) or len(turns) > (TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS):
+    if not isinstance(turns, list) or len(turns) > (TASK_DECISION_LIMIT if scalable else V2_TASK_CALLS if policy else LEGACY_MAX_CALLS):
         raise ValueError("trace.limit")
-    turns = [_turn(name, r, i) for i, r in enumerate(turns, 1)]
+    turns = [_turn(name, r, i, scalable=scalable) for i, r in enumerate(turns, 1)]
     out = {"domain": name, "turns": turns}
     _put(out, "task_id", _id(row.get("task_id")))
     _put(out, "state", _choice(row.get("state"), _TASK_STATES))
-    _put(out, "reason", _reason(row.get("reason"), name))
+    _put(out, "reason", _reason(row.get("reason"), name, scalable=scalable))
     for key in ("model_calls", "tool_calls"):
-        _put(out, key, _number(row.get(key), TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS))
+        _put(out, key, _number(row.get(key), (TASK_TOOL_LIMIT if key == "tool_calls" else TASK_DECISION_LIMIT) if scalable else V2_TASK_CALLS if policy else LEGACY_MAX_CALLS))
     out["analysis"] = analyze(name, turns, out.get("state"))
     if policy:
         out["acceptance_policy"] = policy
+    note = row.get("capacity_stop")
+    if scalable and isinstance(note, dict) and note.get("kind") == "checkpoint_bytes":
+        out["capacity_stop"] = {"kind": "checkpoint_bytes"}
+        for key in ("planned_bytes", "reserved_growth_bytes", "limit_bytes"):
+            _put(out["capacity_stop"], key, _number(note.get(key)))
     if policy == OWNER_EVIDENCE:
         a = out["analysis"]
         a["reference_regression_phases"] = a.pop("required_phases")
@@ -339,7 +381,7 @@ def _task(name, row, policy=None):
         if step is not None and slot is not None:
             rejections.append({"step": step, "slot": slot, "missing": missing})
     if rejections:
-        out["finish_rejection_history"] = rejections[:TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS]
+        out["finish_rejection_history"] = rejections[:TASK_DECISION_LIMIT if scalable else V2_TASK_CALLS if policy else LEGACY_MAX_CALLS]
     witness = row.get("witness")
     if isinstance(witness, dict):
         verified = witness.get("verified_steps", {})
@@ -349,7 +391,9 @@ def _task(name, row, policy=None):
             out["witness"] = {"slot": witness["slot"], "finish_step": witness["finish_step"], "verified_steps": clean}
             if policy == OWNER_EVIDENCE and witness.get("owner_validation") is True:
                 out["witness"]["owner_validation"] = True
-    _put(out, "trace_status", _choice(row.get("trace_status"), {"trace.unavailable"}))
+    _put(out, "trace_status", _choice(row.get("trace_status"), {"trace.unavailable", "trace.capacity_exceeded"} if scalable else {"trace.unavailable"}))
+    if out.get("trace_status") == "trace.capacity_exceeded":
+        out["analysis"]["false_acceptance"] = None
     return out
 
 
@@ -358,10 +402,10 @@ def _run(journal):
     out = {}
     policy = _choice(journal.get("acceptance_policy"), {REGRESSION, OWNER_EVIDENCE})
     _put(out, "status", _choice(journal.get("status"), _RUN_STATES))
-    reason = _reason(journal.get("reason"))
+    reason = _reason(journal.get("reason"), scalable=_scalable(journal))
     if policy or reason not in {"research.case_deadline", "research.uncertain_activity"}:
         _put(out, "reason", reason)
-    _put(out, "http_attempts", _number(journal.get("http_attempts"), MAX_CALLS if policy else LEGACY_MAX_CALLS))
+    _put(out, "http_attempts", _number(journal.get("http_attempts"), MAX_CALLS if _scalable(journal) else V2_MAX_CALLS if policy else LEGACY_MAX_CALLS))
     _put(out, "activation_policy", _choice(journal.get("activation_policy"), {"admit-only", "activate-synthetic-if-passed"}))
     if policy:
         out["acceptance_policy"] = policy
@@ -372,8 +416,9 @@ def _run(journal):
             groups = {
                 "provider_plan": ("max_concurrent", "requests_per_minute", "context_tokens", "max_completion_tokens"),
                 "run": ("max_calls", "max_input_tokens_per_call", "max_output_tokens_per_call", "case_timeout_seconds",
-                        "io_timeout_ms", "finish_corrections"),
-                "representation": ("domain_decisions", "prompt_result_window", "trace_calls", "adapter_output_tokens",
+                        "io_timeout_ms", "finish_corrections", "task_model_calls", "task_tool_calls"),
+                "representation": ("domain_decisions", "domain_model_decisions", "domain_tool_invocations",
+                                   "prompt_result_window", "trace_calls", "adapter_output_tokens",
                                    "sequential_case_domains"),
             }
             for group, fields in groups.items():
@@ -382,10 +427,15 @@ def _run(journal):
                     continue
                 nums = {}
                 for field in fields:
+                    if not _scalable(journal) and field in {"task_model_calls","task_tool_calls",
+                                                            "domain_model_decisions","domain_tool_invocations"}:
+                        continue
                     v = src.get(field)
                     _put(nums, field, _number(v, (1 << 53) - 1))
                 projected[group] = nums
             out["experiment"] = projected
+        if _scalable(journal):
+            _put(out, "trace_status", _choice(journal.get("trace_status"), {"trace.unavailable", "trace.capacity_exceeded"}))
     _put(out, "activated", _flag(journal.get("activated")))
     for key in ("admitted", "baseline"):
         _put(out, key, _flag(journal.get(key)))
@@ -393,7 +443,7 @@ def _run(journal):
     if isinstance(a, dict):
         account = {}
         _put(account, "status", _choice(a.get("status"), {"confirmed", "unresolved", "reconciliation_required"}))
-        _put(account, "unsettled_calls", _number(a.get("unsettled_calls"), MAX_CALLS if policy else LEGACY_MAX_CALLS))
+        _put(account, "unsettled_calls", _number(a.get("unsettled_calls"), MAX_CALLS if _scalable(journal) else V2_MAX_CALLS if policy else LEGACY_MAX_CALLS))
         for key in ("confirmed_cost", "known_settled_subtotal", "outstanding_reserved_cost"):
             val = a.get(key)
             if isinstance(val, str) and _MONEY.fullmatch(val):
@@ -423,14 +473,19 @@ def public_projection(payload):
     tasks = payload.get("tasks", [])
     run = _run(payload.get("run", {}))
     policy = run.get("acceptance_policy")
-    ceiling = MAX_CALLS if policy else LEGACY_MAX_CALLS
+    scalable = _scalable(run)
+    ceiling = MAX_CALLS if scalable else V2_MAX_CALLS if policy else LEGACY_MAX_CALLS
     if not isinstance(tasks, list) or len(tasks) > 3 or sum(len(t.get("turns", [])) for t in tasks) > ceiling:
         raise ValueError("trace.limit")
     names = [t.get("domain") for t in tasks]
     if len(set(names)) != len(names) or any(n not in DOMAINS for n in names):
         raise ValueError("trace.scope")
-    return {"version": EXPLICIT_VERSION if policy else VERSION, "profile": PROFILE, "run": run,
-            "tasks": [_task(t["domain"], t, policy) for t in tasks]}
+    version = SCALABLE_VERSION if scalable else EXPLICIT_VERSION if policy else VERSION
+    result = {"version": version, "profile": PROFILE, "run": run,
+              "tasks": [_task(t["domain"], t, policy, scalable=scalable) for t in tasks]}
+    if len(canonical_json(result)) > _public_limit(version):
+        raise TraceCapacityError()
+    return result
 
 
 def _private_feedback(action):
@@ -439,14 +494,11 @@ def _private_feedback(action):
     value = action.get("feedback")
     if action.get("action") != "report_feedback" or not isinstance(value, dict):
         return None
-    out = {}
-    for key in ("problem", "requested"):
-        v = value.get(key)
-        if (isinstance(v, str) and 1 <= len(v.encode("utf-8")) <= 2048 and
-                not any(ord(c) < 32 or ord(c) == 127 for c in v) and
-                not re.search(r"(?i)(bearer\s|api[_ -]?key|-----begin|https?://|[\x60]{3})", v)):
-            out[key] = v
-    return out or None
+    from .research_feedback import validate_feedback_text
+    try:
+        return validate_feedback_text(value)
+    except ValueError:
+        return None
 
 
 def _metadata_name(value):
@@ -528,8 +580,9 @@ def seal(public, private, key, fingerprint):
     from cryptography.hazmat.primitives.asymmetric import padding
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     body = canonical_json(private)
-    if len(body) > MAX_PRIVATE:
-        raise ValueError("trace.limit")
+    private_limit = MAX_PRIVATE if public.get("version") == SCALABLE_VERSION else V2_MAX_PRIVATE
+    if len(body) > private_limit:
+        raise TraceCapacityError()
     header = _header(public, fingerprint)
     session, nonce = AESGCM.generate_key(bit_length=256), os.urandom(12)
     wrapped = key.encrypt(session, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
@@ -542,7 +595,7 @@ def _decoded(envelope, public, fingerprint):
     if set(envelope) != {"header", "wrapped_key", "nonce", "ciphertext"} or envelope["header"] != _header(public, fingerprint):
         raise ValueError("trace.envelope")
     raw = [base64.b64decode(envelope[k], validate=True) for k in ("wrapped_key", "nonce", "ciphertext")]
-    if len(raw[0]) != 384 or len(raw[1]) != 12 or not 16 <= len(raw[2]) <= MAX_PRIVATE + 16:
+    if len(raw[0]) != 384 or len(raw[1]) != 12 or not 16 <= len(raw[2]) <= (MAX_PRIVATE if public.get("version") == SCALABLE_VERSION else V2_MAX_PRIVATE) + 16:
         raise ValueError("trace.envelope")
     return raw
 
@@ -562,7 +615,7 @@ def decrypt_owner(envelope, public, private_key, fingerprint):
 def _atomic(path, body, maximum):
     data = canonical_json(body)
     if len(data) > maximum:
-        raise ValueError("trace.limit")
+        raise TraceCapacityError()
     fd, name = tempfile.mkstemp(prefix=".trace-", dir=path.parent)
     tmp = Path(name)
     try:
@@ -595,7 +648,7 @@ class ResearchTrace:
             self._latencies[call_id] = milliseconds
 
     def _capture_task_projection(self, name, row):
-        return _task(name, row, self._journal.get("acceptance_policy"))
+        return _task(name, row, self._journal.get("acceptance_policy"), scalable=_scalable(self._journal))
 
     def capture(self, owner, material, domain, task_ref, route, workflow, gateway):
         """Read durable records under live owner grant; no tool/model/requirement dispatch."""
@@ -652,9 +705,6 @@ class ResearchTrace:
                                 self._details.setdefault(cid, {})["hypothesis_omitted"] = "size_limit"
                         except Exception:
                             self._details.setdefault(cid, {})["hypothesis_omitted"] = "unavailable"
-                    feedback = _private_feedback(a)
-                    if feedback and self._key is not None:
-                        self._feedback[cid] = {"domain": name, "call_id": cid, "step_id": b["step"], "feedback": feedback}
                     effect = outcomes.get(b["step"])
                     if a.get("tool_id") is not None:
                         row["receipt"] = "pending" if not effect else "unverified"
@@ -674,6 +724,9 @@ class ResearchTrace:
                             row.update(receipt=effect["status"], operation_id=effect["operation_id"], invocation_id=effect["invocation_id"],
                                        tool_digest=desc.definition_ref["content_digest"], args_digest=rec["request"]["args_digest"])
                             if effect["status"] == "success":
+                                feedback = _private_feedback(a)
+                                if feedback and self._key is not None:
+                                    self._feedback[cid] = {"domain": name, "call_id": cid, "step_id": b["step"], "feedback": feedback}
                                 data = domain.model_summary(tid, effect["result_ref"])
                                 if content_digest(desc.output.check(data, "schema.invalid")) != effect["result_ref"]["content_digest"]:
                                     raise ValueError("trace.receipt")
@@ -734,7 +787,7 @@ class ResearchTrace:
         tasks = []
         for name, t in self._tasks.items():
             r = reported.get(name, {})
-            tasks.append({**t, **{k:r[k] for k in ("finish_rejection_history", "witness", "trace_status") if k in r}})
+            tasks.append({**t, **{k:r[k] for k in ("finish_rejection_history", "witness", "trace_status", "capacity_stop") if k in r}})
         public = public_projection({"run": run, "tasks": tasks})
         if self._key:
             details, budget = [], 0
@@ -752,8 +805,38 @@ class ResearchTrace:
             private = {"version": public["version"], "profile": PROFILE, "public": public, "owner_diagnostics": details,
                        "explicit_feedback": [self._feedback[c] for t in public["tasks"] for r in t["turns"]
                                              if (c := r.get("call_id")) in self._feedback]}
-            _atomic(self.directory / OWNER_FILE, seal(public, private, self._key, self._fingerprint), MAX_ENVELOPE)
-        _atomic(self.directory / PUBLIC_FILE, public, MAX_PUBLIC)
+            _atomic(self.directory / OWNER_FILE, seal(public, private, self._key, self._fingerprint),
+                    MAX_ENVELOPE if public["version"] == SCALABLE_VERSION else V2_MAX_ENVELOPE)
+        _atomic(self.directory / PUBLIC_FILE, public, _public_limit(public["version"]))
+        return public
+
+    def accounting_snapshot(self, journal):
+        """Minimal truthful fallback if full trace exceeds bytes; no invented evidence.
+
+        Only current authoritative F04 rows already read into the journal can be
+        reported. Preserve unresolved/unknown states and null accounting status;
+        never relabel an earlier partial projection as a complete result.
+        """
+        run = {**journal, "trace_status": "trace.capacity_exceeded"}
+        tasks = []
+        calls = journal.get("accounting", {}).get("calls", [])
+        for task in journal.get("tasks", []):
+            tid = task.get("task_id")
+            rows = [{"call_id": c.get("call_id"), "state": c.get("state"),
+                     "reason": c.get("reason_code"), "decision": {}, "receipt": "unverified",
+                     **{k:c[k] for k in ("actual_input_tokens", "actual_output_tokens", "actual_cost",
+                                        "reserved_input_tokens", "reserved_output_tokens", "estimated_max_cost") if k in c}}
+                    for c in calls if c.get("task_id") == tid]
+            tasks.append({**{k: task[k] for k in ("domain", "task_id", "state", "reason", "model_calls",
+                                                  "tool_calls") if k in task},
+                          "trace_status": "trace.capacity_exceeded", "turns": rows})
+        public = public_projection({"run": run, "tasks": tasks})
+        if self._key:
+            private = {"version": public["version"], "profile": PROFILE, "public": public,
+                       "owner_diagnostics": [], "explicit_feedback": [], "details_omitted":"trace.capacity_exceeded"}
+            _atomic(self.directory / OWNER_FILE, seal(public, private, self._key, self._fingerprint),
+                    MAX_ENVELOPE if public["version"] == SCALABLE_VERSION else V2_MAX_ENVELOPE)
+        _atomic(self.directory / PUBLIC_FILE, public, _public_limit(public["version"]))
         return public
 
 
@@ -775,7 +858,7 @@ def prepare_upload(source, destination, fingerprint, *, allow_public_only=False)
     if _digest(fingerprint) is None:
         raise ValueError("trace.key")
     public = _read_file(source / PUBLIC_FILE, MAX_PUBLIC)
-    if (public.get("version") == VERSION and len(canonical_json(public)) > 192*1024 or
+    if (len(canonical_json(public)) > _public_limit(public.get("version")) or
             canonical_json(public_projection(public)) != canonical_json(public)):
         raise ValueError("trace.public_projection")
     envelope = None
@@ -790,9 +873,9 @@ def prepare_upload(source, destination, fingerprint, *, allow_public_only=False)
         # public snapshot. Do not upload mismatched ciphertext or infer billing.
     
     destination.mkdir(mode=0o700, parents=False, exist_ok=False)
-    _atomic(destination / PUBLIC_FILE, public, MAX_PUBLIC)
+    _atomic(destination / PUBLIC_FILE, public, _public_limit(public["version"]))
     if envelope is not None:
-        _atomic(destination / OWNER_FILE, envelope, MAX_ENVELOPE)
+        _atomic(destination / OWNER_FILE, envelope, MAX_ENVELOPE if public["version"] == SCALABLE_VERSION else V2_MAX_ENVELOPE)
     return envelope is not None
 
 

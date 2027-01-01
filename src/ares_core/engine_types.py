@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
 from .contracts import ContractError, canonical_json, content_digest, validate_contract
+from .control_capacity import MAX_TASK_MODEL_CALLS, MAX_TASK_TOOL_CALLS, MAX_REF_KIND_CHARS, MAX_VERSION_REF_BYTES
 
 Json = dict[str, Any]
 TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}\Z")
@@ -67,6 +68,8 @@ def checked_ref(v: Any, scope: Json) -> Json:
         raise EngineError("schema.invalid") from None
     require(clean["entity"]["scope"] == scope, "scope.denied")
     require(isinstance(clean.get("content_digest"), str), "artifact.missing_digest")
+    require(len(clean["entity"]["kind"]) <= MAX_REF_KIND_CHARS and len(canonical_json(clean)) <= MAX_VERSION_REF_BYTES,
+            "schema.invalid")
     return clean
 
 
@@ -294,7 +297,7 @@ class Limits:
     max_corrections: int = 1
 
     def __post_init__(self) -> None:
-        for v, upper in ((self.max_model_calls, 64), (self.max_tool_calls, 64),
+        for v, upper in ((self.max_model_calls, MAX_TASK_MODEL_CALLS), (self.max_tool_calls, MAX_TASK_TOOL_CALLS),
                          (self.max_parallel_reads, 8), (self.context_results, 32),
                          (self.context_evidence, 64), (self.max_corrections, 4)):
             require(type(v) is int and 0 <= v <= upper, "budget.invalid")

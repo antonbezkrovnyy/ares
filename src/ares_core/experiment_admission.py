@@ -12,7 +12,10 @@ from math import ceil, isfinite
 from time import monotonic, sleep
 
 
-TASK_DECISION_LIMIT = 64          # F03 Limits.max_model_calls/tool_calls
+from .control_capacity import MAX_TASK_MODEL_CALLS, MAX_TASK_TOOL_CALLS
+
+TASK_DECISION_LIMIT = MAX_TASK_MODEL_CALLS
+TASK_TOOL_LIMIT = MAX_TASK_TOOL_CALLS
 CONTEXT_RESULT_LIMIT = 32         # F03 bounded prompt result window
 TASK_CORRECTION_LIMIT = 4         # F03 Limits.max_corrections
 CASE_TASKS = 3                    # this scenario's sequential domain owners
@@ -67,9 +70,16 @@ class ExperimentAdmission:
     io_timeout_seconds: float
     finish_corrections: int
     acceptance_policy: str
+    # Explicit when supplied; API callers can instead inherit the global allowance
+    # with only the engineering capacity. K07 CLI requires both selectors.
+    task_model_calls: int | None = None
+    task_tool_calls: int | None = None
 
     def __post_init__(self):
         _need(_count(self.calls, 1, TRACE_CALL_LIMIT), "config.representation_call_limit")
+        _need((self.task_model_calls is None and self.task_tool_calls is None) or
+              (_count(self.task_model_calls, 1, TASK_DECISION_LIMIT) and
+               _count(self.task_tool_calls, 0, TASK_TOOL_LIMIT)), "config.representation_task_limit")
         _need(_count(self.finish_corrections, 0, TASK_CORRECTION_LIMIT), "config.representation_correction_limit")
         _need(_count(self.case_timeout_seconds, 1, ADMISSION_TTL_LIMIT - 300),
               "config.case_deadline_limit")
@@ -80,15 +90,20 @@ class ExperimentAdmission:
 
     def task_ceiling(self):
         # Not a per-domain allowance inferred from observations.
-        return min(self.calls, TASK_DECISION_LIMIT)
+        return min(self.calls, self.task_model_calls if self.task_model_calls is not None else TASK_DECISION_LIMIT)
+
+    def task_tool_ceiling(self):
+        return self.task_tool_calls if self.task_tool_calls is not None else min(self.calls, TASK_TOOL_LIMIT)
 
     def report(self):
         return {"provider_plan": asdict(self.plan),
                 "run": {"max_calls": self.calls, "max_input_tokens_per_call": self.input_tokens,
                         "max_output_tokens_per_call": self.output_tokens, "case_timeout_seconds": self.case_timeout_seconds,
                         "io_timeout_ms": ceil(self.io_timeout_seconds * 1000), "finish_corrections": self.finish_corrections,
-                        "acceptance_policy": self.acceptance_policy},
-                "representation": {"domain_decisions": TASK_DECISION_LIMIT, "prompt_result_window": CONTEXT_RESULT_LIMIT,
+                        "acceptance_policy": self.acceptance_policy, "task_model_calls": self.task_model_calls,
+                        "task_tool_calls": self.task_tool_calls},
+                "representation": {"domain_model_decisions": TASK_DECISION_LIMIT, "domain_tool_invocations": TASK_TOOL_LIMIT,
+                                   "prompt_result_window": CONTEXT_RESULT_LIMIT,
                                    "trace_calls": TRACE_CALL_LIMIT, "adapter_output_tokens": RESEARCH_OUTPUT_LIMIT,
                                    "sequential_case_domains": CASE_TASKS},
                 "rate_scope": "one_process_only", "case_scheduler_concurrency": 1}

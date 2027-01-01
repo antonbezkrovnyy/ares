@@ -23,13 +23,13 @@ from .engine_types import EngineError, EngineWait, Limits as EngineLimits, requi
 from .f07_pilot import runtime_binary
 from .experiment_admission import (AdmissionError, CaseClock, CONFIRMED_CHAT_PLAN, CONTEXT_RESULT_LIMIT,
                                    ExperimentAdmission, OWNER_EVIDENCE, ProviderPlan, REGRESSION,
-                                   TASK_DECISION_LIMIT, TRACE_CALL_LIMIT)
+                                   TASK_DECISION_LIMIT, TASK_TOOL_LIMIT, TRACE_CALL_LIMIT)
 from .gateway import Limits, ModelGateway, RoutePolicy
 from .knowledge_pilot import _Policy, _ResearchHost, _exercise_synthetic
 from .llm_provider import ProviderConfig
 from .orchestration import LocalWorkflow
 from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig
-from .research_trace import ResearchTrace, validate_recipient
+from .research_trace import ResearchTrace, TraceCapacityError, validate_recipient
 from .temporal_adapter import ActivityBackend, Binding
 
 
@@ -114,14 +114,14 @@ def _budget(args):
                 args.max_output_tokens, args.max_calls, args.state_dir, args.activation_policy,
                 args.case_timeout_seconds, args.timeout_seconds, args.finish_corrections, args.acceptance_policy,
                 args.provider_max_concurrent, args.provider_requests_per_minute, args.provider_context_tokens,
-                args.provider_max_output_tokens)
+                args.provider_max_output_tokens, args.task_model_calls, args.task_tool_calls)
     _need(all(x is not None for x in required), "config.explicit_options_required")
     try:
         plan = ProviderPlan(args.provider_max_concurrent, args.provider_requests_per_minute,
                             args.provider_context_tokens, args.provider_max_output_tokens)
         admission = ExperimentAdmission(plan, args.max_calls, args.max_input_tokens, args.max_output_tokens,
                                         args.case_timeout_seconds, args.timeout_seconds, args.finish_corrections,
-                                        args.acceptance_policy)
+                                        args.acceptance_policy, args.task_model_calls, args.task_tool_calls)
         _need(not included or plan == CONFIRMED_CHAT_PLAN, "config.included_plan_limit_exceeded")
     except AdmissionError as e:
         raise _Stop(str(e)) from None
@@ -352,6 +352,9 @@ class _LiveBridge(ResearchBridge):
         # Snapshot prior confirmed steps and the next intent before any new handoff.
         try:
             self.trace.capture(self.w.session, self.store, self.domain, self.task, self.route, self.w, self.w.gateway)
+        except TraceCapacityError:
+            self.task_report["trace_status"] = "trace.capacity_exceeded"
+            raise EngineWait("resource.quota_exhausted") from None
         except Exception:
             self.task_report["trace_status"] = "trace.unavailable"
             raise EngineError("integrity.failed") from None
@@ -510,7 +513,8 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
                                  max_input_tokens=budget.inputs, max_output_tokens=budget.outputs, task_report=record, trace=trace,
                                  case_clock=case_clock, acceptance_policy=budget.admission.acceptance_policy)
             return AgentEngine(worker, domain, bridge, policy=policy, limits=EngineLimits(
-                max_model_calls=limit, max_tool_calls=limit, context_results=min(limit, CONTEXT_RESULT_LIMIT), max_corrections=budget.admission.finish_corrections))
+                max_model_calls=limit, max_tool_calls=budget.admission.task_tool_ceiling(),
+                context_results=min(budget.admission.task_tool_ceiling(), CONTEXT_RESULT_LIMIT), max_corrections=budget.admission.finish_corrections))
         @contextmanager
         def bind(t):
             _need(t == task_ref, "research.unexpected_binding")
@@ -523,6 +527,9 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
             cp = checkpoint["checkpoint"] if checkpoint else None
             if cp:
                 record.update(model_calls=cp["model_calls"], tool_calls=cp["tool_calls"])
+                if state == "WAIT_RESOURCE" and cp.get("capacity_stop"):
+                    record["capacity_stop"] = cp["capacity_stop"]
+                    record["budget_stop"] = "research.checkpoint_capacity"
                 try:
                     actions = _verified_history(owner, material, domain, task_ref, route, cp)
                     record["progress"] = _acceptance_progress(name, actions, budget.admission.acceptance_policy,
@@ -557,6 +564,8 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
             # Record the monetary outcome before revoking access, not the prompt/response.
             try:
                 trace.capture(owner, material, domain, task_ref, route, wf, gw)
+            except TraceCapacityError:
+                record["trace_status"] = "trace.capacity_exceeded"
             except Exception:
                 record["trace_status"] = "trace.unavailable"
             try:
@@ -567,7 +576,7 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
             finally:
                 material.revoke_task(tid)
                 snapshot()
-            _need(record.get("trace_status") is None, "trace.unavailable")
+            _need(record.get("trace_status") is None, record.get("trace_status", "trace.unavailable"))
 
     def disable():
         credential[0] = None
@@ -618,7 +627,7 @@ def _run(args, journal):
                    model=b.cfg.model,
                    route=b.cfg.route_kind, payer=b.cfg.payer,
                    endpoint_digest=content_digest(b.cfg.endpoint),
-                   budget={"max_calls": b.calls, "implementation_task_ceiling": b.admission.task_ceiling(),
+                   budget={"max_calls": b.calls, "task_model_ceiling": b.admission.task_ceiling(), "task_tool_ceiling": b.admission.task_tool_ceiling(),
                            "max_input_tokens_per_call": b.inputs, "max_output_tokens_per_call": b.outputs,
                            "max_cost_per_call": b.call_cost, "max_cost_total": b.total_cost,
                            "input_rate_per_million": b.cfg.input_rate, "output_rate_per_million": b.cfg.output_rate},
@@ -626,10 +635,32 @@ def _run(args, journal):
                                "outstanding_reserved_cost": "0", "unsettled_calls": 0, "status": "confirmed"})
     def snapshot():
         # Never persist a successful business report ahead of its required trace.
-        trace.snapshot(journal)
+        # If trace storage overflows/fails after F04 settles, preserve the exact
+        # monetary journal and actual business milestones, but stop the study.
+        error = None
+        try:
+            trace.snapshot(journal)
+        except TraceCapacityError:
+            error = "trace.capacity_exceeded"
+        except Exception:
+            error = "trace.unavailable"
+        if error:
+            journal.update(trace_status=error, status="stopped", passed=False)
+            # Unknown/unreadable F04 state must not be overwritten by trace logic.
+            if journal["accounting"].get("status") == "reconciliation_required":
+                journal["reason"] = "accounting.reconciliation_required"
+            else:
+                journal["reason"] = error
+            if error == "trace.capacity_exceeded":
+                try:
+                    trace.accounting_snapshot(journal)
+                except Exception:
+                    journal["trace_status"] = "trace.unavailable"
         path = args.state_dir / ".report.tmp"
         path.write_bytes(canonical_json(journal))
         os.replace(path, args.state_dir / "report.json")
+        if error:
+            raise _Stop(journal["reason"])
     def milestone(name, value):
         if name == "published":
             journal["published_rule_refs"].append(value)
@@ -678,7 +709,9 @@ def main(argv=None):
     parser.add_argument("--output-rate", help="verified upper output price per million tokens")
     parser.add_argument("--max-cost", help="total run budget")
     parser.add_argument("--max-call-cost", help="per-call upper cost in the same currency")
-    parser.add_argument("--max-calls", type=int, help="explicit global run call allowance (representation max 192)")
+    parser.add_argument("--max-calls", type=int, help="explicit global run model calls (three-task representation max 360)")
+    parser.add_argument("--task-model-calls", type=int, help="explicit model call allowance for each task (representation max 120)")
+    parser.add_argument("--task-tool-calls", type=int, help="explicit tool allowance for each task (representation max 240)")
     parser.add_argument("--max-input-tokens", type=int, help="per-call input cap (conservative byte estimate)")
     parser.add_argument("--max-output-tokens", type=int, help="explicit per-call output bound, provider context and adapter apply")
     parser.add_argument("--timeout-seconds", type=float, help="explicit per-call I/O timeout, must fit the enclosing case deadline")

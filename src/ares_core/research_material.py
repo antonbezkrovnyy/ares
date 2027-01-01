@@ -18,6 +18,7 @@ from uuid import uuid4
 from ._f04 import check_id, timestamp
 from .contracts import canonical_json, content_digest, load_json, validate_contract
 from .engine_types import EngineError, checked_ref, require
+from .control_capacity import MAX_TASK_MODEL_CALLS
 
 CATEGORY = "synthetic"
 OWNERS = frozenset({"parser", "normalization", "taxonomy"})
@@ -242,7 +243,7 @@ class ResearchMaterial:
             require(self._row(call_id)["resolved"] == value, "artifact.stale_validation")
 
     def _history(self, task_ref, route, *, limit=HISTORY_WINDOW):
-        require(type(limit) is int and 1 <= limit <= 64, "resource.quota_exhausted")
+        require(type(limit) is int and 1 <= limit <= MAX_TASK_MODEL_CALLS, "resource.quota_exhausted")
         self.grant(task_ref, route)
         with self._lock:
             rows = self._db.execute("""SELECT step,call,result,result_ref FROM k05_turn

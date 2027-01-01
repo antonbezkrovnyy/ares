@@ -203,6 +203,18 @@ class ResearchReconciler:
         with self.session.atomic() as db:
             return self._enqueue(db, feedback_id, domain, plan)
 
+    def task_binding(self, task_id):
+        """Read trusted K06 membership before scheduling an operator-bound owner."""
+        self._authorize("feedback.read", task_id, "task")
+        task=self.session.get_task(task_id)
+        with self.session.atomic() as db:
+            member=db.execute("SELECT feedback,domain FROM k06_work WHERE scope=? AND task=?",
+                              (self.key,task_id)).fetchone()
+            _check(member is not None and member[1]==task["owner_domain"],"feedback.unowned_task")
+            signal,origin=self._signal(db,member[0])
+            _check(task.get("trigger_ref")==signal,"feedback.origin")
+            return {"feedback_ref":signal,"source":origin["source"],"owner_domain":member[1]}
+ 
     def recover_pending(self, source, *, after=0, limit=32):
         """Read-only bounded recovery walk for committed issues awaiting a plan.
 
@@ -401,6 +413,23 @@ class ResearchReconciler:
             _check(not prior or prior[0] == _json(evidence), "release.binding_conflict")
             db.execute("INSERT INTO k06_assemblies VALUES(?,?,?,?) ON CONFLICT(scope,source,bundle) DO NOTHING", (*key, _json(evidence)))
         return evidence
+
+    def assembly(self, source, bundle_id):
+        """Read exact persisted K06 assembly, not an activation authorization."""
+        _check(token(source), "feedback.source")
+        _check(type(bundle_id) is str and len(bundle_id) == 64 and all(c in "0123456789abcdef" for c in bundle_id),
+               "release.bundle")
+        self._authorize("feedback.assemble")
+        with self.session.atomic() as db:
+            row=db.execute("SELECT evidence FROM k06_assemblies WHERE scope=? AND source=? AND bundle=?",
+                           (self.key,source,bundle_id)).fetchone()
+            if row is None:
+                return None
+            evidence=load_json(row[0])
+            pin=evidence["pin"]
+            _check(pin["scope"]==self.scope and pin["source_id"]==source and pin["bundle_id"]==bundle_id,
+                   "release.binding_conflict")
+            return evidence
 
     def activate(self, registry_session, bundles, pin, *, expected_bundle_id, operation_id):
         """Explicit installation CAS after verifying the persisted assembly and still-current pins.

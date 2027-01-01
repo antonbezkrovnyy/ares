@@ -24,6 +24,8 @@ from .contracts import (
     validate_contract, validate_envelope, validate_scope,
 )
 
+from .control_capacity import checkpoint_fits
+
 Json = dict[str, Any]
 
 
@@ -783,6 +785,11 @@ class StateSession:
                         expected_task_revision: int | None = None) -> CheckpointRecord:
         if not isinstance(checkpoint, dict) or not checkpoint:
             raise StateError('schema.invalid')
+        try:
+            if not checkpoint_fits(checkpoint):
+                raise StateError('resource.quota_exhausted')
+        except ContractError as exc:
+            raise StateError(exc.code) from None
         data = {'epoch': epoch,'attempt_id': attempt_id,'expected_task_revision':expected_task_revision,
                 'checkpoint': checkpoint}
         def apply(conn):

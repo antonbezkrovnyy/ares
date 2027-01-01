@@ -23,6 +23,7 @@ from .experiment_admission import (AdmissionError, CONFIRMED_CHAT_PLAN, Experime
                                    OWNER_EVIDENCE, ProviderPlan)
 from .llm_provider import ProviderConfig
 from .research_trace import validate_recipient
+from .study_trace import MAX_STUDY_TURNS
 from .study_metrics import (MAX_CASES, MANIFEST_VERSION, MANIFEST_OWNER_FILE, PROFILES, case_binding,
                             make_case_result, manifest_digest, public_study_summary,
                             seal_study_manifest, prepare_manifest_upload, results_from_public_traces,
@@ -139,6 +140,7 @@ def parse_budget(raw, *, case_count, currency, rates, included=False):
     plan = ProviderPlan(**b["provider_plan"])
     budget = Budget(suite, case, per["max_input_tokens"], per["max_output_tokens"],
                     _money(per["max_cost"], currency), per["io_seconds"], b["finish_corrections"], plan)
+    _need(case.calls <= MAX_STUDY_TURNS, "config.study_trace_v1_capacity")
     budget.admission()
     # All selected cases fit the explicit suite allocation before *any*
     # dispatch. No speculative redistribution of an uncertain charge.

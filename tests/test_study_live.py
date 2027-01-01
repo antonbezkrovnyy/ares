@@ -94,6 +94,15 @@ class StudySuite(unittest.TestCase):
         raw["provider_plan"]["max_concurrent"]=12
         self.assertEqual(parse_budget(json.dumps(raw),case_count=3,currency="RUB",rates=("0","0"),included=True).case.calls,4)
 
+    def test_study_v1_rejects_scalable_case_before_dispatch(self):
+        # F03/K07 now support a distinct larger trace format. Existing study/1
+        # must preserve its manifest/trace accounting capacity and denominator.
+        raw=fixture_budget(1)
+        raw["case"]["max_calls"]=193
+        raw["suite"]["max_calls"]=193
+        with self.assertRaisesRegex(StudyStop,"study_trace_v1_capacity"):
+            parse_budget(json.dumps(raw),case_count=1,currency="USD",rates=("0","0"))
+
     def test_exact_included_plan_eight_cases_and_900_second_io_preflight(self):
         raw=fixture_budget(8)
         raw["provider_plan"]["max_concurrent"]=12

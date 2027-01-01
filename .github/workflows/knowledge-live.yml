@@ -26,7 +26,7 @@ on:
         options: [not-selected, owner-evidence, k07-regression]
         default: not-selected
       max_calls:
-        description: "Explicit shared per-run model call allowance (1–192 implementation capacity)"
+        description: "Explicit calls: run:model-per-task:tools-per-task (e.g. 36:120:240, not a default)"
         type: string
         required: false
       input_tokens:
@@ -85,10 +85,12 @@ jobs:
           [[ "$ACTIVATION" == "admit-only" || "$ACTIVATION" == "activate-synthetic-if-passed" ]]
           [[ "$ACCEPTANCE" == "owner-evidence" || "$ACCEPTANCE" == "k07-regression" ]]
           # No hidden defaults on a live dispatch. Bound numeric text before shell arithmetic.
-          for n in "$CALLS" "$INPUT_TOKENS" "$OUTPUT_TOKENS" "$CASE_SECONDS" "$IO_SECONDS" "$FINISH_CORRECTIONS"; do
+          [[ "$CALLS" =~ ^([1-9][0-9]{0,2}):([1-9][0-9]{0,2}):(0|[1-9][0-9]{0,2})$ ]]
+          RUN_CALLS="${BASH_REMATCH[1]}"; TASK_MODELS="${BASH_REMATCH[2]}"; TASK_TOOLS="${BASH_REMATCH[3]}"
+          for n in "$INPUT_TOKENS" "$OUTPUT_TOKENS" "$CASE_SECONDS" "$IO_SECONDS" "$FINISH_CORRECTIONS"; do
             [[ "$n" =~ ^(0|[1-9][0-9]{0,5})$ ]]
           done
-          (( CALLS >= 1 && CALLS <= 192 && INPUT_TOKENS >= 1 && OUTPUT_TOKENS >= 1 &&
+          (( RUN_CALLS >= 1 && RUN_CALLS <= 360 && TASK_MODELS >= 1 && TASK_MODELS <= 120 && TASK_TOOLS <= 240 && INPUT_TOKENS >= 1 && OUTPUT_TOKENS >= 1 &&
              OUTPUT_TOKENS <= 16384 && INPUT_TOKENS + OUTPUT_TOKENS <= 138000 &&
              CASE_SECONDS >= 1 && CASE_SECONDS <= 21600 && IO_SECONDS >= 1 && IO_SECONDS <= CASE_SECONDS &&
              FINISH_CORRECTIONS <= 4 ))
@@ -146,12 +148,14 @@ jobs:
           # Never echo the key, model, base URL, protected archive, or complete report.
           # Secrets belong exclusively to the Python entrypoint, not its child processes.
           test -n "$ARES_MODEL_API_KEY" && test -n "$ARES_APPROVED_CHAT_BASE_URL" && test -n "$ARES_APPROVED_CHAT_MODEL"
+          [[ "$ARES_MAX_CALLS" =~ ^([1-9][0-9]{0,2}):([1-9][0-9]{0,2}):(0|[1-9][0-9]{0,2})$ ]]
+          RUN_CALLS="${BASH_REMATCH[1]}"; TASK_MODELS="${BASH_REMATCH[2]}"; TASK_TOOLS="${BASH_REMATCH[3]}"
           set +e
           PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.knowledge_live \
             --execute --github-confirmed-chat-plan --route customer_provider --payer customer --currency RUB \
             --input-rate 0 --output-rate 0 --max-call-cost 0 --max-cost 0 \
             --provider-max-concurrent 12 --provider-requests-per-minute 120 --provider-context-tokens 138000 --provider-max-output-tokens 16384 \
-            --max-calls "$ARES_MAX_CALLS" --max-input-tokens "$ARES_INPUT_TOKENS" --max-output-tokens "$ARES_OUTPUT_TOKENS" \
+            --max-calls "$RUN_CALLS" --task-model-calls "$TASK_MODELS" --task-tool-calls "$TASK_TOOLS" --max-input-tokens "$ARES_INPUT_TOKENS" --max-output-tokens "$ARES_OUTPUT_TOKENS" \
             --case-timeout-seconds "$ARES_CASE_SECONDS" --timeout-seconds "$ARES_IO_SECONDS" \
             --finish-corrections "$ARES_FINISH_CORRECTIONS" --acceptance-policy "$ARES_ACCEPTANCE_POLICY" \
             --activation-policy "$ARES_ACTIVATION_POLICY" --state-dir "$state" \

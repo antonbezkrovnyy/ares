@@ -103,10 +103,19 @@ class FlowPolicy:
     overflow: str = "evict_oldest"
     max_batch: int = 100
     max_event_bytes: int = 65536
+    # Optional local-stand metadata/output fences. Legacy adapters retain their
+    # previous behavior when None; the operator stand always sets all three.
+    # Do not silently delete observation history, exact replay keys or receipts.
+    max_observations: int | None = None
+    max_attempts_per_observation: int | None = None
+    max_output_operations: int | None = None
 
     def __post_init__(self):
         for value in (self.ttl_seconds, self.max_input_bytes, self.max_batch, self.max_event_bytes):
             if type(value) is not int or value < 1:
+                raise FlowError("invalid_flow_policy")
+        for value in (self.max_observations, self.max_attempts_per_observation, self.max_output_operations):
+            if value is not None and (type(value) is not int or not 1 <= value <= 9007199254740991):
                 raise FlowError("invalid_flow_policy")
         if self.overflow not in {"evict_oldest", "backpressure"}:
             raise FlowError("unsupported_overflow_policy")
@@ -350,6 +359,11 @@ class RuntimeFlow:
                     raise FlowError("delivery_identity_conflict")
                 self.db.execute("UPDATE obs SET duplicates=duplicates+1 WHERE id=?", (row["id"],))
                 return {"ack": True, "duplicate": True, **self._describe(row["id"])}
+            # Count durable accepted observations separately from retained RAW.
+            # Duplicate readback above still works at capacity. No fake ACK.
+            if self.policy.max_observations is not None and self.db.execute(
+                    "SELECT count(*) FROM obs WHERE installation=?", (scope["installation_id"],)).fetchone()[0] >= self.policy.max_observations:
+                return {"ack":False,"duplicate":False,"outcome":"backpressure","reason":"storage.metadata_limit"}
             pin = self._pin(scope, source)
             pressure = None if invalid else self._make_room(scope, source, size, now)
             if pressure == "backpressure":
@@ -502,6 +516,8 @@ class RuntimeFlow:
             else:
                 if row["outcome"] == "received":
                     raise FlowError("pending_attempt")
+                if self.policy.max_attempts_per_observation is not None and row["active_attempt"] >= self.policy.max_attempts_per_observation:
+                    raise FlowError("replay_attempt_limit")
                 rb = row["raw"] if raw is None else _raw(raw)
                 if rb is None:
                     raise FlowError("replay_input_unavailable")
@@ -697,6 +713,9 @@ class RuntimeFlow:
                 if manifest["selection"] != requested or manifest["destination_id"] != self.destination_id:
                     raise FlowError("output_operation_conflict")
                 return {**manifest, "status": prev["status"], "error": prev["error"]}
+            if self.policy.max_output_operations is not None and self.db.execute(
+                    "SELECT count(*) FROM outputs WHERE scope=? AND source=?", (sb,source)).fetchone()[0] >= self.policy.max_output_operations:
+                raise FlowError("output_operation_limit")
             rows = self._current(sb, source)
             if requested is not None:
                 rows = [r for r in rows if r["id"] in requested]
@@ -719,6 +738,29 @@ class RuntimeFlow:
             self.db.execute("INSERT INTO outputs VALUES(?,?,?,?,?,?,?)", (
                 sb, source, operation_id, canonical_json(manifest), canonical_json(refs), "pending", None))
             return {**manifest, "status": "pending", "error": None}
+
+    def confirmed_output(self, scope, source, operation_id):
+        """Read exact previously confirmed output bytes and manifest; never write or replay."""
+        sb, source = canonical_json(validate_scope(scope)), _source(source)
+        validate_id(operation_id)
+        with self._tx():
+            row = self.db.execute("SELECT * FROM outputs WHERE scope=? AND source=? AND operation=?",
+                                  (sb,source,operation_id)).fetchone()
+            if not row or row["status"] != "confirmed":
+                raise FlowError("output_not_confirmed")
+            manifest=load_json(row["manifest"])
+            if manifest["destination_id"] != self.destination_id:
+                raise FlowError("output_destination_mismatch")
+            body=self._output_data(load_json(row["refs"]))
+            if _hash(body)!=manifest["digest"] or manifest["filename"] != manifest["output_id"]+".json":
+                raise FlowError("output_intent_integrity")
+            validate_id(manifest["output_id"])
+            path=self.output_dir/manifest["filename"]
+            fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+            with os.fdopen(fd,"rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode) or f.read(len(body)+1)!=body:
+                    raise FlowError("output_destination_conflict")
+            return manifest,body
 
     def publish_output(self, scope, source, operation_id):
         """Reconcile before write/retry; hard-link a fully fsynced temp file

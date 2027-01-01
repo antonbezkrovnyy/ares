@@ -1,5 +1,6 @@
 """Authorized real K05 Chat Completions wire, using ONLY an in-process loopback peer."""
 import copy
+from dataclasses import replace
 import hashlib
 import json
 import tempfile
@@ -75,6 +76,24 @@ class RateGate:
 
 
 class HttpStudyTests(unittest.TestCase):
+    def test_existing_study_v1_route_capacity_is_not_silently_expanded(self):
+        endpoint="http://127.0.0.1:9/v1/chat/completions"
+        cfg=ResearchProviderConfig(endpoint,MODEL,"UNSET_MOCK_KEY","customer_local","customer","USD","0","0",900,True)
+        a=ExperimentAdmission(ProviderPlan(12,120,138000,16384),192,65536,16384,3600,900,1,OWNER_EVIDENCE)
+        kw={"config":cfg,"admission":a,"allowed_endpoint":endpoint,
+            "max_cost":{"currency":"USD","amount":"0"},"max_call_cost":{"currency":"USD","amount":"0"},
+            "max_input_total":192*65536,"max_output_total":192*16384,
+            "synthetic_authorized":True,"customer_authorized":True,"included_plan_authorized":False,
+            "owner_public_key":None,"owner_fingerprint":None,"credential":lambda:KEY,"run_rate_gate":None}
+        route=StudyRoute(**kw)
+        self.assertEqual((route.study_model_ceiling(),route.study_tool_ceiling()),(64,64))
+        self.assertEqual((route.admission.io_timeout_seconds,route.admission.case_timeout_seconds),(900,3600))
+        narrow=StudyRoute(**{**kw,"admission":replace(a,task_model_calls=12,task_tool_calls=20)})
+        self.assertEqual((narrow.study_model_ceiling(),narrow.study_tool_ceiling()),(12,20))
+        for changed in (replace(a,calls=193),replace(a,task_model_calls=120,task_tool_calls=240)):
+            with self.assertRaisesRegex(ValueError,"trace_v1_capacity"):
+                StudyRoute(**{**kw,"admission":changed})
+
     def test_suite_remaining_clamps_transport_and_prevents_late_send(self):
         provider = _StudyHTTPProvider.__new__(_StudyHTTPProvider)
         provider.case_clock = Mock()
