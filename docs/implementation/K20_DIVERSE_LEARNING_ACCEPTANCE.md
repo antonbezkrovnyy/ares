@@ -110,10 +110,47 @@ Tests: `test_diverse_acceptance` exercises exact preregistration,
 interruption and denominator, mismatched child manifest denial, independent
 native fixture, actual ambiguity on Rust, and actual graph candidate
 identity substitution rejected before owner revalidation when a binary is configured.
-`ARES_TEST_DIVERSE_CHAIN=1` enables the longer all-three-owner graph/chain
-test with a deliberately forged graph candidate readback rejection.
-`ARES_TEST_DIVERSE=1` enables the whole six-case local matrix.
-The existing K19 and graph-learning tests remain separately runnable.
+The longer tests are **both required**, in a separate explicit acceptance
+partition `tests/extended_diverse_acceptance.py`; they are no longer
+environment-dependent skips in default `test*.py` discovery. The default
+suite still exercises actual ambiguity, graph release readback, and the
+preregistration checks, and verifies the exact two extended test identities.
+
+With the same verified compatible native executable:
+
+```sh
+ARES_RUNTIME_BIN=/absolute/path/to/ares-runtime PYTHONPATH=src \
+  python -m ares_core.acceptance --pattern extended_diverse_acceptance.py --expect-count 2
+```
+
+The extended partition includes:
+- `GraphChain.test_all_owner_pipeline_and_exact_graph_release_rejection`
+  (actual all-three-owner graph/chain with an intentionally forged exact
+  candidate readback denied before acceptance);
+- `FullMatrix.test_fixed_denominator_complete_local` (all six
+  preregistered cases, including the same chain without the adversarial
+  readback injection, four completions and two independently verified
+  abstentions, with zero external calls).
+
+The public Compose acceptance workflow runs this explicit two-test
+partition in a separate actual Rust Docker job on the exact same source
+commit, alongside the unchanged no-skip default suite. Both must pass.
+The extended runner refuses a missing native executable, wrong test count,
+failed or skipped test. The image builds/test Rust with the existing locked
+builder before Python acceptance; runtime execution has no network egress,
+host mounts or credentials, and no receipt/report uploads. Temporary owner
+materials stay inside that disposable container. No provider dispatch.
+
+On a prior local run using the same verified Rust binary, manifest-to-final
+report wall time was about 605 seconds for the chain and 813 seconds for
+the full matrix. These were concurrent-load engineering estimates, not
+benchmarks. Adding both to the earlier 1185-second standard Compose suite
+would already total about 43 minutes, before builds and services. A separate
+60-minute CI job allows ~24 minutes of measured execution, the existing
+20-minute native-build envelope, and dependency/runner setup and variance.
+It does not change any runtime or F03/F04 limits, expected outcomes or
+denominators. The existing K19 and graph-learning tests remain in the
+default acceptance suite.
 
 ## Live evaluation boundary
 

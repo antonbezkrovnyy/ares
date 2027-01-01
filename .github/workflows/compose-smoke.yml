@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/compose-smoke.yml'
+      - '.github/workflows/study-live.yml' # included public workflow test fixture
       - '.gitattributes'
       - 'Dockerfile'
       - '.dockerignore'
@@ -16,6 +17,8 @@ on:
       - 'runtime/**'
       - 'tests/**'
       - 'pyproject.toml'
+      - 'README_IMPLEMENTATION.md' # Docker package metadata
+      - 'LICENSE' # Docker package metadata
 permissions: {}
 concurrency:
   group: compose-smoke-${{ github.ref }}
@@ -66,3 +69,37 @@ jobs:
           assert len(json.loads(event_file.read_bytes())) == 4
           assert set(json.loads(rule_file.read_bytes())) == {"manifest", "source_rules", "control_examples", "format_guide", "validation_summary"}
           PY
+
+  diverse:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    # Prior local chain + matrix took ~605s + ~813s. Allow ~24min of
+    # execution, the existing 20min native-build envelope, plus checkout,
+    # dependency/image setup and CI variance. Not a model/task budget.
+    timeout-minutes: 60
+    steps:
+      - name: Check out exact public source for long synthetic acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          src="$RUNNER_TEMP/ares-diverse"
+          git init --quiet "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - name: Build actual Rust Docker image and run both extended K20 tests
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-diverse
+        run: |
+          set -euo pipefail
+          image="ares-diverse:$GITHUB_SHA"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
+          # Only the build may fetch public dependencies. Execution uses the
+          # exact just-built image, no host mounts, no env/secrets, no egress.
+          docker run --rm --pull never --network none \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            "$image" python -m ares_core.acceptance \
+            --pattern extended_diverse_acceptance.py --expect-count 2

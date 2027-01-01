@@ -1,7 +1,7 @@
 """Preregistered source diversity and actual local acceptance.
 
-No real provider, credentials, or external synthetic data. Longer complete
-matrix execution is deliberately opt-in.
+No real provider, credentials, or external synthetic data. The two longer
+executions are separately required by the explicit extended CI partition.
 """
 import os,sys,tempfile,unittest,json
 from pathlib import Path
@@ -19,6 +19,30 @@ from ares_core import diverse_ambiguity as a
 from ares_core.coordinated_research import CoordinationError
 
 class Preregistration(unittest.TestCase):
+    def test_long_partition_is_explicit_exact_and_has_no_skip_decorators(self):
+        # Standard acceptance discovers test*.py with zero skips. The slower
+        # duplicate chain + full matrix are NOT dropped: the separate Docker
+        # job runs their exact two cases via its own explicit discovery pattern.
+        from fnmatch import fnmatch
+        tests = Path(__file__).resolve().parent
+        module = "extended_diverse_acceptance"
+        self.assertTrue((tests/(module+".py")).is_file())
+        self.assertFalse(fnmatch(module+".py", "test*.py"))
+        suite = unittest.TestLoader().discover(str(tests), pattern=module+".py")
+        def leaves(group):
+            for entry in group:
+                if isinstance(entry, unittest.TestSuite):
+                    yield from leaves(entry)
+                else:
+                    yield entry
+        cases = list(leaves(suite))
+        self.assertEqual(sorted(c.id() for c in cases), [
+            module+".FullMatrix.test_fixed_denominator_complete_local",
+            module+".GraphChain.test_all_owner_pipeline_and_exact_graph_release_rejection",
+        ])
+        for case in cases:
+            self.assertFalse(getattr(type(case),"__unittest_skip__",False))
+            self.assertFalse(getattr(getattr(case,case._testMethodName),"__unittest_skip__",False))
     def test_manifest_requires_six_fixed_cases_and_separate_claims(self):
         x=m.preregister("b"*64);self.assertEqual(x,m.preregister("b"*64))
         self.assertEqual(x["case_count"],6)
@@ -140,42 +164,3 @@ class GraphReleaseBinding(unittest.TestCase):
             self.assertEqual(h.co.status(cid)["stages"]["parser"]["release_ref"],pin)
             self.assertEqual(h.co.status(cid)["stages"]["parser"]["phase"],"release_accepted")
             self.assertEqual(h.bundles.pin(scope,source.source),initial)
-
-@unittest.skipUnless(os.getenv("ARES_TEST_DIVERSE_CHAIN")=="1" and runtime_binary(),"explicit longer graph+chain synthetic run")
-class GraphChain(unittest.TestCase):
-    def test_all_owner_pipeline_and_exact_graph_release_rejection(self):
-        seen=[];test=self
-        class CheckedHost(cl.Host):
-            def accept(self,cid,name,domain,pin):
-                if name=="parser":
-                    original=domain._terminal_definition
-                    def forged(task,candidate):
-                        actual,native=original(task,candidate)
-                        return {**actual,"digest":"f"*64},native
-                    self.release_grants.add((cid,name,content_digest(pin)))
-                    with patch.object(domain,"_terminal_definition",side_effect=forged):
-                        with test.assertRaisesRegex(CoordinationError,"coordination.release"):
-                            self.co.accept_release(cid,name,self.owners[name],pin,domain)
-                    seen.append(True)
-                return super().accept(cid,name,domain,pin)
-        with tempfile.TemporaryDirectory()as tmp,patch.object(cl,"Host",CheckedHost):
-            r=cl.run(runtime_binary(),Path(tmp)/"run",synthetic_authorized=True)
-            self.assertTrue(seen);self.assertEqual(r["status"],"complete")
-            self.assertEqual(r["graph"]["native_format"],"ares.parser/1.1.0")
-            self.assertEqual(r["chain"]["ordered_action_steps"],2)
-            c=r["cases"][0]
-            self.assertEqual(c["required_rechecks"],2)
-            self.assertEqual((c["initial_outcome"],c["replay_outcome"],c["repeat_outcome"]),("unknown_format","complete","complete"))
-            self.assertEqual(c["repeat_ledger_rows"],0);self.assertTrue(r["all_call_rows_settled"])
-
-@unittest.skipUnless(os.getenv("ARES_TEST_DIVERSE")=="1"and runtime_binary(),"explicit full six-case synthetic run")
-class FullMatrix(unittest.TestCase):
-    def test_fixed_denominator_complete_local(self):
-        with tempfile.TemporaryDirectory()as tmp:
-            r=m.run(runtime_binary(),Path(tmp)/"matrix",synthetic_authorized=True)
-            self.assertEqual(r["status"],"complete")
-            self.assertEqual(r["summary"],{"planned":6,"matched_expected":6,"complete":4,"abstain":2,"unknown":0,"not_run":0,"failed":0,
-                                           "full_three_owner_learned":3,"wrong_complete":0})
-            self.assertGreater(r["confirmed_matrix_ledger_rows"],0)
-            self.assertLessEqual(r["confirmed_matrix_ledger_rows"],m.preregister(r["runtime_sha256"])["max_total_ledger_rows"])
-            self.assertEqual(r["external_model_calls"],0)
