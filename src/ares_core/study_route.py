@@ -254,12 +254,17 @@ def _correctable_wire_rejection(action):
     diagnostic = checked_diagnostic(action["diagnostic"])
     if diagnostic is None or diagnostic["category"] == "unsupported_call":
         return False
-    stage, path = diagnostic["stage"], diagnostic["path"]
-    # Invalid/missing selector of an action or tool is not authority to invoke
-    # it, nor a reason to give a privileged/undeclared tool another chance.
-    if stage == "decision_schema" and any(k in {"action", "tool_id"} for k in path):
-        return False
-    return stage in {"response", "decision_schema", "tool_arguments", "proposal_materialize"}
+    stage, category, path = (diagnostic[k] for k in ("stage", "category", "path"))
+    if stage == "response":
+        return category in {"invalid_shape", "invalid_type", "invalid_json"}
+    if stage == "proposal_materialize":
+        return category == "constraint_rejected" and path in (["decision","rule"], ["decision","requested"])
+    if stage == "tool_arguments":
+        return path[:2] == ["decision", "args"]
+    # Direct invalid/missing selector of an action or tool is not authority to
+    # invoke it. A nested rule field named "action" is not a tool selector.
+    return (stage == "decision_schema" and path[:1] == ["decision"] and
+            path[:2] not in (["decision","action"], ["decision","tool_id"]))
 
 
 class StudyHost:

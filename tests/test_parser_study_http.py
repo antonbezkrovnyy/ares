@@ -310,6 +310,8 @@ class HttpStudyTests(unittest.TestCase):
         [bad] = [r for r in rows if r["decision"]["action"]=="invalid"]
         self.assertEqual(bad["call_id"],failed_call_ids[0])
         self.assertEqual((bad["state"],bad["receipt"]),("settled","not_applicable"))
+        self.assertEqual(bad["decision_diagnostic"],{"stage":"decision_schema","category":"invalid_type"})
+        self.assertNotIn("path",bad["decision_diagnostic"])
         self.assertNotIn("effect_digest",bad)
         self.assertNotIn("result_digest",bad)
         self.assertNotIn("invocation_id",bad)
@@ -320,6 +322,39 @@ class HttpStudyTests(unittest.TestCase):
         self.assertEqual(case["usage"]["actual_output_tokens"],len(rows)*32)
         self.assertEqual(case["usage"]["unsettled_calls"],0)
         self.assertTrue(all(r["state"]=="settled" for r in rows))
+
+    def test_native_constraint_rejection_then_actual_validation_and_feedback(self):
+        # A syntactically valid wire still cannot express captured-value
+        # discrimination in ordered-kv. A fresh corrected hypothesis must go
+        # through the actual native checks; feedback is grounded in that
+        # validation, not in the malformed proposal.
+        marker="unretained-invalid-native-selector"
+        corrected=[]
+        def decide(view):
+            action=gap_policy(view, report=True)
+            if action["action"]=="propose":
+                invalid=[h for h in view["history"] if h["action"]=="invalid"]
+                if not invalid:
+                    action["rule"]["discriminators"]=[{"key":"family","value":marker}]
+                else:
+                    [bad]=invalid
+                    assert bad["diagnostic"]["stage"]=="proposal_materialize"
+                    assert "observation" not in bad and "hypothesis" not in bad
+                    assert view["issue_code"]=="tool.invalid_arguments"
+                    corrected.append(bad["call_id"])
+            return action
+        result,public,owner=self.run_case(VALUE_GAP,decide,corrections=1,forbidden=(marker,))
+        self.assertEqual(result["case_result"]["status"],"abstained",result)
+        self.assertIsNone(result["new_release"])
+        self.assertTrue(owner["explicit_feedback"])
+        rows=public["tasks"][0]["turns"]
+        [bad]=[r for r in rows if r["decision"]["action"]=="invalid"]
+        self.assertEqual(corrected,[bad["call_id"]])
+        self.assertEqual(bad["decision_diagnostic"],{"stage":"proposal_materialize","category":"constraint_rejected"})
+        self.assertNotIn("invocation_id",bad)
+        self.assertTrue(any(r.get("summary",{}).get("overlap_controls",0)>0 and r["receipt"]=="success" for r in rows))
+        self.assertTrue(any(r["decision"].get("tool_id")=="parser.report_feedback" and r["receipt"]=="success" for r in rows))
+        self.assertEqual(result["case_result"]["usage"]["settled_calls"],len(rows))
 
     def test_correctable_wire_respects_zero_and_one_correction_caps(self):
         # Matching registered tool, but invalid bounded argument: no F03
@@ -351,10 +386,15 @@ class HttpStudyTests(unittest.TestCase):
         for diag in ({"stage":"response","category":"invalid_json","path":["not-a-schema-token"]},
                      {"stage":"feedback_text","category":"invalid_value","path":["feedback"]},
                      {"stage":"decision_schema","category":"unsupported_call","path":["decision","tool_id"]},
-                     {"stage":"decision_schema","category":"invalid_choice","path":["decision","action"]}):
+                     {"stage":"decision_schema","category":"invalid_choice","path":["decision","action"]},
+                     {"stage":"response","category":"constraint_rejected","path":["decision"]},
+                     {"stage":"tool_arguments","category":"invalid_type","path":["decision","rule"]},
+                     {"stage":"proposal_materialize","category":"invalid_type","path":["decision","rule"]}):
             self.assertFalse(_correctable_wire_rejection({**base,"diagnostic":diag}))
         self.assertFalse(_correctable_wire_rejection({**base,"reason":"feedback.invalid_text",
                              "diagnostic":{"stage":"decision_schema","category":"invalid_type","path":["rule"]}}))
+        self.assertTrue(_correctable_wire_rejection({**base,"diagnostic":{
+            "stage":"decision_schema","category":"invalid_type","path":["decision","rule","$field","action"]}}))
 
     def test_uncertain_http_not_retried_and_final_accounting_unknown(self):
         result, _public, _owner = self.run_case(ROUTED, routed_policy, unknown=True, corrections=1)
