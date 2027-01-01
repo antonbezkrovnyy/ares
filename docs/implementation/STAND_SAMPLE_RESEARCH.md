@@ -30,7 +30,8 @@ it writes immutable owner-draft files (0600) for:
 - Parser teaching (actual retained sample), independently specified adaptive
   controls, separately independent blind controls, declared capture interface.
 - Full F07 runtime validation: exact previous KV controls plus preregistered
-  independent document semantic examples. No candidate rule body is included.
+  independent document semantic examples and the original unsupported third row
+  as a known-negative control. No candidate rule body is included.
 - Separate Normalization and Taxonomy semantic catalog drafts (field/semantic
   contracts, enum/class/module vocabulary), not native mapping proposals.
 

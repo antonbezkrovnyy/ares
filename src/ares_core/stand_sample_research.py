@@ -121,6 +121,9 @@ def _parser_cases(prefix,provenance,user,size):
         expected={"outcome":"unique_match","captures":_captures(row),"residual":""} if row is not None else {
                   "outcome":"unknown_format","captures":None,"residual":raw}
         result.append({"id":prefix+"-"+name,"category":category,"raw":raw,"expected":expected,"provenance":provenance})
+    trailing=_raw(yes)+" extra"
+    result.append({"id":prefix+"-trailing","category":"negative","raw":trailing,
+                   "expected":{"outcome":"unknown_format","captures":None,"residual":trailing},"provenance":provenance})
     return result
 
 
@@ -134,6 +137,12 @@ def prepare_parser(stand,observation_id):
     for e in extra:
         e["scope"]=stand.scope;e["id"]="json-"+e["id"]
         if e["id"]=="json-trailing":e["expected"]["diagnostics"]=["parser.no_match"]
+    # The separate unsupported sample is an independently declared negative
+    # runtime control, not a second teaching plan or a fabricated success.
+    extra.append({"id":"sample-unstructured","category":"negative",
+                  "raw":_sample_bytes().splitlines()[2].decode("utf-8"),"source":SOURCE,
+                  "scope":stand.scope,"observation_id":str(UUID(int=990,version=4)),
+                  "expected":{"outcome":"unknown_format","diagnostics":["parser.no_match"]}})
     _need(not set(e["id"] for e in suite)&set(e["id"] for e in extra) and
           not set(e["raw"] for e in suite)&set(e["raw"] for e in extra),"previous_suite_conflict")
     suite+=extra
@@ -257,11 +266,14 @@ def prepare_downstream(svc,host,owner,catalog_refs):
     training,frozen=_cases(owner,parser,n,up)
     row=json.loads(raw)
     if owner=="normalization":
-        caps=[{"kind":"extraction.capture","field":k,"required":True} for k in ("timestamp","op","object","bytes")]
+        caps=[{"kind":"extraction.capture","field":k,"required":k!="user"} for k in FIELDS]
         expected={"outcome":"unique_match","captures":_captures(row)}
     else:
         caps=[{"kind":"semantic.field","field":"size_bytes","type":"integer","unit":"bytes","required":True,"canonical":None},
-              {"kind":"semantic.field","field":"action","type":"string","unit":None,"required":True,"canonical":"read"}]
+              {"kind":"semantic.field","field":"action","type":"string","unit":None,"required":True,"canonical":"read"},
+              {"kind":"semantic.field","field":"event_time","type":"timestamp","unit":None,"required":True,"canonical":None},
+              {"kind":"semantic.field","field":"document","type":"string","unit":None,"required":True,"canonical":None},
+              {"kind":"semantic.field","field":"actor","type":"string","unit":None,"required":False,"canonical":None}]
         expected={"outcome":"normalized","values":{k:{f:v[f] for f in ("type","unit","value")}
                    for k,v in _normalized(row,57)["fields"].items()}}
     doc={"format":DOWNSTREAM_FORMAT,"scope":svc.scope,"source":SOURCE,"operator_id":svc.stand.operator_id,

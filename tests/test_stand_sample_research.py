@@ -173,6 +173,8 @@ class SampleOwnerDraftTests(TestCase):
             self.assertEqual((out["attempt"],out["outcome"]),(2,"complete"))
             self.assertEqual(s.ingest(uid(),0,self.raw)["outcome"],"complete")
             self.assertEqual(s.observation(self.rows[2]["observation_id"])["outcome"],"unknown_format")
+            unsupported=(self.root/"synthetic-sample"/"sample.log").read_bytes().splitlines()[2].decode()
+            self.assertEqual(s.ingest(uid(),0,unsupported)["outcome"],"unknown_format")
         self.assertEqual(errors,[]);self.assertEqual(posts.count("parser"),4)
         self.assertEqual(posts.count("normalization"),8);self.assertEqual(posts.count("taxonomy"),8)
 
