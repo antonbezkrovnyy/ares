@@ -1,0 +1,77 @@
+--- a/schemas/f05/export.py
++++ b/schemas/f05/export.py
+@@ -2,6 +2,9 @@
+ from __future__ import annotations
+ 
+ import json
++from copy import deepcopy
++from ares_core.normalization_chain import CHAIN_RULE_FORMAT, catalog_pin
++from ares_core.normalization_primitives import OPERATIONS
+ from pathlib import Path
+ 
+ from ares_core.domains import baseline_rules, baseline_examples, demo_rules, demo_examples
+@@ -116,6 +119,25 @@
+     graph=obj(layers=SEQ(obj(id=TOKEN,source=source,operation=operation)),
+         exports=SEQ(obj(key=TOKEN,layer=TOKEN,pointer={"type":"string"})),
+         selectors=SEQ(obj(layer=TOKEN,pointer={"type":"string"},value=SCALAR),0),unmapped=literal("allow"))))
++# New explicitly versioned form; legacy structural shape is unchanged.
++_legacy=DEFS["normalization"]
++_chain=deepcopy(_legacy)
++_chain["properties"]["format"]=literal(CHAIN_RULE_FORMAT)
++uuid={"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}
++scope=obj(installation_id=uuid,tenant_id=uuid,environment_id=uuid)
++def _asset_pin(kind):
++    return obj(scope=scope,domain=literal("normalization"),kind=literal(kind),id=TOKEN,version=VERSION,
++               digest={"type":"string","pattern":"^[0-9a-f]{64}$"})
++bounds={"type":"integer","minimum":1,"maximum":32}
++_chain["properties"].update(chain_policy=obj(max_steps=bounds,max_total_steps=bounds,
++                         max_intermediate_utf8_bytes={"type":"integer","minimum":1,"maximum":4096}),
++                            primitive_catalog=literal(catalog_pin()))
++_chain["required"].extend(["chain_policy","primitive_catalog"])
++field=_chain["properties"]["fields"]["items"]
++field["properties"]["steps"]=array(obj(transform=_asset_pin("component"),dictionary={"anyOf":[_asset_pin("dictionary"),{"type":"null"}]},
++                          operation=one(*OPERATIONS),mapping=deepcopy(field["properties"]["mapping"])))
++field["required"].append("steps")
++DEFS["normalization"]={"oneOf":[_legacy,_chain]}
+ SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:ares:f05:rules:1.0.0",
+           "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
+           "$defs": DEFS, "oneOf": [
+--- a/schemas/f07/export.py
++++ b/schemas/f07/export.py
+@@ -6,6 +6,7 @@
+ from ares_core.compiler import (DOMAINS, EXTENSIONS, LIMITS, MANIFEST_FORMAT, VERSION,
+                                 TEMPLATE_EXTENSION, NORMALIZATION_EXTENSION, TAXONOMY_EXTENSION, GRAPH_EXTENSION, PARSER_PREVIEW, compile_bundle)
+ from ares_core.domains.rules import RuleSet, TYPES
++from ares_core.normalization_chain import CHAIN_EXTENSION,CHAIN_OUTPUT_SCHEMA,CHAIN_VALIDATOR_VERSION
+ from ares_core.contracts import load_json
+ 
+ HERE = Path(__file__).resolve().parent
+@@ -36,7 +37,8 @@
+             if name in ("parser", "normalization"):
+                 rule["properties"]["capture_schema"] = {"const": VERSION}
+         if name == "normalization":
+-            field = definition["properties"]["fields"]["items"]
++          for arm in definition.get("oneOf",[definition]):
++            field = arm["properties"]["fields"]["items"]
+             field["properties"]["type"] = {"enum": sorted(set(TYPES.values()))}
+             field["required"].append("type")
+             field.setdefault("allOf", []).extend([
+@@ -49,15 +51,15 @@
+         "format": {"const": MANIFEST_FORMAT},
+         **{key: {"const": VERSION} for key in (
+             "compiler_version", "ir_version", "runtime_version", "input_schema")},
+-        "output_schema": {"enum": [VERSION, TAXONOMY_EXTENSION]},
+-        "validator_version": {"enum": [VERSION, TAXONOMY_EXTENSION, GRAPH_EXTENSION]},
++        "output_schema": {"enum": [VERSION,TAXONOMY_EXTENSION,CHAIN_OUTPUT_SCHEMA]},
++        "validator_version": {"enum": [VERSION,TAXONOMY_EXTENSION,GRAPH_EXTENSION,CHAIN_VALIDATOR_VERSION]},
+         **{key: digest for key in (
+             "bundle_id", "rules_digest", "examples_digest", "validation_digest", "artifact_digest")},
+         "previous_bundle_id": {"anyOf": [digest, {"type": "null"}]},
+         "limits": {"const": LIMITS},
+         "extensions": {"enum": [{**EXTENSIONS, "parser": p, "normalization": n, "taxonomy": t}
+                                 for p in (VERSION, TEMPLATE_EXTENSION, GRAPH_EXTENSION)
+-                                for n in (VERSION, NORMALIZATION_EXTENSION)
++                                for n in (VERSION,NORMALIZATION_EXTENSION,CHAIN_EXTENSION)
+                                 for t in (VERSION, TAXONOMY_EXTENSION)]},
+     })
+     groups = {key: {"type": "array", "minItems": 1, "maxItems": 32,
