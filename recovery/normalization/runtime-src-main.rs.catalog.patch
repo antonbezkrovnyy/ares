@@ -1,0 +1,117 @@
+--- a/runtime/src/main.rs
++++ b/runtime/src/main.rs
+@@ -1,3 +1,4 @@
++mod normalization_primitives;
+ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
+ use regex::Regex;
+ use serde::{
+@@ -261,14 +262,18 @@
+             Self::Enum => "enum",
+         }
+     }
+-    fn typ(&self) -> &'static str {
+-        match self {
+-            Self::UtcTimestamp | Self::SyslogYearTimestamp => "timestamp",
+-            Self::UintBytes | Self::UintPort | Self::UintCount => "integer",
+-            _ => "string",
+-        }
++    const ALL: [Self; 7] = [Self::NonemptyString, Self::UtcTimestamp, Self::UintBytes,
++        Self::UintPort, Self::UintCount, Self::SyslogYearTimestamp, Self::Enum];
++
++    fn metadata(&self) -> Res<&'static normalization_primitives::Primitive> {
++        normalization_primitives::primitive(self.name())
+     }
+ }
++
++fn validate_normalization_catalog() -> Res<()> {
++    let names: Vec<_> = Op::ALL.iter().map(Op::name).collect();
++    normalization_primitives::validate(&names, MAX_INPUT, MAX_INT, 32)
++}
+ #[derive(Debug, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct Field {
+@@ -449,11 +454,18 @@
+             digest(&mv) == m.bundle_id && digest(&v["artifact"]) == m.artifact_digest,
+             "bundle.digest",
+         )?;
++        validate_normalization_catalog()?;
+         let a: Artifact = decode(v["artifact"].clone())?;
++        let mut normalization_extension = VERSION;
++        for f in a.normalizers.iter().flat_map(|n| n.fields.iter()) {
++            if f.operation.metadata()?.ir_extension == NORMALIZATION_EXTENSION {
++                normalization_extension = NORMALIZATION_EXTENSION;
++            }
++        }
+         let multi = a.taxonomies.iter().any(|t|t.modules.is_some());
+         check(multi == a.module_definitions.is_some() && multi == v["artifact"].get("module_definitions").is_some(), "module.definitions_presence")?;
+         check(m.extensions == json!({"parser": parser_extension(&a.parsers),
+-            "normalization": if a.normalizers.iter().any(|n| n.fields.iter().any(|f| matches!(f.operation, Op::UintPort | Op::UintCount | Op::SyslogYearTimestamp))) { NORMALIZATION_EXTENSION } else { VERSION },
++            "normalization": normalization_extension,
+             "taxonomy": if multi { TAXONOMY_EXTENSION } else { VERSION }}), "manifest.compatibility")?;
+         check(m.output_schema == if multi { MODULE_OUTPUT_SCHEMA } else { VERSION }, "manifest.output_schema")?;
+         check(m.validator_version == if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
+@@ -628,31 +640,31 @@
+                 "normalization.shape",
+             )?;
+             for f in &n.fields {
++                let metadata = f.operation.metadata()?;
+                 check(
+                     TOKEN.is_match(&f.name)
+                         && p.captures.iter().any(|c| c.name == f.capture)
+-                        && f.typ == f.operation.typ(),
++                        && f.typ == metadata.output_type,
+                     "normalization.field",
+                 )?;
+                 check(
+-                    f.unit.as_deref()
+-                        == if f.operation == Op::UintBytes {
+-                            Some("bytes")
+-                        } else {
+-                            None
+-                        },
++                    f.unit.as_deref() == metadata.unit.as_deref(),
+                     "normalization.unit",
+                 )?;
+                 check(
+-                    if f.operation == Op::Enum {
+-                        size(f.mapping.len())
+-                            && f.mapping.iter().all(|(k, v)| {
+-                                !k.is_empty() && k.chars().count() <= 128 && TOKEN.is_match(v)
+-                            })
+-                    } else if f.operation == Op::SyslogYearTimestamp {
+-                        f.mapping.len() == 1 && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some()
+-                    } else {
+-                        f.mapping.is_empty()
++                    match metadata.parameters.as_str() {
++                        "exact-dictionary" => {
++                            let entries = metadata.max_entries.ok_or("normalization.primitive_manifest")?;
++                            let chars = metadata.max_key_characters.ok_or("normalization.primitive_manifest")?;
++                            (1..=entries).contains(&f.mapping.len())
++                                && f.mapping.iter().all(|(k, v)| {
++                                    !k.is_empty() && k.chars().count() <= chars && TOKEN.is_match(v)
++                                })
++                        }
++                        "fixed-utc-offset" => f.mapping.len() == 1
++                            && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some(),
++                        "none" => f.mapping.is_empty(),
++                        _ => return Err("normalization.primitive_manifest"),
+                     },
+                     "normalization.mapping",
+                 )?;
+@@ -865,7 +877,7 @@
+                 });
+             }
+             let n = s.parse::<u64>().map_err(|_| "range")?;
+-            if n > if f.operation==Op::UintPort {65535} else {MAX_INT} {
++            if n > f.operation.metadata()?.maximum.ok_or("normalization.primitive_manifest")? {
+                 return Err("range");
+             }
+             Ok(json!(n))
+@@ -1257,6 +1269,7 @@
+     Ok(ps)
+ }
+ fn run() -> Res<V> {
++    validate_normalization_catalog()?;
+     let args: Vec<_> = std::env::args().collect();
+     check((3..=4).contains(&args.len()), "cli.usage")?;
+     if args[1]=="parse-preview" {
