@@ -1,0 +1,169 @@
+"""Authorized real K05 Chat Completions wire, using ONLY an in-process loopback peer."""
+import copy
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+from ares_core.contracts import canonical_json
+from ares_core.experiment_admission import ExperimentAdmission, ProviderPlan, OWNER_EVIDENCE
+from ares_core.parser_study import ROUTED, VALUE_GAP, run_http_study, study_case, study_manifest_case
+from ares_core.research_gateway import OpenAIResearchProvider, ResearchProviderConfig
+from ares_core.engine_types import EngineError
+from ares_core.study_metrics import manifest_digest, validate_case_result
+from ares_core.study_route import StudyRoute, _StudyHTTPProvider
+from ares_core.study_trace import decrypt_study_owner, validate_public_study_trace
+from test_parser_study import gap_policy, routed_policy
+
+KEY = "LOCAL_MOCK_STUDY_ONLY"
+MODEL = "loopback-teaching-parser"
+
+
+@contextmanager
+def peer(choose, *, unknown=False):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+        def do_POST(self):
+            try:
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                payload = json.loads(raw)
+                assert self.path == "/v1/chat/completions" and self.headers["Authorization"] == "Bearer " + KEY
+                assert payload["model"] == MODEL and payload["store"] is False and payload["n"] == 1
+                assert payload["response_format"]["json_schema"]["strict"] is True
+                view = json.loads(payload["messages"][1]["content"])
+                self.server.views.append(copy.deepcopy(view))
+                assert KEY.encode() not in raw
+                if unknown:
+                    self.send_response(503); self.end_headers(); self.wfile.write(b"UNTRUSTED_MOCK_BODY"); return
+                action = choose(view)
+                reply = canonical_json({"model": MODEL, "choices": [{"finish_reason": "stop","message":
+                    {"content": json.dumps({"decision": action})}}],
+                    "usage": {"prompt_tokens": 64, "completion_tokens": 32, "total_tokens": 96}})
+                self.send_response(200); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply))); self.end_headers(); self.wfile.write(reply)
+            except Exception as exc:
+                self.server.failures.append(type(exc).__name__)
+                self.send_error(400)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.views, server.failures = [], []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown(); thread.join(5); server.server_close()
+
+
+class RateGate:
+    def __init__(self):
+        self.before, self.sent = [], 0
+    def remaining(self):
+        return 120
+    def before_intent(self, remaining):
+        assert remaining > 0
+        self.before.append(remaining)
+    def on_handoff(self):
+        assert len(self.before) > self.sent
+        self.sent += 1
+
+
+class HttpStudyTests(unittest.TestCase):
+    def test_suite_remaining_clamps_transport_and_prevents_late_send(self):
+        provider = _StudyHTTPProvider.__new__(_StudyHTTPProvider)
+        provider.case_clock = Mock()
+        provider.case_clock.remaining.return_value = 900
+        provider._run_rate_gate = Mock()
+        provider._run_rate_gate.remaining.return_value = 50
+        provider.attempts = 0
+        def transport(payload, key, timeout, *, before_send):
+            self.assertEqual(timeout, 50)
+            before_send()
+            return "local-only"
+        with patch.object(OpenAIResearchProvider, "_send", side_effect=transport) as send:
+            self.assertEqual(provider._send({}, KEY, 900), "local-only")
+            self.assertEqual(provider.attempts, 1)
+            provider._run_rate_gate.remaining.return_value = 0
+            with self.assertRaises(EngineError):
+                provider._send({}, KEY, 900)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(provider.attempts, 1)
+
+    def run_case(self, scenario, callback, unknown=False):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        private = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        key = private.public_key()
+        pem = key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        fingerprint = hashlib.sha256(key.public_bytes(serialization.Encoding.DER,
+                    serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+        run_id, case_id = str(uuid4()), str(uuid4())
+        manifest = {"version": "ares.synthetic.study.manifest/1", "cases": [study_manifest_case(scenario, case_id)]}
+        digest = manifest_digest(manifest)
+        with tempfile.TemporaryDirectory() as tmp, peer(callback, unknown=unknown) as server:
+            endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+            cfg = ResearchProviderConfig(endpoint, MODEL, "UNSET_MOCK_KEY", "customer_local", "customer",
+                                         "USD", "1", "2", 10, True)
+            admission = ExperimentAdmission(ProviderPlan(1,120,138000,16384), 24, 131072, 4096, 120, 10, 0, OWNER_EVIDENCE)
+            gate = RateGate()
+            route = StudyRoute(config=cfg, admission=admission, allowed_endpoint=endpoint,
+                max_cost={"currency":"USD","amount":"1"}, max_call_cost={"currency":"USD","amount":"0.2"},
+                max_input_total=3_000_000, max_output_total=98_304, synthetic_authorized=True,
+                customer_authorized=True, included_plan_authorized=False, owner_public_key=pem,
+                owner_fingerprint=fingerprint, credential=lambda: KEY, run_rate_gate=gate)
+            path = Path(tmp) / "study"
+            result = run_http_study(path, scenario, route, run_id=run_id, case_id=case_id, manifest_digest=digest, attempt=1)
+            self.assertEqual(server.failures, [])
+            self.assertEqual(result["http_attempts"], len(server.views))
+            self.assertEqual(gate.sent, len(server.views))
+            self.assertGreaterEqual(len(gate.before), gate.sent)
+            self.assertEqual(result["case_result"], validate_case_result(result["case_result"]))
+            public = validate_public_study_trace(json.loads((path/"trace-public.json").read_text()))
+            encrypted = json.loads((path/"trace-owner.enc.json").read_text())
+            owner = decrypt_study_owner(encrypted, public, private, fingerprint)
+            self.assertEqual(public["case_result"], result["case_result"])
+            self.assertEqual(owner["public"], public)
+            case = study_case(scenario)
+            exported = json.dumps([server.views, public, owner, result])
+            for row in (*case.controls, *case.peer_controls, *case.blind_controls, *case.peer_blind):
+                self.assertNotIn(row["raw"], exported)
+                self.assertNotIn(row["raw"].split(" ")[0], exported)
+            self.assertNotIn(KEY, exported)
+            self.assertNotIn("UNTRUSTED_MOCK_BODY", exported)
+            return result, public, owner
+
+    def test_actual_http_correct_first_candidate_and_blind_peer_gate(self):
+        result, trace, _ = self.run_case(ROUTED, routed_policy)
+        case = result["case_result"]
+        self.assertEqual(case["status"], "complete", result)
+        self.assertTrue(case["proof"]["blind_passed"])
+        self.assertIsNotNone(result["new_release"])
+        self.assertEqual(case["usage"]["actual_input_tokens"], result["http_attempts"] * 64)
+        self.assertEqual(case["usage"]["actual_output_tokens"], result["http_attempts"] * 32)
+        self.assertEqual(trace["status"], "finalized")
+        self.assertEqual(result["feedback"], [])
+
+    def test_actual_http_abstention_and_private_feedback_no_published_rule(self):
+        result, public, owner = self.run_case(VALUE_GAP, lambda view: gap_policy(view, report=True))
+        self.assertEqual(result["case_result"]["status"], "abstained", result)
+        self.assertTrue(result["case_result"]["proof"]["blind_passed"])
+        self.assertIsNone(result["new_release"])
+        self.assertTrue(owner["explicit_feedback"])
+        self.assertNotIn("Both families fit", json.dumps(public))
+
+    def test_uncertain_http_not_retried_and_final_accounting_unknown(self):
+        result, _public, _owner = self.run_case(ROUTED, routed_policy, unknown=True)
+        self.assertEqual((result["case_result"]["status"], result["http_attempts"], result["state"]),
+                         ("unknown", 1, "WAIT_RETRY"), result)
+        self.assertIsNone(result["case_result"]["usage"]["actual_input_tokens"])
+        self.assertIsNone(result["new_release"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,6 @@
 """F07 protocol and accounting integration with an actual loopback fake HTTP peer."""
 import copy
+import http.client
 import json
 import os
 import threading
@@ -63,6 +64,7 @@ class FakePeer:
         self.reply = {}
         self.status = 200
         self.delay = 0
+        self.drip_headers = False
         owner = self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -74,6 +76,15 @@ class FakePeer:
                 time.sleep(owner.delay)
                 body = json.dumps(owner.reply).encode("utf-8")
                 try:
+                    if owner.drip_headers:
+                        # Each line arrives within the socket idle timeout, but
+                        # the complete headers exceed the configured deadline.
+                        self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                        for i in range(20):
+                            time.sleep(.1)
+                            self.wfile.write(f"X-Drip-{i}: bounded\r\n".encode())
+                        self.wfile.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+                        return
                     self.send_response(owner.status)
                     if owner.status == 302:
                         self.send_header("Location", "/should-not-follow")
@@ -247,6 +258,30 @@ class ProposalTests(unittest.TestCase):
         self.assertNotIn("actual_cost", row)
         self.assert_control("effect.unknown", lambda: self.gw.invoke(req, admission_id=aid))
         self.assertEqual(len(self.peer.requests), 1)
+
+    def test_revocation_after_connect_sends_no_post_and_keeps_uncertain_reservation(self):
+        req, aid = self.request()
+        self.peer.reply = response(wire_rule(self.rules["parsers"][0], "parser"))
+        old = http.client.HTTPConnection.connect
+        def revoked(connection):
+            old(connection)
+            self.store.revoke(req.context_ref)
+        with patch.object(http.client.HTTPConnection,"connect",revoked):
+            self.assert_control("effect.unknown", lambda: self.gw.invoke(req, admission_id=aid))
+        self.assertEqual(len(self.peer.requests),0)
+        self.assertEqual(self.gw.get(req.call_id)["state"],"unknown")
+        self.assert_control("effect.unknown", lambda: self.gw.invoke(req, admission_id=aid))
+
+    def test_whole_call_deadline_interrupts_drip_response_headers(self):
+        req, aid = self.request()
+        self.peer.drip_headers = True
+        self.peer.reply = response(wire_rule(self.rules["parsers"][0], "parser"))
+        started = time.monotonic()
+        self.assert_control("effect.unknown", lambda: self.gw.invoke(req, admission_id=aid))
+        self.assertLess(time.monotonic()-started,1.5)
+        self.assertEqual(self.gw.get(req.call_id)["state"],"unknown")
+        self.assert_control("effect.unknown", lambda: self.gw.invoke(req, admission_id=aid))
+        self.assertEqual(len(self.peer.requests),1)
 
     def test_http_redirect_and_missing_usage_remain_unknown(self):
         req, aid = self.request()

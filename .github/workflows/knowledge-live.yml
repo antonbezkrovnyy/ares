@@ -20,6 +20,35 @@ on:
         options: [not-selected, admit-only, activate-synthetic-if-passed]
         required: true
         default: not-selected
+      acceptance:
+        description: "Independent owner evidence, or the original named K07 regression"
+        type: choice
+        options: [not-selected, owner-evidence, k07-regression]
+        default: not-selected
+      max_calls:
+        description: "Explicit shared per-run model call allowance (1–192 implementation capacity)"
+        type: string
+        required: false
+      input_tokens:
+        description: "Explicit per-call input reservation limit; input + output must fit 138000"
+        type: string
+        required: false
+      output_tokens:
+        description: "Explicit per-call output limit (1–16384 confirmed provider)"
+        type: string
+        required: false
+      case_seconds:
+        description: "Explicit research case deadline in seconds; CI runner outer lifetime also applies"
+        type: string
+        required: false
+      io_seconds:
+        description: "Explicit per-call I/O timeout seconds (within case deadline)"
+        type: string
+        required: false
+      finish_corrections:
+        description: "Explicit known-valid incomplete finish correction allowance (0–4 F03 representation)"
+        type: string
+        required: false
 
 permissions: {}
 concurrency:
@@ -38,6 +67,13 @@ jobs:
           MODE: ${{ inputs.mode }}
           INCLUDED: ${{ inputs.confirm_included_chat_plan }}
           ACTIVATION: ${{ inputs.activation }}
+          ACCEPTANCE: ${{ inputs.acceptance }}
+          CALLS: ${{ inputs.max_calls }}
+          INPUT_TOKENS: ${{ inputs.input_tokens }}
+          OUTPUT_TOKENS: ${{ inputs.output_tokens }}
+          CASE_SECONDS: ${{ inputs.case_seconds }}
+          IO_SECONDS: ${{ inputs.io_seconds }}
+          FINISH_CORRECTIONS: ${{ inputs.finish_corrections }}
         run: |
           set -euo pipefail
           if [[ "$MODE" == "dry-run" ]]; then
@@ -47,7 +83,16 @@ jobs:
           [[ "$MODE" == "live-synthetic" && "$GITHUB_ACTOR" == "antonbezkrovnyy" ]]
           [[ "$INCLUDED" == "true" ]]
           [[ "$ACTIVATION" == "admit-only" || "$ACTIVATION" == "activate-synthetic-if-passed" ]]
-          echo "Confirmed scope: one synthetic run, 36 HTTP calls total, 16/domain, zero marginal RUB plan."
+          [[ "$ACCEPTANCE" == "owner-evidence" || "$ACCEPTANCE" == "k07-regression" ]]
+          # No hidden defaults on a live dispatch. Bound numeric text before shell arithmetic.
+          for n in "$CALLS" "$INPUT_TOKENS" "$OUTPUT_TOKENS" "$CASE_SECONDS" "$IO_SECONDS" "$FINISH_CORRECTIONS"; do
+            [[ "$n" =~ ^(0|[1-9][0-9]{0,5})$ ]]
+          done
+          (( CALLS >= 1 && CALLS <= 192 && INPUT_TOKENS >= 1 && OUTPUT_TOKENS >= 1 &&
+             OUTPUT_TOKENS <= 16384 && INPUT_TOKENS + OUTPUT_TOKENS <= 138000 &&
+             CASE_SECONDS >= 1 && CASE_SECONDS <= 21600 && IO_SECONDS >= 1 && IO_SECONDS <= CASE_SECONDS &&
+             FINISH_CORRECTIONS <= 4 ))
+          echo "Confirmed scope: one synthetic run, explicit owner allowance selected, zero marginal RUB plan."
 
   research:
     needs: intent
@@ -56,9 +101,10 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.actor == 'antonbezkrovnyy' && github.event.repository.private == false &&
       inputs.mode == 'live-synthetic' && inputs.confirm_included_chat_plan == true &&
-      (inputs.activation == 'admit-only' || inputs.activation == 'activate-synthetic-if-passed')
+      (inputs.activation == 'admit-only' || inputs.activation == 'activate-synthetic-if-passed') &&
+      (inputs.acceptance == 'owner-evidence' || inputs.acceptance == 'k07-regression')
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 360 # standard GitHub-hosted runner maximum, not a model budget
     steps:
       - name: Prepare the exact public revision, pinned Python dependencies and locked Rust Runtime without provider secrets
         shell: bash
@@ -86,6 +132,13 @@ jobs:
           ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
           ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
           ARES_ACTIVATION_POLICY: ${{ inputs.activation }}
+          ARES_ACCEPTANCE_POLICY: ${{ inputs.acceptance }}
+          ARES_MAX_CALLS: ${{ inputs.max_calls }}
+          ARES_INPUT_TOKENS: ${{ inputs.input_tokens }}
+          ARES_OUTPUT_TOKENS: ${{ inputs.output_tokens }}
+          ARES_CASE_SECONDS: ${{ inputs.case_seconds }}
+          ARES_IO_SECONDS: ${{ inputs.io_seconds }}
+          ARES_FINISH_CORRECTIONS: ${{ inputs.finish_corrections }}
         run: |
           set -euo pipefail
           umask 077
@@ -97,7 +150,10 @@ jobs:
           PYTHONPATH=src "$RUNNER_TEMP/ares-k07-venv/bin/python" -m ares_core.knowledge_live \
             --execute --github-confirmed-chat-plan --route customer_provider --payer customer --currency RUB \
             --input-rate 0 --output-rate 0 --max-call-cost 0 --max-cost 0 \
-            --max-calls 36 --max-input-tokens 65536 --max-output-tokens 4096 --timeout-seconds 45 \
+            --provider-max-concurrent 12 --provider-requests-per-minute 120 --provider-context-tokens 138000 --provider-max-output-tokens 16384 \
+            --max-calls "$ARES_MAX_CALLS" --max-input-tokens "$ARES_INPUT_TOKENS" --max-output-tokens "$ARES_OUTPUT_TOKENS" \
+            --case-timeout-seconds "$ARES_CASE_SECONDS" --timeout-seconds "$ARES_IO_SECONDS" \
+            --finish-corrections "$ARES_FINISH_CORRECTIONS" --acceptance-policy "$ARES_ACCEPTANCE_POLICY" \
             --activation-policy "$ARES_ACTIVATION_POLICY" --state-dir "$state" \
             --trace-public-key "$PWD/deploy/trace-public.pem" --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030 \
             --runtime "$PWD/runtime/target/release/ares-runtime" > "$RUNNER_TEMP/k07-stdout.json"
@@ -112,7 +168,7 @@ jobs:
               print("No complete report. Accounting is unverified. Do not re-dispatch.")
               raise SystemExit(1)
           a = r.get("accounting", {})
-          summary = {k:r.get(k) for k in ("status", "reason", "http_attempts", "activation_policy", "activated")}
+          summary = {k:r.get(k) for k in ("status", "reason", "http_attempts", "activation_policy", "acceptance_policy", "case_elapsed_ms", "activated")}
           summary["tasks"] = [{k:t.get(k) for k in ("domain","state","reason","model_calls","tool_calls")}
                               for t in r.get("tasks", [])]
           summary["accounting"] = {k:a.get(k) for k in ("currency","status","confirmed_cost",

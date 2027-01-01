@@ -1,0 +1,166 @@
+name: Independent synthetic research studies (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Dry-run makes no calls. Live authorizes exactly the selected synthetic suite."
+        type: choice
+        options: [dry-run, live-synthetic]
+        default: dry-run
+        required: true
+      confirm_included_chat_plan:
+        description: "Owner: approved endpoint/model still have included usage and zero marginal RUB rates"
+        type: boolean
+        default: false
+        required: true
+      profiles:
+        description: "Exact registered profile IDs, comma-separated, no spaces; see K12 study docs"
+        type: string
+        required: false
+      repetitions:
+        description: "Explicit repeats per selected profile; distinct preregistered cases"
+        type: string
+        required: false
+      budget_json:
+        description: "Explicit suite/case/per_call caps, corrections and confirmed provider plan JSON; no secrets"
+        type: string
+        required: false
+
+permissions: {}
+concurrency:
+  # Also serialize against the existing K07 manual research job in this repo.
+  group: ares-k07-manual-research
+  cancel-in-progress: false
+
+jobs:
+  intent:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check explicit study intent without checkout, secrets or provider requests
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          INCLUDED: ${{ inputs.confirm_included_chat_plan }}
+          PROFILES: ${{ inputs.profiles }}
+          REPETITIONS: ${{ inputs.repetitions }}
+          BUDGET: ${{ inputs.budget_json }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == "dry-run" ]]; then
+            echo "Dry run: no checkout, no model requests, no local study."
+            exit 0
+          fi
+          [[ "$MODE" == "live-synthetic" && "$GITHUB_ACTOR" == "antonbezkrovnyy" ]]
+          [[ "$INCLUDED" == "true" && -n "$PROFILES" && -n "$BUDGET" ]]
+          [[ "$REPETITIONS" =~ ^[1-9][0-9]{0,2}$ ]]
+          # Actual profile/schema/provider/cost preflight is repeated in the
+          # pinned CLI before any key access or provider handoff.
+          echo "Explicitly selected synthetic suite and included-chat authorization."
+
+  research:
+    needs: intent
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.actor == 'antonbezkrovnyy' && github.event.repository.private == false &&
+      inputs.mode == 'live-synthetic' && inputs.confirm_included_chat_plan == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Prepare exact public revision without provider secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          git init -q "$RUNNER_TEMP/ares-study"
+          cd "$RUNNER_TEMP/ares-study"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/ares-study-venv"
+          "$RUNNER_TEMP/ares-study-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema cryptography==50.0.0
+          PYTHONPATH=src "$RUNNER_TEMP/ares-study-venv/bin/python" -m ares_core.study_live
+
+      - name: Run selected distinct profiles serially, once
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-study
+        env:
+          ARES_MODEL_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          ARES_APPROVED_CHAT_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+          ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
+          ARES_STUDY_PROFILES: ${{ inputs.profiles }}
+          ARES_STUDY_REPETITIONS: ${{ inputs.repetitions }}
+          ARES_STUDY_BUDGET: ${{ inputs.budget_json }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/study-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -n "$ARES_MODEL_API_KEY" && test -n "$ARES_APPROVED_CHAT_BASE_URL" && test -n "$ARES_APPROVED_CHAT_MODEL"
+          set +e
+          PYTHONPATH=src "$RUNNER_TEMP/ares-study-venv/bin/python" -m ares_core.study_live \
+            --execute --github-confirmed-chat-plan \
+            --profiles "$ARES_STUDY_PROFILES" --repetitions "$ARES_STUDY_REPETITIONS" \
+            --budget-json "$ARES_STUDY_BUDGET" --state-dir "$state" \
+            --trace-public-key "$PWD/deploy/trace-public.pem" \
+            --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030 \
+            > "$RUNNER_TEMP/study-stdout.json"
+          rc=$?
+          set -e
+          unset ARES_MODEL_API_KEY ARES_APPROVED_CHAT_BASE_URL ARES_APPROVED_CHAT_MODEL
+          python3 - "$RUNNER_TEMP/study-stdout.json" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], encoding="utf-8") as f:
+                  r = json.load(f)
+          except (OSError, ValueError):
+              print("No complete report. Accounting may be uncertain. Do not re-dispatch.")
+              raise SystemExit(1)
+          metrics = r.get("metrics", {})
+          counts = metrics.get("observed_statuses", {})
+          allowed = ("complete","abstained","failed","unknown","not_run","missing")
+          out = {
+              "status": r.get("status") if r.get("status") in ("study_completed","stopped") else "unknown",
+              "denominator": metrics.get("denominator"),
+              "observed_statuses": {k: counts[k] for k in allowed if type(counts.get(k)) is int},
+              "accounting_complete": r.get("accounting",{}).get("complete") is True,
+              "known_http_handoffs": r.get("known_http_handoffs")
+          }
+          print(json.dumps(out, sort_keys=True))
+          PY
+          exit "$rc"
+
+      - name: Validate only actual-only public results and encrypted owner envelopes
+        if: always()
+        id: trace
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/study-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ ! -f "$state/manifest-owner.json" || ! -f "$state/suite-journal.json" ]]; then
+            echo "No complete preregistration journal. Do not infer zero usage or rerun."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/ares-study"
+          PYTHONPATH=src "$RUNNER_TEMP/ares-study-venv/bin/python" -m ares_core.study_live \
+            --prepare-upload "$state" --destination "$RUNNER_TEMP/study-upload" \
+            --trace-key-sha256 694c7ac21fdc3b6099a2fee3b53ea02e39de9dbca2f9ca262fa994c170145030
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Retain only validated suite projection and per-case traces
+        if: always() && steps.trace.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-study-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/study-upload/suite-public.json
+            ${{ runner.temp }}/study-upload/study-manifest-owner.enc.json
+            ${{ runner.temp }}/study-upload/*/trace-public.json
+            ${{ runner.temp }}/study-upload/*/trace-owner.enc.json
+          retention-days: 3
+          if-no-files-found: error

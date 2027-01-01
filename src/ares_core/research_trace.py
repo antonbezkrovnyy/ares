@@ -21,14 +21,17 @@ from uuid import UUID
 from .contracts import canonical_json, content_digest, load_json
 
 VERSION = "ares.synthetic.research.trace/1"
+EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
+from .experiment_admission import OWNER_EVIDENCE, REGRESSION, TRACE_CALL_LIMIT, TASK_DECISION_LIMIT
 PROFILE = "k06.synthetic.archive-read.v1"
 PUBLIC_FILE = "trace-public.json"
 OWNER_FILE = "trace-owner.enc.json"
-MAX_PUBLIC = 192 * 1024
-MAX_PRIVATE = 384 * 1024
-MAX_ENVELOPE = 520 * 1024
+MAX_PUBLIC = 768 * 1024
+MAX_PRIVATE = 1280 * 1024
+MAX_ENVELOPE = 1720 * 1024
 MAX_DETAIL = 48 * 1024
-MAX_CALLS = 48
+LEGACY_MAX_CALLS = 48
+MAX_CALLS = TRACE_CALL_LIMIT
 DOMAINS = ("parser", "normalization", "taxonomy")
 _PHASES = {
     "parser": ("search", "read", "probe", "compare_catalog", "propose", "preview", "test"),
@@ -52,6 +55,7 @@ _CALL_STATES = {"intent", "reserved", "dispatching", "dispatched", "settled", "r
 _RUN_STATES = {"running", "stopped", "verified_replay_and_reuse", "admitted_not_activated", "no_network"}
 _REASONS = {
     "research.missing_tool_evidence", "research.finish_unverified", "research.task_stopped",
+    "research.case_deadline", "research.uncertain_activity",
     "research.unsettled_effect", "research.receipt_mismatch", "research.unexpected_binding",
     "research.failed_closed", "research.incomplete", "research.finish_rejected",
     "config_or_execution_failed_closed", "accounting.reconciliation_required",
@@ -305,9 +309,9 @@ def analyze(name, turns, state=None):
     }
 
 
-def _task(name, row):
+def _task(name, row, policy=None):
     turns = row.get("turns", [])
-    if not isinstance(turns, list) or len(turns) > MAX_CALLS:
+    if not isinstance(turns, list) or len(turns) > (TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS):
         raise ValueError("trace.limit")
     turns = [_turn(name, r, i) for i, r in enumerate(turns, 1)]
     out = {"domain": name, "turns": turns}
@@ -315,24 +319,36 @@ def _task(name, row):
     _put(out, "state", _choice(row.get("state"), _TASK_STATES))
     _put(out, "reason", _reason(row.get("reason"), name))
     for key in ("model_calls", "tool_calls"):
-        _put(out, key, _number(row.get(key), MAX_CALLS))
+        _put(out, key, _number(row.get(key), TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS))
     out["analysis"] = analyze(name, turns, out.get("state"))
+    if policy:
+        out["acceptance_policy"] = policy
+    if policy == OWNER_EVIDENCE:
+        a = out["analysis"]
+        a["reference_regression_phases"] = a.pop("required_phases")
+        a["regression_missing_at_finish"] = a.pop("missing_at_finish")
+        a["regression_missing_foundations"] = a.pop("missing_foundations")
+        a["false_acceptance"] = None  # named regression phases are not owner acceptance criteria
+
     rejections = []
     for r in row.get("finish_rejection_history", []):
         if not isinstance(r, dict):
             continue
         step, slot = _id(r.get("step")), _number(r.get("slot"), 7)
-        missing = [p for p in r.get("missing", []) if isinstance(p, str) and p in {*_PHASES[name], "draft_target"}]
+        missing = [p for p in r.get("missing", []) if isinstance(p, str) and p in ({*_PHASES[name], "draft_target", "source_evidence", "owner_candidate"} if policy else {*_PHASES[name], "draft_target"})]
         if step is not None and slot is not None:
             rejections.append({"step": step, "slot": slot, "missing": missing})
     if rejections:
-        out["finish_rejection_history"] = rejections[:MAX_CALLS]
+        out["finish_rejection_history"] = rejections[:TASK_DECISION_LIMIT if policy else LEGACY_MAX_CALLS]
     witness = row.get("witness")
     if isinstance(witness, dict):
         verified = witness.get("verified_steps", {})
-        clean = {p: verified[p] for p in _PHASES[name] if _id(verified.get(p))}
+        names = ("source_evidence", "proposal") if policy == OWNER_EVIDENCE else _PHASES[name]
+        clean = {p: verified[p] for p in names if _id(verified.get(p))}
         if _number(witness.get("slot"), 7) is not None and _id(witness.get("finish_step")):
             out["witness"] = {"slot": witness["slot"], "finish_step": witness["finish_step"], "verified_steps": clean}
+            if policy == OWNER_EVIDENCE and witness.get("owner_validation") is True:
+                out["witness"]["owner_validation"] = True
     _put(out, "trace_status", _choice(row.get("trace_status"), {"trace.unavailable"}))
     return out
 
@@ -340,10 +356,36 @@ def _task(name, row):
 def _run(journal):
     # No model names/base URLs/ref bodies, free text, or arbitrary nested dicts.
     out = {}
+    policy = _choice(journal.get("acceptance_policy"), {REGRESSION, OWNER_EVIDENCE})
     _put(out, "status", _choice(journal.get("status"), _RUN_STATES))
-    _put(out, "reason", _reason(journal.get("reason")))
-    _put(out, "http_attempts", _number(journal.get("http_attempts"), MAX_CALLS))
+    reason = _reason(journal.get("reason"))
+    if policy or reason not in {"research.case_deadline", "research.uncertain_activity"}:
+        _put(out, "reason", reason)
+    _put(out, "http_attempts", _number(journal.get("http_attempts"), MAX_CALLS if policy else LEGACY_MAX_CALLS))
     _put(out, "activation_policy", _choice(journal.get("activation_policy"), {"admit-only", "activate-synthetic-if-passed"}))
+    if policy:
+        out["acceptance_policy"] = policy
+        _put(out, "case_elapsed_ms", _number(journal.get("case_elapsed_ms"), 86_400_000))
+        experiment = journal.get("experiment")
+        if isinstance(experiment, dict):
+            projected = {}
+            groups = {
+                "provider_plan": ("max_concurrent", "requests_per_minute", "context_tokens", "max_completion_tokens"),
+                "run": ("max_calls", "max_input_tokens_per_call", "max_output_tokens_per_call", "case_timeout_seconds",
+                        "io_timeout_ms", "finish_corrections"),
+                "representation": ("domain_decisions", "prompt_result_window", "trace_calls", "adapter_output_tokens",
+                                   "sequential_case_domains"),
+            }
+            for group, fields in groups.items():
+                src = experiment.get(group)
+                if not isinstance(src, dict):
+                    continue
+                nums = {}
+                for field in fields:
+                    v = src.get(field)
+                    _put(nums, field, _number(v, (1 << 53) - 1))
+                projected[group] = nums
+            out["experiment"] = projected
     _put(out, "activated", _flag(journal.get("activated")))
     for key in ("admitted", "baseline"):
         _put(out, key, _flag(journal.get(key)))
@@ -351,7 +393,7 @@ def _run(journal):
     if isinstance(a, dict):
         account = {}
         _put(account, "status", _choice(a.get("status"), {"confirmed", "unresolved", "reconciliation_required"}))
-        _put(account, "unsettled_calls", _number(a.get("unsettled_calls"), MAX_CALLS))
+        _put(account, "unsettled_calls", _number(a.get("unsettled_calls"), MAX_CALLS if policy else LEGACY_MAX_CALLS))
         for key in ("confirmed_cost", "known_settled_subtotal", "outstanding_reserved_cost"):
             val = a.get(key)
             if isinstance(val, str) and _MONEY.fullmatch(val):
@@ -379,13 +421,16 @@ def _run(journal):
 
 def public_projection(payload):
     tasks = payload.get("tasks", [])
-    if not isinstance(tasks, list) or len(tasks) > 3 or sum(len(t.get("turns", [])) for t in tasks) > MAX_CALLS:
+    run = _run(payload.get("run", {}))
+    policy = run.get("acceptance_policy")
+    ceiling = MAX_CALLS if policy else LEGACY_MAX_CALLS
+    if not isinstance(tasks, list) or len(tasks) > 3 or sum(len(t.get("turns", [])) for t in tasks) > ceiling:
         raise ValueError("trace.limit")
     names = [t.get("domain") for t in tasks]
     if len(set(names)) != len(names) or any(n not in DOMAINS for n in names):
         raise ValueError("trace.scope")
-    return {"version": VERSION, "profile": PROFILE, "run": _run(payload.get("run", {})),
-            "tasks": [_task(t["domain"], t) for t in tasks]}
+    return {"version": EXPLICIT_VERSION if policy else VERSION, "profile": PROFILE, "run": run,
+            "tasks": [_task(t["domain"], t, policy) for t in tasks]}
 
 
 def _private_feedback(action):
@@ -474,7 +519,7 @@ def validate_recipient(pem, fingerprint):
 
 
 def _header(public, fingerprint):
-    return {"version": VERSION, "profile": PROFILE, "algorithm": "RSA-3072-OAEP-SHA256+AES-256-GCM",
+    return {"version": public.get("version", VERSION), "profile": PROFILE, "algorithm": "RSA-3072-OAEP-SHA256+AES-256-GCM",
             "recipient_sha256": fingerprint, "public_sha256": hashlib.sha256(canonical_json(public)).hexdigest()}
 
 
@@ -548,6 +593,9 @@ class ResearchTrace:
     def record_latency(self, call_id, milliseconds):
         if _id(call_id) and _number(milliseconds, 3600000) is not None and len(self._latencies) < MAX_CALLS:
             self._latencies[call_id] = milliseconds
+
+    def _capture_task_projection(self, name, row):
+        return _task(name, row, self._journal.get("acceptance_policy"))
 
     def capture(self, owner, material, domain, task_ref, route, workflow, gateway):
         """Read durable records under live owner grant; no tool/model/requirement dispatch."""
@@ -669,7 +717,7 @@ class ResearchTrace:
             ordered.append((10**13, "", pending["call_id"], {
                 "call_id": pending["call_id"], "step_id": pending.get("step_id"), "state": "intent", "receipt": "pending"}))
         ordered.sort(key=lambda r: r[:3])
-        self._tasks[name] = _task(name, {
+        self._tasks[name] = self._capture_task_projection(name, {
             "task_id": tid, "state": task["state"], "reason": task.get("reason_code"),
             "model_calls": cp.get("model_calls"), "tool_calls": cp.get("tool_calls"),
             "turns": [r[3] for r in ordered]})
@@ -701,7 +749,7 @@ class ResearchTrace:
                         else:
                             budget += size
                         details.append(item)
-            private = {"version": VERSION, "profile": PROFILE, "public": public, "owner_diagnostics": details,
+            private = {"version": public["version"], "profile": PROFILE, "public": public, "owner_diagnostics": details,
                        "explicit_feedback": [self._feedback[c] for t in public["tasks"] for r in t["turns"]
                                              if (c := r.get("call_id")) in self._feedback]}
             _atomic(self.directory / OWNER_FILE, seal(public, private, self._key, self._fingerprint), MAX_ENVELOPE)
@@ -727,7 +775,8 @@ def prepare_upload(source, destination, fingerprint, *, allow_public_only=False)
     if _digest(fingerprint) is None:
         raise ValueError("trace.key")
     public = _read_file(source / PUBLIC_FILE, MAX_PUBLIC)
-    if canonical_json(public_projection(public)) != canonical_json(public):
+    if (public.get("version") == VERSION and len(canonical_json(public)) > 192*1024 or
+            canonical_json(public_projection(public)) != canonical_json(public)):
         raise ValueError("trace.public_projection")
     envelope = None
     try:

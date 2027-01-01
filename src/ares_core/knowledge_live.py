@@ -9,7 +9,7 @@ import argparse
 import json
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -19,21 +19,21 @@ from urllib.parse import urlsplit
 from ._f04 import timestamp, uid
 from .contracts import canonical_json, content_digest, validate_contract
 from .engine import AgentEngine
-from .engine_types import EngineError, Limits as EngineLimits, require
+from .engine_types import EngineError, EngineWait, Limits as EngineLimits, require
 from .f07_pilot import runtime_binary
+from .experiment_admission import (AdmissionError, CaseClock, CONFIRMED_CHAT_PLAN, CONTEXT_RESULT_LIMIT,
+                                   ExperimentAdmission, OWNER_EVIDENCE, ProviderPlan, REGRESSION,
+                                   TASK_DECISION_LIMIT, TRACE_CALL_LIMIT)
 from .gateway import Limits, ModelGateway, RoutePolicy
-from .knowledge_pilot import _Policy, _ResearchHost, _drive, _exercise_synthetic
+from .knowledge_pilot import _Policy, _ResearchHost, _exercise_synthetic
 from .llm_provider import ProviderConfig
 from .orchestration import LocalWorkflow
-from .research_gateway import OpenAIResearchProvider, ResearchBridge
+from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig
 from .research_trace import ResearchTrace, validate_recipient
 from .temporal_adapter import ActivityBackend, Binding
 
 
 KEY_ENV = "ARES_MODEL_API_KEY"
-MAX_CALLS = 48
-DOMAIN_CALLS = 16
-FINISH_CORRECTIONS = 1
 PROFILE = "k06.synthetic.archive-read.v1"
 ACTIVATE = "activate-synthetic-if-passed"
 ADMIT_ONLY = "admit-only"
@@ -85,9 +85,10 @@ class _Budget:
     outputs: int
     total_cost: dict
     call_cost: dict
+    admission: ExperimentAdmission
 
-    def limits(self, calls):
-        return Limits(1, calls, self.inputs * calls, self.outputs * calls, self.total_cost)
+    def limits(self, calls, *, concurrent=1):
+        return Limits(concurrent, calls, self.inputs * calls, self.outputs * calls, self.total_cost)
 
 
 def _budget(args):
@@ -110,15 +111,21 @@ def _budget(args):
         endpoint = base.rstrip("/") + "/chat/completions"
     required = (endpoint, model, args.route, args.payer, args.currency, args.input_rate,
                 args.output_rate, args.max_cost, args.max_call_cost, args.max_input_tokens,
-                args.max_output_tokens, args.max_calls, args.state_dir, args.activation_policy)
+                args.max_output_tokens, args.max_calls, args.state_dir, args.activation_policy,
+                args.case_timeout_seconds, args.timeout_seconds, args.finish_corrections, args.acceptance_policy,
+                args.provider_max_concurrent, args.provider_requests_per_minute, args.provider_context_tokens,
+                args.provider_max_output_tokens)
     _need(all(x is not None for x in required), "config.explicit_options_required")
-    _need(1 <= args.max_calls <= MAX_CALLS and 1 <= args.max_input_tokens <= 262144 and
-          1 <= args.max_output_tokens <= 8192, "config.invalid_limits")
-    if included:
-        _need(args.max_calls <= 36 and args.max_input_tokens <= 65536 and
-              args.max_output_tokens <= 4096 and 0 < args.timeout_seconds <= 45,
-              "config.included_plan_limit_exceeded")
-    cfg = ProviderConfig(endpoint, model, KEY_ENV, args.route, args.payer, args.currency,
+    try:
+        plan = ProviderPlan(args.provider_max_concurrent, args.provider_requests_per_minute,
+                            args.provider_context_tokens, args.provider_max_output_tokens)
+        admission = ExperimentAdmission(plan, args.max_calls, args.max_input_tokens, args.max_output_tokens,
+                                        args.case_timeout_seconds, args.timeout_seconds, args.finish_corrections,
+                                        args.acceptance_policy)
+        _need(not included or plan == CONFIRMED_CHAT_PLAN, "config.included_plan_limit_exceeded")
+    except AdmissionError as e:
+        raise _Stop(str(e)) from None
+    cfg = ResearchProviderConfig(endpoint, model, KEY_ENV, args.route, args.payer, args.currency,
                          args.input_rate, args.output_rate, args.timeout_seconds, args.allow_loopback_http)
     u = urlsplit(endpoint)
     numeric_loopback = u.hostname in ("127.0.0.1", "::1")
@@ -134,44 +141,46 @@ def _budget(args):
     worst = cfg.cost(args.max_input_tokens, args.max_output_tokens)
     _need(Decimal(worst["amount"]) <= Decimal(per_call["amount"]) <= Decimal(total["amount"]),
           "config.inconsistent_cost_limits")
-    return _Budget(cfg, args.max_calls, args.max_input_tokens, args.max_output_tokens, total, per_call)
+    return _Budget(cfg, args.max_calls, args.max_input_tokens, args.max_output_tokens, total, per_call, admission)
 
 
 class _LiveProvider(OpenAIResearchProvider):
     """Exactly one HTTP route. Count handoff attempts, not inferred model success."""
-    def __init__(self, budget, material, credential, journal, trace):
+    def __init__(self, budget, material, credential, journal, trace, case_clock):
         super().__init__(budget.cfg, material, allowed_endpoints=(budget.cfg.endpoint,))
         self._secret, self._journal, self._trace = credential, journal, trace
         self.attempts = 0
+        self.acceptance_policy = budget.admission.acceptance_policy
+        self.case_clock = case_clock
 
     def _credential(self):
         return self._secret[0]
 
     def _payload(self, context, max_output):
         payload = super()._payload(context, max_output)
-        payload["messages"][0]["content"] += (
-            "\nInstallation's research task and required evidence (not an answer key): "
-            + _GOAL[context["view"]["domain"]] +
-            " Each step is a new metered call. Use only the returned slots. New private drafts use "
-            "action=propose with authorable rule fields, not a bare draft tool. If a semantic test "
-            "fails, use its bounded diagnostics and a fresh repair slot, or defer. No paid retries "
-            "of a failed transport or invalid wire response. Only a validated hypothesis can be released."
-        )
-        # This is a progress report over real owner observations, not model prose,
-        # an answer key, or a replacement for the independent finish gate.
         view = context["view"]
-        progress = _progress(view["domain"], view["history"])
+        progress = view["owner_progress"]
+        if self.acceptance_policy == REGRESSION:
+            payload["messages"][0]["content"] += (
+                "\nK07 original regression task (not a general research sequence): " + _GOAL[view["domain"]] +
+                " The regression witnesses distinct search, inspection, preview and test phases for its exact slot. "
+                "Complete the prerequisites before proposing; an early proposal cannot gain the missing prerequisite "
+                "retroactively. Only attempt finish on a slot in finish_slots."
+            )
+        else:
+            payload["messages"][0]["content"] += (
+                "\nResearch the actual authorized source and owner knowledge. Choose tools and order according to "
+                "observations. No fixed sequence, required number of calls, or obligation to draft a rule. "
+                "For a newly authored rule show genuine evidence from the source or its typed observation "
+                "and an owner-bound candidate; use the domain's independent checks. The owner independently "
+                "validates finish and alone decides release. Do not count feedback as validation evidence."
+            )
         payload["messages"][0]["content"] += (
-            "\nYou MUST finish all missing prerequisite tools BEFORE proposing the selected slot. "
-            "Search is a distinct tool, not catalog. Preview is distinct from test. "
-            "A success receipt alone is not a passing test. Never stage a slot before positive preview "
-            "and test. A slot drafted before prerequisites cannot be rescued by later search: use a fresh "
-            "slot after inspection, or defer. Only finish a slot listed in finish_slots. "
-            "If an attempted finish was rejected, correct its missing evidence in this same task, "
-            "or defer. Do not repeat finish on an ineligible slot. This is a readiness checklist, "
-            "not a forced action sequence: you can inspect, experiment, repair, or request evidence. "
-            "If evidence is unavailable or unsupported, use the registered feedback or gap tool to "
-            "report the observed obstacle, and defer rather than invent a rule to satisfy the checklist."
+            " Each step is a new metered call. Use only authorized slots. New private drafts use action=propose. "
+            "Use observations to repair a hypothesis or defer truthfully when information is missing; "
+            "the feedback or gap tools are available at any point. Never invent a result to finish. "
+            "No retries of an uncertain transport or malformed wire response. "
+            "Host progress is readiness information, not proof that a rule passes independent checks."
             "\nHost-verified research progress: " + canonical_json(progress).decode()
         )
         # Some compatible peers use response_format purely for constrained decoding;
@@ -188,10 +197,11 @@ class _LiveProvider(OpenAIResearchProvider):
         finally:
             self._trace.record_latency(request.call_id, int((monotonic() - started) * 1000))
 
-    def _send(self, payload, key, timeout):
+    def _send(self, payload, key, timeout, *, before_send=None):
+        self.case_clock.on_handoff()
         self.attempts += 1
         self._journal["http_attempts"] = self.attempts
-        return super()._send(payload, key, timeout)
+        return super()._send(payload, key, timeout, before_send=before_send)
 
 
 def _evidence(name, actions):
@@ -255,11 +265,11 @@ def _progress(name, actions):
             "finish_slots": [slot for slot, evidence in sorted(drafts.items()) if all(k in evidence for k in basis)]}
 
 
-def _verified_history(owner, material, domain, task_ref, route, cp):
+def _verified_history(owner, material, domain, task_ref, route, cp, *, read_observation=None):
     """Read exact action/receipt/arguments/result bindings from F02, K05, domain owner."""
     tid = task_ref["id"]
     tools = {t.tool_id: t for t in domain.descriptor.tools}
-    actions = material._history(task_ref, route)
+    actions = material._history(task_ref, route, limit=TASK_DECISION_LIMIT)
     outcomes = {r["step_id"]: r for r in cp["outcomes"]}
     for a in actions:
         row = outcomes.get(a["step_id"])
@@ -276,8 +286,35 @@ def _verified_history(owner, material, domain, task_ref, route, cp):
         data = domain.model_summary(tid, row["result_ref"])
         _need(content_digest(desc.output.check(data, "schema.invalid")) == row["result_ref"]["content_digest"],
               "research.receipt_mismatch")
-        a["observation"] = {"status": "success", "data": data}
+        private = domain.model_material(tid, row["result_ref"]) if read_observation is None else read_observation(row).get("material")
+        # Classify the actual owner projection, not a named sequence or arbitrary
+        # model claim. A catalog entry, feedback note or static capability hint
+        # alone is not a source observation. No protected payload is copied here.
+        material_keys = set(private) if isinstance(private, dict) else set()
+        source = bool(material_keys.intersection({"sample", "captures", "training", "training_feedback",
+                                                   "training_projection"}))
+        source = source and desc.effect_class in ("read", "validate")
+        a["observation"] = {"status": "success", "data": data, "source_evidence": source}
     return actions
+
+
+def _acceptance_progress(name, actions, policy, candidate_at):
+    if policy == REGRESSION:
+        return _progress(name, actions)
+    sources, authored = [], {}
+    for a in actions:
+        obs = a.get("observation", {})
+        if obs.get("status") != "success":
+            continue
+        if obs.get("source_evidence"):
+            sources.append(a["step_id"])
+        if a["action"] == "propose":
+            authored.setdefault(a["args"]["slot"], a["step_id"])
+    candidates = [{"slot": slot, "authored_step": step, "owner_candidate_available": candidate_at(slot) is not None}
+                  for slot, step in sorted(authored.items())]
+    return {"observed_turns": len(actions), "source_evidence_steps": sources, "candidate_slots": candidates,
+            "unused_slots": [i for i in range(8) if i not in authored],
+            "finish_slots": [r["slot"] for r in candidates if sources and r["owner_candidate_available"]]}
 
 
 def _missing_for(name, progress, slot):
@@ -290,18 +327,41 @@ def _missing_for(name, progress, slot):
 
 class _LiveBridge(ResearchBridge):
     """K07-only semantic finish correction; never retries malformed/unknown outputs."""
-    def __init__(self, *args, task_report, trace, **kwargs):
+    def __init__(self, *args, task_report, trace, case_clock, acceptance_policy, **kwargs):
         super().__init__(*args, **kwargs)
         self.task_report, self.trace = task_report, trace
+        self.case_clock, self.acceptance_policy = case_clock, acceptance_policy
+
+    def _owner_progress(self):
+        cp = (self.w.session.get_checkpoint(self.task["id"]) or {}).get("checkpoint", {"outcomes":[]})
+        def current(row):
+            t = self.tools[row["tool_id"]]
+            self._grant_action("tool." + t.effect_class, [t.definition_ref], t)
+            return self._read_observation(row)[1]
+        actions = _verified_history(self.w.session, self.store, self.domain, self.task, self.route, cp,
+                                    read_observation=current)
+        return _acceptance_progress(self.owner, actions, self.acceptance_policy,
+                                    lambda slot: self.domain.candidate_for_slot(self.task["id"], slot))
 
     def _prepare(self, ctx):
+        try:
+            self.case_clock.before_intent()
+        except AdmissionError:
+            self.task_report["budget_stop"] = "research.case_deadline"
+            raise EngineWait("resource.quota_exhausted") from None
         # Snapshot prior confirmed steps and the next intent before any new handoff.
         try:
             self.trace.capture(self.w.session, self.store, self.domain, self.task, self.route, self.w, self.w.gateway)
         except Exception:
             self.task_report["trace_status"] = "trace.unavailable"
             raise EngineError("integrity.failed") from None
-        return super()._prepare(ctx)
+        request, admission = super()._prepare(ctx)
+        remaining = self.case_clock.remaining()
+        if remaining <= 0:
+            self.task_report["budget_stop"] = "research.case_deadline"
+            raise EngineWait("resource.quota_exhausted")
+        deadline = timestamp(self.w.gateway.clock() + timedelta(seconds=remaining))
+        return replace(request, deadline=min(request.deadline, deadline)), admission
 
     def _resolve_current(self, entry, ctx):
         self._bound(ctx)
@@ -312,13 +372,19 @@ class _LiveBridge(ResearchBridge):
             cp = self.w.session.get_checkpoint(ctx.task_id)["checkpoint"]
             try:
                 actions = _verified_history(self.w.session, self.store, self.domain, self.task, self.route, cp)
-                progress = _progress(self.owner, actions)
+                progress = _acceptance_progress(self.owner, actions, self.acceptance_policy,
+                                                lambda slot: self.domain.candidate_for_slot(ctx.task_id, slot))
             except _Stop as e:
                 self.task_report["witness_issue"] = str(e)
                 raise EngineError("integrity.failed") from None
             slot = action["slot"]
             if action.get("target", "draft") != "draft" or slot not in progress["finish_slots"]:
-                missing = _missing_for(self.owner, progress, slot)
+                if self.acceptance_policy == REGRESSION:
+                    missing = _missing_for(self.owner, progress, slot)
+                else:
+                    missing = ([] if progress["source_evidence_steps"] else ["source_evidence"]) + (
+                        [] if any(r["slot"] == slot and r["owner_candidate_available"]
+                                  for r in progress["candidate_slots"]) else ["owner_candidate"])
                 if action.get("target", "draft") != "draft":
                     missing = ["draft_target"] + missing
                 self.task_report["missing_phases"] = missing
@@ -328,7 +394,7 @@ class _LiveBridge(ResearchBridge):
                     rejections.append({"step": ctx.step_id, "slot": slot, "missing": missing})
                 self.task_report["finish_rejections"] = len(rejections)
                 self.store._record_resolution(ctx.call_id, {})
-                return {}  # only this *known valid* incomplete action earns one correction
+                return {}  # only this known-valid incomplete finish uses explicit correction allowance
         # Missing evidence history remains useful after subsequent work; don't
         # mislabel a later independent invalid-wire or transport failure.
         self.task_report.pop("missing_phases", None)
@@ -341,7 +407,7 @@ class _LiveBridge(ResearchBridge):
         return decision
 
 
-def _witness(owner, material, domain, task_ref, route, cp, result, task_report):
+def _witness(owner, material, domain, task_ref, route, cp, result, task_report, policy):
     """Independently recheck exact terminal candidate and chronological owner evidence."""
     name, tid = domain.descriptor.domain_id, task_ref["id"]
     actions = _verified_history(owner, material, domain, task_ref, route, cp)
@@ -350,6 +416,13 @@ def _witness(owner, material, domain, task_ref, route, cp, result, task_report):
     slot = finish["slot"]
     _need(finish.get("target", "draft") == "draft" and
           result.get("result_refs") == [domain.candidate_for_slot(tid, slot)], "research.finish_unverified")
+    if policy == OWNER_EVIDENCE:
+        p = _acceptance_progress(name, actions, policy, lambda n: domain.candidate_for_slot(tid, n))
+        _need(slot in p["finish_slots"] and bool(cp.get("validation_refs")), "research.missing_tool_evidence")
+        selected = next(r for r in p["candidate_slots"] if r["slot"] == slot)
+        return {"slot": slot, "finish_step": finish["step_id"], "owner_validation": True,
+                "verified_steps": {"source_evidence": p["source_evidence_steps"][0],
+                                   "proposal": selected["authored_step"]}}
     _, drafts = _evidence(name, actions)
     evidence = drafts.get(slot, {})
     missing = [k for k in _BASIS[name] if k not in evidence]
@@ -382,19 +455,37 @@ def _account(journal, workflow, gateway, tid):
                                  unsettled_calls=len(pending), status="unresolved" if pending else "confirmed")
 
 
-def _host(budget, credential, journal, owner, scheduler, material, store, snapshot, trace):
-    provider = _LiveProvider(budget, material, credential, journal, trace)
+def _drive_live(backend, task_ref, case_clock):
+    admitted = False
+    while True:
+        observed = backend.observe(task_ref)
+        if observed["state"] == "READY":
+            _need(not admitted, "research.unexpected_binding")  # never auto-retry a prior admission
+            case_clock.check()
+            backend.admit({"task_ref": task_ref, "revision": observed["revision"], "attempt_id": uid(),
+                           "operation_id": uid()})
+            admitted = True
+        elif observed["runnable"]:
+            receipt = backend.tick({"task_ref": task_ref, "revision": observed["revision"], "epoch": observed["epoch"],
+                                    "attempt_id": observed["attempt_id"], "operation_id": uid()})
+            _need(receipt == "completed", "research.uncertain_activity")
+        else:
+            return observed["state"]
+
+
+def _host(budget, credential, journal, owner, scheduler, material, store, snapshot, trace, case_clock):
+    provider = _LiveProvider(budget, material, credential, journal, trace, case_clock)
     scope, cfg = owner.scope, budget.cfg
     gw = ModelGateway(owner, scheduler, providers={"selected": provider}, context_access=provider.access,
                       lease_seconds=int(cfg.timeout_seconds) + 20, platform_admin=True)
     for dim, key in (("provider", "selected"), ("payer", cfg.payer), ("tenant", scope["tenant_id"])):
-        gw.set_limits(dim, key, budget.limits(budget.calls))
+        gw.set_limits(dim, key, budget.limits(budget.calls, concurrent=budget.admission.plan.max_concurrent if dim == "provider" else 1))
     wf = LocalWorkflow(owner, scheduler, gw)
     tasks = journal["tasks"]
     def research(task, domain):
         tid, name = task["task_id"], domain.descriptor.domain_id
         _need(task["state"] == "READY" and name in _BASIS, "research.unexpected_binding")
-        record = {"domain": name, "task_id": tid, "state": "READY"}
+        record = {"domain": name, "task_id": tid, "state": "READY", "acceptance_policy": budget.admission.acceptance_policy}
         tasks.append(record)
         # If the process or the ledger reader dies after handoff, a prior subtotal
         # is not the cost of this task. Persist this warning BEFORE any possible send.
@@ -403,10 +494,10 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
                  outstanding_reserved_cost=None, unsettled_calls=None, status="reconciliation_required")
         snapshot()
         task_ref = {"kind": "task", "scope": scope, "id": tid}
-        limit = min(budget.calls, DOMAIN_CALLS)
+        limit = budget.admission.task_ceiling()
         route = gw.install_route(RoutePolicy(uid(), name, "selected", cfg.model, cfg.route_kind, cfg.payer,
                     ("synthetic",), budget.limits(limit), customer_authorized=cfg.payer == "customer"))
-        ttl = int(limit * cfg.timeout_seconds) + 150
+        ttl = int(case_clock.remaining()) + 150
         material.authorize_task(task_ref, route, name, synthetic_authorized=True,
                                 research_id=task["trigger_ref"]["entity"]["id"],
                                 available_until=timestamp(gw.clock() + timedelta(seconds=ttl)))
@@ -416,15 +507,16 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
         def engine_for(current, admission):
             _need(current["task_id"] == tid, "research.unexpected_binding")
             bridge = _LiveBridge(wf, material, domain, admission, route, provider, policy=policy,
-                                 max_input_tokens=budget.inputs, max_output_tokens=budget.outputs, task_report=record, trace=trace)
+                                 max_input_tokens=budget.inputs, max_output_tokens=budget.outputs, task_report=record, trace=trace,
+                                 case_clock=case_clock, acceptance_policy=budget.admission.acceptance_policy)
             return AgentEngine(worker, domain, bridge, policy=policy, limits=EngineLimits(
-                max_model_calls=limit, max_tool_calls=limit, context_results=limit, max_corrections=FINISH_CORRECTIONS))
+                max_model_calls=limit, max_tool_calls=limit, context_results=min(limit, CONTEXT_RESULT_LIMIT), max_corrections=budget.admission.finish_corrections))
         @contextmanager
         def bind(t):
             _need(t == task_ref, "research.unexpected_binding")
             yield Binding(wf, engine_for, worker_id, ttl_seconds=ttl)
         try:
-            state = _drive(ActivityBackend(bind), task_ref)
+            state = _drive_live(ActivityBackend(bind), task_ref, case_clock)
             result = owner.get_task(tid)
             record.update(state=state, reason=result.get("reason_code"))
             checkpoint = owner.get_checkpoint(tid)
@@ -433,7 +525,8 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
                 record.update(model_calls=cp["model_calls"], tool_calls=cp["tool_calls"])
                 try:
                     actions = _verified_history(owner, material, domain, task_ref, route, cp)
-                    record["progress"] = _progress(name, actions)
+                    record["progress"] = _acceptance_progress(name, actions, budget.admission.acceptance_policy,
+                                                                   lambda slot: domain.candidate_for_slot(tid, slot))
                     # Retain only typed, owner-confirmed diagnostic signals here.
                     # The separate trace exporter can retain safe chronology.
                     record["feedback"] = [
@@ -449,6 +542,8 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
                     record["progress_status"] = "unverified"
                     if state == "SUCCEEDED":
                         raise _Stop("research.receipt_mismatch") from None
+            if record.get("budget_stop"):
+                raise _Stop(record["budget_stop"])
             if state != "SUCCEEDED" and record.get("witness_issue"):
                 raise _Stop(record["witness_issue"])
             _need(state == "SUCCEEDED", "research.task_stopped")
@@ -456,7 +551,7 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
             ledger = wf.reconcile(tid)["calls"]
             _need(len(ledger) == cp["model_calls"] > 0 and all(c["state"] == "settled" for c in ledger)
                   and not owner.list_pending_effects(tid), "research.unsettled_effect")
-            record["witness"] = _witness(owner, material, domain, task_ref, route, cp, result, record)
+            record["witness"] = _witness(owner, material, domain, task_ref, route, cp, result, record, budget.admission.acceptance_policy)
             return result
         finally:
             # Record the monetary outcome before revoking access, not the prompt/response.
@@ -476,6 +571,7 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
 
     def disable():
         credential[0] = None
+        case_clock.check()
         gw.providers.clear()
         gw.context_access = None
     return _ResearchHost(wf, research, tasks, lambda: provider.attempts, disable,
@@ -484,6 +580,7 @@ def _host(budget, credential, journal, owner, scheduler, material, store, snapsh
 
 def _run(args, journal):
     b = _budget(args)
+    case_clock = CaseClock(b.admission)
     binary = runtime_binary(args.runtime)
     _need(binary is not None and os.access(binary, os.X_OK), "config.rust_runtime_required")
     _need((args.trace_public_key is None) == (args.trace_key_sha256 is None), "config.trace_recipient_required")
@@ -515,12 +612,13 @@ def _run(args, journal):
     except OSError:
         raise _Stop("config.new_private_state_directory_required") from None
     trace = ResearchTrace(args.state_dir, synthetic_authorized=True, public_key=pem, fingerprint=args.trace_key_sha256)
-    journal.update(profile=PROFILE, activation_policy=args.activation_policy,
+    journal.update(profile=PROFILE, activation_policy=args.activation_policy, acceptance_policy=b.admission.acceptance_policy,
+                   experiment=b.admission.report(),
                    billing_profile="owner_confirmed_included_chat" if args.github_confirmed_chat_plan else "unit_rates",
                    model=b.cfg.model,
                    route=b.cfg.route_kind, payer=b.cfg.payer,
                    endpoint_digest=content_digest(b.cfg.endpoint),
-                   budget={"max_calls": b.calls, "per_domain_call_ceiling": min(b.calls, DOMAIN_CALLS),
+                   budget={"max_calls": b.calls, "implementation_task_ceiling": b.admission.task_ceiling(),
                            "max_input_tokens_per_call": b.inputs, "max_output_tokens_per_call": b.outputs,
                            "max_cost_per_call": b.call_cost, "max_cost_total": b.total_cost,
                            "input_rate_per_million": b.cfg.input_rate, "output_rate_per_million": b.cfg.output_rate},
@@ -545,7 +643,7 @@ def _run(args, journal):
             journal["replay_attempt"] = value
         snapshot()
     def factory(owner, scheduler, material, store):
-        return _host(b, credential, journal, owner, scheduler, material, store, snapshot, trace)
+        return _host(b, credential, journal, owner, scheduler, material, store, snapshot, trace, case_clock)
     try:
         journal.update(status="running")
         snapshot()
@@ -554,12 +652,13 @@ def _run(args, journal):
         journal.update(result)
         journal["status"] = "verified_replay_and_reuse" if result["activated"] else "admitted_not_activated"
         _need(journal["accounting"]["unsettled_calls"] == 0, "research.unsettled_effect")
-    except _Stop as e:
+    except (_Stop, AdmissionError) as e:
         journal.update(status="stopped", passed=False, reason=str(e))
     except Exception:
         journal.update(status="stopped", passed=False, reason="research.failed_closed")
     finally:
         credential[0] = None
+        journal["case_elapsed_ms"] = int((monotonic() - case_clock.started) * 1000)
         snapshot()
 
 
@@ -579,10 +678,18 @@ def main(argv=None):
     parser.add_argument("--output-rate", help="verified upper output price per million tokens")
     parser.add_argument("--max-cost", help="total run budget")
     parser.add_argument("--max-call-cost", help="per-call upper cost in the same currency")
-    parser.add_argument("--max-calls", type=int, help="shared count of provider calls, 1–48")
+    parser.add_argument("--max-calls", type=int, help="explicit global run call allowance (representation max 192)")
     parser.add_argument("--max-input-tokens", type=int, help="per-call input cap (conservative byte estimate)")
-    parser.add_argument("--max-output-tokens", type=int, help="per-call max completion tokens, 1–8192")
-    parser.add_argument("--timeout-seconds", type=float, default=30, help="per-call I/O timeout, max 120s")
+    parser.add_argument("--max-output-tokens", type=int, help="explicit per-call output bound, provider context and adapter apply")
+    parser.add_argument("--timeout-seconds", type=float, help="explicit per-call I/O timeout, must fit the enclosing case deadline")
+    parser.add_argument("--provider-max-concurrent", type=int, help="operator-confirmed provider concurrent limit")
+    parser.add_argument("--provider-requests-per-minute", type=int, help="operator-confirmed provider RPM")
+    parser.add_argument("--provider-context-tokens", type=int, help="operator-confirmed total context length")
+    parser.add_argument("--provider-max-output-tokens", type=int, help="operator-confirmed completion limit")
+    parser.add_argument("--case-timeout-seconds", type=int, help="explicit deadline for this entire case")
+    parser.add_argument("--finish-corrections", type=int, help="explicit number of known-valid incomplete finish corrections (0–4)")
+    parser.add_argument("--acceptance-policy", choices=(OWNER_EVIDENCE, REGRESSION),
+                        help="independent owner evidence, or original named K07 regression only")
     parser.add_argument("--activation-policy", choices=(ADMIT_ONLY, ACTIVATE),
                         help="local studied bundle only; never install into another environment")
     parser.add_argument("--state-dir", type=Path, help="new private run directory, not an existing run")

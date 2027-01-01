@@ -11,12 +11,13 @@ import json
 import math
 import os
 import re
+import socket
 import ssl
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
-from threading import RLock
+from threading import RLock, Timer
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -197,6 +198,8 @@ class ProviderConfig:
     timeout_seconds: float = 30
     allow_loopback_http: bool = False
 
+    timeout_ceiling = 120  # legacy F07 adapter only; research subclass has explicit case fence
+
     def __post_init__(self):
         url = urlsplit(self.endpoint)
         _require(url.scheme == "https" or (self.allow_loopback_http is True and url.scheme == "http"
@@ -211,7 +214,7 @@ class ProviderConfig:
                  and self.payer == ("ares" if self.route_kind == "community_hosted" else "customer"),
                  "provider.config_invalid")
         _require(type(self.timeout_seconds) in (int, float) and math.isfinite(self.timeout_seconds)
-                 and 0 < self.timeout_seconds <= 120, "provider.config_invalid")
+                 and 0 < self.timeout_seconds <= self.timeout_ceiling, "provider.config_invalid")
         for rate in (self.input_rate, self.output_rate):
             validate_contract("Money", {"currency": self.currency, "amount": rate})
             _require(len(rate) <= 32, "provider.config_invalid")
@@ -358,21 +361,40 @@ class OpenAIProposalProvider:
         """
         return len(canonical_json(self._payload(context, max_output))) + 1024
 
-    def _send(self, payload, key, timeout):
+    def _send(self, payload, key, timeout, *, before_send=None):
         url = urlsplit(self.config.endpoint)
         deadline = time.monotonic() + timeout
         connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
                          context=ssl.create_default_context()) if url.scheme == "https" else
                       http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
-        response = None
+        response = timer = None
         try:
+            # Establish DNS/TLS before writing any credential or model content.
+            # Socket-wide deadline covers slow response headers, chunks and body,
+            # not only idle periods. DNS itself may overrun; recheck before POST.
+            connection.connect()
+            sock = connection.sock
+            remaining = deadline - time.monotonic()
+            _require(remaining > 0 and sock is not None, "provider.outcome_unknown")
+            def interrupt():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            timer = Timer(remaining, interrupt)
+            timer.daemon = True
+            timer.start()
+            if before_send is not None:
+                before_send()  # reauthorize after DNS/TLS, before any credential or sample bytes
+            remaining = deadline - time.monotonic()
+            _require(remaining > 0, "provider.outcome_unknown")
+            sock.settimeout(remaining)
             connection.request("POST", url.path, body=payload, headers={
                 "Content-Type": "application/json", "Accept": "application/json",
                 "Authorization": "Bearer " + key, "Connection": "close",
             })
             # Keep the socket reference for response reads even if http.client
             # detaches it due to Connection: close. This is a per-call connection.
-            sock = connection.sock
             remaining = deadline - time.monotonic()
             _require(remaining > 0, "provider.outcome_unknown")
             if sock and sock.fileno() >= 0:
@@ -390,9 +412,11 @@ class OpenAIProposalProvider:
                     break
                 chunks.extend(chunk)
                 _require(len(chunks) <= MAX_WIRE, "provider.outcome_unknown")
-            _require(time.monotonic() <= deadline, "provider.outcome_unknown")
+            _require(time.monotonic() <= deadline and response.length in (None, 0), "provider.outcome_unknown")
             return _decode(bytes(chunks))
         finally:
+            if timer is not None:
+                timer.cancel()
             if response is not None:
                 response.close()
             connection.close()
@@ -401,6 +425,8 @@ class OpenAIProposalProvider:
         """Trusted configuration only; callers may isolate the env-derived secret from child processes."""
         return os.environ.get(self.config.api_key_env)
 
+    max_completion_tokens = 8192  # F07 one-shot reference adapter ceiling
+
     def _preflight(self, request):
         cfg = self.config
         _require((request.requested_model, request.route_kind, request.payer,
@@ -408,7 +434,7 @@ class OpenAIProposalProvider:
                  (cfg.model, cfg.route_kind, cfg.payer, cfg.currency), "policy.denied")
         context = self.store.context(request)
         input_bound = self.estimated_input(context, request.estimated_output_tokens)
-        _require(1 <= request.estimated_output_tokens <= 8192 and request.estimated_input_tokens >= input_bound
+        _require(1 <= request.estimated_output_tokens <= self.max_completion_tokens and request.estimated_input_tokens >= input_bound
                  and Decimal(request.estimated_max_cost["amount"]) >=
                  Decimal(cfg.cost(request.estimated_input_tokens, request.estimated_output_tokens)["amount"]),
                  "resource.quota_exhausted")
@@ -418,6 +444,11 @@ class OpenAIProposalProvider:
         timeout = min(cfg.timeout_seconds, (until - self.clock()).total_seconds())
         _require(timeout > 0, "input.expired")
         return context, key, timeout
+
+    def _check_current_payload(self, request, payload, key):
+        context, current_key, _ = self._preflight(request)
+        _require(current_key == key and canonical_json(self._payload(context, request.estimated_output_tokens)) == payload,
+                 "policy.denied")
 
     def access(self, request):
         """Install this as the gateway context_access port to reject unsent
@@ -434,7 +465,7 @@ class OpenAIProposalProvider:
             cfg = self.config
             context, key, timeout = self._preflight(request)
             payload = canonical_json(self._payload(context, request.estimated_output_tokens))
-            reply = self._send(payload, key, timeout)
+            reply = self._send(payload, key, timeout, before_send=lambda: self._check_current_payload(request, payload, key))
             _require(type(reply) is dict and reply.get("model") == cfg.model, "provider.outcome_unknown")
             usage = reply["usage"]
             tin, tout = usage["prompt_tokens"], usage["completion_tokens"]

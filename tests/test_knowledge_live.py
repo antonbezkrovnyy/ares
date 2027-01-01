@@ -50,6 +50,19 @@ def _decision(view, mode):
                     "discriminators": [{"key": key, "value": sample[key]}],
                     "captures": [{"name": ("wrong-name" if wrong and k == "user" else k), "key": k,
                                   "required": k not in contract["optional"]} for k in sample if k != key]}
+        if mode in ("owner_minimal", "owner_long"):
+            progress = view["host_progress"]
+            if not progress["source_evidence_steps"]:
+                return _tool(name,"probe",sample=0)
+            if not progress["candidate_slots"]:
+                return propose(0,rule())
+            # Exercise >32 model decisions, retaining authoritative old evidence
+            # while provider-visible history remains compact. This is deliberately
+            # an inefficient fake policy; never recommend the number as a quota.
+            if mode == "owner_long" and progress["observed_turns"] < 34:
+                return _tool(name,"capabilities")
+            assert progress["finish_slots"] == [0]
+            return {"action":"finish","slot":0}
         def draft_run(slot):
             return _tool(name, "run", target="draft", sample=0, slot=slot)
         def test(slot):
@@ -142,6 +155,11 @@ def _decision(view, mode):
         slot = 3 if skip_preview else 4
         assert slot in progress["finish_slots"]
         return {"action":"finish","slot":slot}
+    if mode in ("owner_minimal", "owner_long"):
+        # Different valid strategy: honest source and vocabulary inspection,
+        # test and stage the actual rule without scripted research ordering.
+        seq = [inspect,catalog,downstream,lambda:test(3),lambda:stage(3)]
+        return seq[len(h)]() if len(h)<len(seq) else {"action":"finish","slot":3}
     seq = [search, inspect, catalog, downstream, lambda: preview(3), lambda: test(3), lambda: stage(3)]
     if len(h) >= len(seq):
         assert view["host_progress"]["finish_slots"] == [3]
@@ -211,12 +229,16 @@ def cli(args, runtime=None, *, break_accounting=False, extra_env=None):
     return p.returncode, json.loads(p.stdout) if p.stdout else None, p.stderr
 
 
-def flags(path, server, *, policy="activate-synthetic-if-passed", count=38, input_cap=131072):
+def flags(path, server, *, policy="activate-synthetic-if-passed", count=38, input_cap=131072,
+          acceptance="k07-regression", case_seconds=900, output_cap=2048, corrections=1, io_seconds=45):
     return ["--execute","--model",PIN,"--endpoint",f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
             "--allow-loopback-http","--route","customer_local","--payer","customer","--currency","USD",
-            "--input-rate","1","--output-rate","2","--max-input-tokens",input_cap,"--max-output-tokens",2048,
-            "--max-cost","0.20","--max-call-cost","0.14","--max-calls",count,
-            "--activation-policy",policy,"--state-dir",path]
+            "--input-rate","1","--output-rate","2","--max-input-tokens",input_cap,"--max-output-tokens",output_cap,
+            "--max-cost","0.20","--max-call-cost","0.17","--max-calls",count,
+            "--provider-max-concurrent",12,"--provider-requests-per-minute",120,
+            "--provider-context-tokens",138000,"--provider-max-output-tokens",16384,
+            "--case-timeout-seconds",case_seconds,"--timeout-seconds",io_seconds,"--finish-corrections",corrections,
+            "--acceptance-policy",acceptance,"--activation-policy",policy,"--state-dir",path]
 
 
 class ProtectedFeedbackWire(unittest.TestCase):
@@ -248,6 +270,10 @@ class LiveDefaults(unittest.TestCase):
         base = ["--execute","--github-confirmed-chat-plan","--route","customer_provider","--payer","customer",
                 "--currency","RUB","--input-rate","0","--output-rate","0","--max-cost","0","--max-call-cost","0",
                 "--max-calls","36","--max-input-tokens","65536","--max-output-tokens","4096",
+                "--provider-max-concurrent","12","--provider-requests-per-minute","120",
+                "--provider-context-tokens","138000","--provider-max-output-tokens","16384",
+                "--case-timeout-seconds","900","--timeout-seconds","45","--finish-corrections","1",
+                "--acceptance-policy","k07-regression",
                 "--activation-policy","admit-only","--state-dir","unused","--runtime","/absent/k07-test-only"]
         env = {"GITHUB_ACTIONS":"true","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"antonbezkrovnyy/ares",
                "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"antonbezkrovnyy","GITHUB_RUN_ATTEMPT":"1",
@@ -258,7 +284,9 @@ class LiveDefaults(unittest.TestCase):
             (base, {"GITHUB_RUN_ATTEMPT":"2"}, "config.included_plan_not_authorized"),
             (base, {"ARES_INCLUDED_CHAT_CONFIRMED":"false"}, "config.included_plan_not_authorized"),
             (base+["--endpoint","https://other.invalid/v1/chat/completions"], {}, "config.included_plan_not_authorized"),
-            (base+["--max-calls","37"], {}, "config.included_plan_limit_exceeded")]:
+            (base+["--max-calls","193"], {}, "config.representation_call_limit"),
+            (base+["--provider-requests-per-minute","121"], {}, "config.included_plan_limit_exceeded"),
+            (base+["--max-calls","96"], {}, "config.rust_runtime_required")]:
             rc,r,_ = cli(args, extra_env={**env, **changes})
             self.assertEqual((rc,r["reason"],r["http_attempts"]),(1,why,0),r)
 
@@ -350,6 +378,24 @@ class LiveHttpPath(unittest.TestCase):
                                  ("normalization","SUCCEEDED",slot,calls,1),r)
                 self.assertEqual(server.domains.count("normalization"),calls)
                 self.assertEqual(r["accounting"]["unsettled_calls"],0)
+
+    def test_owner_validated_can_choose_shorter_true_research_path(self):
+        with TemporaryDirectory() as tmp, peer("owner_minimal") as server:
+            code,r,d = self.run_study(tmp,server,acceptance="owner-evidence",count=60,input_cap=65536,output_cap=16384,
+                                      case_seconds=3600,io_seconds=900)
+            self.assertEqual((code,r["status"],r["http_attempts"]),(0,"verified_replay_and_reuse",15),r)
+            self.assertEqual([t["model_calls"] for t in r["tasks"]],[3,6,6])
+            self.assertTrue(all(t["witness"]["owner_validation"] for t in r["tasks"]))
+            trace=json.loads((d/"trace-public.json").read_text())
+            self.assertEqual(trace["version"],"ares.synthetic.research.trace/2")
+            self.assertTrue(all(t["analysis"]["false_acceptance"] is None for t in trace["tasks"]))
+
+    def test_owner_evidence_survives_compaction_without_per_domain_16_or_32_cap(self):
+        with TemporaryDirectory() as tmp, peer("owner_long") as server:
+            code,r,_ = self.run_study(tmp,server,acceptance="owner-evidence",count=64,input_cap=110000,output_cap=16384)
+            self.assertEqual((code,r["status"],r["http_attempts"]),(0,"verified_replay_and_reuse",47),r)
+            self.assertEqual([t["model_calls"] for t in r["tasks"]],[35,6,6])
+            self.assertTrue(r["tasks"][0]["witness"]["owner_validation"])
 
     def test_model_records_explicit_feedback_and_reads_it_under_own_scope_before_deferral(self):
         with TemporaryDirectory() as tmp, peer("feedback_defer") as server:

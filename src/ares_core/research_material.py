@@ -241,12 +241,13 @@ class ResearchMaterial:
                              (value, self._scope, call_id))
             require(self._row(call_id)["resolved"] == value, "artifact.stale_validation")
 
-    def _history(self, task_ref, route):
+    def _history(self, task_ref, route, *, limit=HISTORY_WINDOW):
+        require(type(limit) is int and 1 <= limit <= 64, "resource.quota_exhausted")
         self.grant(task_ref, route)
         with self._lock:
             rows = self._db.execute("""SELECT step,call,result,result_ref FROM k05_turn
                 WHERE scope=? AND task=? AND resolved IS NOT NULL ORDER BY n DESC LIMIT ?""",
-                (self._scope, task_ref["id"], HISTORY_WINDOW)).fetchall()
+                (self._scope, task_ref["id"], limit)).fetchall()
         result = []
         for r in reversed(rows):
             a = load_json(r["result"])
