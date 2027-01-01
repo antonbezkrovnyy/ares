@@ -49,14 +49,30 @@ def _ordered_kv(raw: str, p: Json) -> Json | None:
 
 
 def parse(rules: RuleSet, raw: str, source: str) -> Json:
-    """No precedence sorting can suppress a possible second full match."""
+    """Default authoritative reference remains an exhaustive source scan."""
     require(type(raw) is str and token(source), "input.invalid")
-    rd=rules.to_dict()
-    ps = [p for p in rd["parsers"] if p["source"] == source]
+    return _parse_snapshot(rules.to_dict(),raw,source)
+
+
+def _parse_snapshot(rd: Json, raw: str, source: str, *, index=None, measurement=None, source_groups=None) -> Json:
+    """Shared evaluator; optional experimental index never decides a match.
+
+    The snapshot and index are built together by the experimental trusted host.
+    No task/model supplied candidate list enters this path. Diagnostic semantics
+    retain the complete original source group, even when no candidate survives.
+    """
+    require(type(raw) is str and token(source), "input.invalid")
+    if source_groups is None:
+        ps=[p for p in rd["parsers"] if p["source"]==source]
+        all_json=all(p["codec"]=="json-object" for p in ps)
+    else:
+        ps,all_json=source_groups.get(source,((),False))
+    if measurement is not None:measurement.update(source_count=len(ps),evaluated_count=0,used_index=False)
     if not ps:
         return {"outcome": "unknown_format", "matched_parsers": [], "diagnostics": ["parser.source"], "captures": None}
     try:
-        size = len(raw.encode("utf-8", "strict"))
+        raw_utf8=raw.encode("utf-8","strict")
+        size=len(raw_utf8)
     except UnicodeError:
         return {"outcome": "parser_error", "matched_parsers": [], "diagnostics": ["parser.encoding"], "captures": None}
     if size > MAX_INPUT_BYTES:
@@ -65,9 +81,18 @@ def parse(rules: RuleSet, raw: str, source: str) -> Json:
         json_record = load_json(raw)
     except ContractError:
         json_record = None
+    candidates=ps
+    if index is not None:
+        selection=index.select(raw_utf8,source,json_record)
+        candidates=[rd["parsers"][i]for i in selection.positions]
+        # Keep original ordering and scope. The index is an optimization only.
+        require(selection.source_count==len(ps) and all(p["source"]==source for p in candidates)
+                and all(a<b for a,b in zip(selection.positions,selection.positions[1:])),"candidate.index.inconsistent")
+        if measurement is not None:measurement["used_index"]=selection.used_index
+    if measurement is not None:measurement["evaluated_count"]=len(candidates)
     hits = []
     errors = []
-    for p in ps:
+    for p in candidates:
         if size > p["max_bytes"]:
             errors.append("parser.resource")
             continue
@@ -113,7 +138,7 @@ def parse(rules: RuleSet, raw: str, source: str) -> Json:
     if errors:
         return dict(base, outcome="parser_error", diagnostics=errors)
     if not hits:
-        return dict(base, outcome="unknown_format", diagnostics=["parser.decode" if all(p["codec"] == "json-object" for p in ps) and not isinstance(json_record, dict) else "parser.no_match"])
+        return dict(base, outcome="unknown_format", diagnostics=["parser.decode" if all_json and not isinstance(json_record, dict) else "parser.no_match"])
     p, captures = hits[0]
     return dict(base, outcome="unique_match", diagnostics=[], parser=ref(p), capture_schema=p["capture_schema"], captures=captures)
 
