@@ -76,7 +76,13 @@ Feedback is optional, never proof of candidate validity. Use the ordinary gap/re
 for an actual upstream interface gap when supported; a registered interface with a missing observed
 value or unknown enum is not necessarily such a gap. If a feedback binding is locally rejected
 and another decision is explicitly available, use the finite local_rejection reason to change the
-binding/evidence or defer; no unchanged retry. Never report a task's missing answer as a fact."""
+binding/evidence or defer; no unchanged retry. If a previous charged action is invalid and a new
+decision is offered with issue_code=tool.invalid_arguments, the invalid action did NOT execute or
+bind a draft. Use the finite diagnostic.stage/category/path (when present) and the supplied schema
+to choose a new valid decision. Do not repeat the malformed request, infer a tool receipt, or
+invent evidence from the rejection. A valid next decision may be an observation, a corrected
+authorable proposal, or defer; do not force a proposal if the native grammar cannot express the
+observed distinction. Never report a task's missing answer as a fact."""
 _TOOL_HELP = {
     "profile_get": "Read the exact released source-binding profile and authorized independent definitions.",
     "profile_check": "Run independent frozen controls on the exact published profile lowering. Do not assume a successful receipt passed.",
