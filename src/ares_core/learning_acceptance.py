@@ -136,7 +136,7 @@ class _Host:
         need(self.reader.snapshot()==0,"registry_not_empty")
         self.report["initial_subject_registry_publications"]=0
         _save(self.root/"report.json",self.report)
-        self.runtime=RustRuntime(binary)
+        self.runtime=self.make_runtime(binary)
         self.bundles=BundleRegistry(root/"bundles.db",self.runtime.gate)
         def evaluate(pin,raw,scope,source,observation_id):
             return self.runtime.evaluate(self.bundles.artifact(pin),[{"raw":raw,"scope":scope,"source":source,
@@ -147,6 +147,22 @@ class _Host:
         self.reconcile=ResearchReconciler(self.state,self.flow)
         self.material=stack.enter_context(ResearchMaterial(root/"turns.db",self.scope))
         self.scheduler=Scheduler(self.state,{"research":1})
+        self.configure_transport(peer_decide,formats,extra_protected_markers)
+        journal=CoordinationJournal(root/"coordination.db");stack.callback(journal.close)
+        self.case_grants={};self.stage_grants={};self.release_grants=set()
+        def case_allowed(c):
+            return self.case_grants.get(content_digest(c["feedback_ref"]))==content_digest({
+                "scope":c["scope"],"source":c["source"],"routes":{n:c["routes"][n]["ref"] for n in DOMAINS},"deadline":c["deadline"]})
+        def stage_allowed(c,s):
+            return self.stage_grants.get((c["case_id"],s["domain"]))==content_digest({"owner":s["owner"]["principal_id"],
+                                                                "plan":s["plan"],"upstream":s["upstream_ref"]})
+        def release_allowed(c,s,a):
+            return (c["case_id"],s["domain"],content_digest(a["release_ref"])) in self.release_grants
+        self.co=ResearchCoordinator(journal,self.reconcile,self.workflow,self.material,self.reader,self.provider,
+                                    authorize_case=case_allowed,authorize_stage=stage_allowed,authorize_release=release_allowed)
+        self.aux_total=0;self.sems=[];self.transforms=[];self.lookup=None;self.module=None;self.cls=None
+    def make_runtime(self,binary):return RustRuntime(binary)
+    def configure_transport(self,peer_decide,formats,extra_protected_markers):
         self.peer_calls=[];self.disabled=False
         def peer(view):
             need(not self.disabled and len(self.peer_calls)<MAX_LEDGER_CALLS,"script_budget")
@@ -162,19 +178,14 @@ class _Host:
         for dim,key in (("provider","learning-local"),("tenant",self.scope["tenant_id"]),("payer","ares")):
             self.gateway.set_limits(dim,key,GLOBAL)
         self.workflow=LocalWorkflow(self.state,self.scheduler,self.gateway)
-        journal=CoordinationJournal(root/"coordination.db");stack.callback(journal.close)
-        self.case_grants={};self.stage_grants={};self.release_grants=set()
-        def case_allowed(c):
-            return self.case_grants.get(content_digest(c["feedback_ref"]))==content_digest({
-                "scope":c["scope"],"source":c["source"],"routes":{n:c["routes"][n]["ref"] for n in DOMAINS},"deadline":c["deadline"]})
-        def stage_allowed(c,s):
-            return self.stage_grants.get((c["case_id"],s["domain"]))==content_digest({"owner":s["owner"]["principal_id"],
-                                                                "plan":s["plan"],"upstream":s["upstream_ref"]})
-        def release_allowed(c,s,a):
-            return (c["case_id"],s["domain"],content_digest(a["release_ref"])) in self.release_grants
-        self.co=ResearchCoordinator(journal,self.reconcile,self.workflow,self.material,self.reader,self.provider,
-                                    authorize_case=case_allowed,authorize_stage=stage_allowed,authorize_release=release_allowed)
-        self.aux_total=0;self.sems=[];self.transforms=[];self.lookup=None;self.module=None;self.cls=None
+    def transport_count(self):return len(self.peer_calls)
+    def set_transport_disabled(self,value):self.disabled=value
+    def case_budget(self):return CASE_BUDGET
+    def stage_budget(self):return STAGE_LIMITS
+    def start_case_deadline(self):return timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS))
+    def bind_case_origin(self,feedback,source,deadline):pass
+    def after_owner_release(self,task_id,pin):pass
+    def repeat_call_field(self):return "repeat_script_calls"
     def record(self):
         self.report["script_peer_calls"]=len(self.peer_calls)
         _save(self.root/"report.json",self.report)
@@ -246,7 +257,7 @@ class _Host:
         need(w.head(pin["kind"],pin["id"]) is None,"asset_unexpected_head")
         actual=self.pub["normalization"].publish(pin,expected_head=None,operation_id=uid())
         need(actual==pin and self.reader.release_receipt(pin)["passed"],"asset_gate")
-        self.report["authored_assets"].append(pin);self.record();return pin
+        self.report["authored_assets"].append(pin);self.after_owner_release(t["task_id"],pin);self.record();return pin
     def asset(self,fmt,asset_id,contract,controls,feedback,*,teaching=(),grants=()):
         d=self.domain(NormalizationAssetResearch(self.w["normalization"],rule_format=fmt,asset_id=asset_id,asset_version=f.VERSION,
                       contract=contract,controls=controls,state_path=self.root/(asset_id+".db"),teaching=teaching,
@@ -303,6 +314,7 @@ class _Host:
         self.release_grants.add((cid,name,content_digest(pin)))
         result=self.co.accept_release(cid,name,self.owners[name],pin,domain)
         need(result["stages"][name]["phase"]=="release_accepted","stage_release")
+        self.after_owner_release(result["stages"][name]["task_id"],pin)
         return result
     def publish_parser(self,d,t,proof):
         native=d.rule_for_candidate(t["task_id"],t["result_refs"][0]);w=self.w["parser"]
@@ -323,7 +335,7 @@ class _Host:
         result=publish_module_terminal(self.state,d,self.w["taxonomy"],self.pub["taxonomy"],t["task_id"],
                                        authorize=lambda task,pin,proof:task["task_id"]==t["task_id"] and proof in task["evidence_refs"])
         need(result["reused"]==bool(old) and (old is None or result["registry_ref"]==old),"module_reuse")
-        self.module=result["registry_ref"];mod=self.reader.read(self.module)["content"]
+        self.module=result["registry_ref"];self.after_owner_release(t["task_id"],self.module);mod=self.reader.read(self.module)["content"]
         relations=[{"module_ref":ref(mod),"required":True}]
         ctraining=[{"upstream":training[0],"alias":f.ALIAS,"action_field":"action",
                     "expected":{"status":"matched","class_id":f.CLASS_ID,"module_relations":relations}},
@@ -336,7 +348,7 @@ class _Host:
         result=publish_class_terminal(self.state,c,self.w["taxonomy"],self.pub["taxonomy"],task["task_id"],
                                      authorize=lambda t,pin,proof:t["task_id"]==task["task_id"] and proof in t["evidence_refs"])
         need(result["reused"]==bool(oldcls) and (oldcls is None or result["registry_ref"]==oldcls),"class_reuse")
-        self.cls=result["registry_ref"];cls=self.reader.read(self.cls)["content"]
+        self.cls=result["registry_ref"];self.after_owner_release(task["task_id"],self.cls);cls=self.reader.read(self.cls)["content"]
         if old is None:self.report["authored_assets"] += [self.module,self.cls]
         else:self.report["reused_assets"] += [self.module,self.cls]
         # This non-runtime contract is an explicit source owner mapping plan,
@@ -381,9 +393,10 @@ class _Host:
         case.update(initial_source_rules_present=0,initial_outcome=first["outcome"],initial_registry_publications=self.reader.snapshot(),
                     bootstrap_native_not_learned=initial_pin["bundle_id"],status="research_started")
         self.record()
-        routes={n:self.route(n) for n in DOMAINS};deadline=timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS));self.case_deadline=deadline
+        routes={n:self.route(n) for n in DOMAINS};deadline=self.start_case_deadline();self.case_deadline=deadline
+        self.bind_case_origin(feedback,s.source,deadline)
         self.case_grants[content_digest(feedback)]=content_digest({"scope":self.scope,"source":s.source,"routes":routes,"deadline":deadline})
-        cid=self.co.create_case(feedback,case_limits=CASE_BUDGET,route_refs=routes,stage_limits=STAGE_LIMITS,deadline=deadline,synthetic_authorized=True)
+        cid=self.co.create_case(feedback,case_limits=self.case_budget(),route_refs=routes,stage_limits=self.stage_budget(),deadline=deadline,synthetic_authorized=True)
         pref,p=self.research_parser(s,rules,sample,cid)
         case["parser_ref"]=pref;case["status"]="parser_released";self.record()
         if not self.sems:self.author_normalization_assets(feedback)
@@ -437,9 +450,9 @@ class _Host:
         # and only after all independent owner/Rust gates.
         self.reconcile.activate(self.reader,self.bundles,pin,expected_bundle_id=initial_pin["bundle_id"],operation_id=uid())
         case["activated"]=True
-        before=len(self.peer_calls)
+        before=self.transport_count()
         with self.state.atomic() as db:ledger_before=db.execute("SELECT COUNT(*) FROM f04_call WHERE scope=?",(self.state.scope_key,)).fetchone()[0]
-        self.disabled=True
+        self.set_transport_disabled(True)
         try:
             replay=self.reconcile.replay(first["observation_id"],1,pin=pin,operation_id=uid())
             need(replay["outcome"]=="complete" and replay["attempt"]==2 and replay["pin"]==pin,"replay")
@@ -458,12 +471,12 @@ class _Host:
             with RuntimeFlow(self.root/"flow.db",self.root/"events",readonly.pin,eval_known) as known:
                 repeat=known.ingest(self.scope,s.source,uid(),0,s.wire(s.repeat))
                 verify_complete(repeat["observation_id"],known,s.repeat)
-            need(repeat["outcome"]=="complete" and repeat["pin"]==pin and len(self.peer_calls)==before,"known_repeat")
+            need(repeat["outcome"]=="complete" and repeat["pin"]==pin and self.transport_count()==before,"known_repeat")
             need(not self.reconcile.collect(s.source),"known_repeat_feedback")
             with self.state.atomic() as db:ledger_after=db.execute("SELECT COUNT(*) FROM f04_call WHERE scope=?",(self.state.scope_key,)).fetchone()[0]
             need(ledger_before==ledger_after,"known_repeat_ledger")
-            case.update(status="complete",replay_outcome=replay["outcome"],repeat_outcome=repeat["outcome"],repeat_script_calls=0,repeat_ledger_rows=0)
-        finally:self.disabled=False
+            case.update(status="complete",replay_outcome=replay["outcome"],repeat_outcome=repeat["outcome"],repeat_ledger_rows=0,**{self.repeat_call_field():0})
+        finally:self.set_transport_disabled(False)
         self.record()
 
 def run(binary,directory,*,synthetic_authorized=False):
