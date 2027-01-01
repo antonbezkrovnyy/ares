@@ -19,6 +19,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .contracts import MAX_WIRE_BYTES, canonical_json, content_digest, load_json
+from .decision_diagnostics import checked_diagnostic, checked_public_diagnostic
 
 VERSION = "ares.synthetic.research.trace/1"
 EXPLICIT_VERSION = "ares.synthetic.research.trace/2"
@@ -381,6 +382,13 @@ def _turn(name, row, sequence, *, scalable=False):
             and name in ("normalization","taxonomy") and out.get("receipt")=="not_applicable"
             and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
         _put(out,"local_rejection",_choice(row.get("local_rejection"),{"neighbor.proposal_rejected"}))
+    if (out.get("state")=="settled" and out["decision"].get("action")=="invalid"
+            and out["decision"].get("reason") in {"proposal.invalid_output","feedback.invalid_text"}
+            and out.get("receipt")=="not_applicable" and "decision_digest" in out
+            and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+        d = checked_public_diagnostic(row.get("decision_diagnostic"))
+        if d is not None:
+            out["decision_diagnostic"] = d
     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
         _put(out, key, _number(row.get(key)))
     for key in ("actual_cost", "estimated_max_cost"):
@@ -455,7 +463,10 @@ def analyze(name, turns, state=None):
                 own.setdefault("test", seq)
             elif "test" in own and tool == "stage" and data.get("staged") is True:
                 own.setdefault("stage", seq)
+    decision_failures = [{"sequence":r["sequence"], **r["decision_diagnostic"]}
+                         for r in turns if "decision_diagnostic" in r]
     return {
+        **({"decision_failures":decision_failures} if decision_failures else {}),
         "required_phases": list(basis), "verified_foundations": global_phase,
         "missing_foundations": [p for p in foundations if p not in global_phase],
         "slots": [{"slot": n, "verified": own,
@@ -844,6 +855,12 @@ class ResearchTrace:
                         row["receipt"] = "pending" if not effect else "unverified"
                     else:
                         row["receipt"] = "not_applicable"
+                    if not effect and a.get("action")=="invalid" and set(a)=={"action","reason","diagnostic"}:
+                        d=checked_diagnostic(a["diagnostic"])
+                        if d is not None:
+                            row["decision_diagnostic"]={k:d[k] for k in ("stage","category")}
+                            if self._key is not None:
+                                self._details.setdefault(cid,{})["decision_diagnostic"]=d
                     # Resolve a previously settled feedback binding attempt
                     # from the trusted private K05 resolution, before any F03
                     # invocation. No effect => no invocation/result IDs.
@@ -909,6 +926,9 @@ class ResearchTrace:
                 row.pop("mismatches", None)
                 row.pop("diagnostic_codes", None)
                 row.pop("local_rejection", None)
+                row.pop("decision_diagnostic", None)
+                if cid in self._details:
+                    self._details[cid].pop("decision_diagnostic",None)
                 row["receipt"] = "unverified"
             ordered.append((n, entry.get("created_at", ""), cid, row))
         pending = cp.get("pending") or {}

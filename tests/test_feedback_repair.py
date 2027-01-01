@@ -217,6 +217,7 @@ class FeedbackRepair(unittest.TestCase):
                 entry=h.calls()[0]
                 self.assertEqual(entry["state"],"settled")
                 _, stored=h.store._settled(entry,h.adm["task_ref"],h.route)
-                self.assertEqual(stored,{"action":"invalid","reason":"feedback.invalid_text"})
+                self.assertEqual(stored,{"action":"invalid","reason":"feedback.invalid_text",
+                    "diagnostic":{"stage":"feedback_text","category":"constraint_rejected","path":["decision","feedback"]}})
                 self.assertEqual(h.session.get_checkpoint(h.tid)["checkpoint"]["tool_calls"],0)
             finally:h.close()

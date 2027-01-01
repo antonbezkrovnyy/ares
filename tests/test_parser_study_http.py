@@ -18,7 +18,7 @@ from ares_core.parser_study import ROUTED, VALUE_GAP, run_http_study, study_case
 from ares_core.research_gateway import OpenAIResearchProvider, ResearchProviderConfig
 from ares_core.engine_types import EngineError
 from ares_core.study_metrics import manifest_digest, validate_case_result
-from ares_core.study_route import StudyRoute, _StudyHTTPProvider
+from ares_core.study_route import StudyRoute, _StudyHTTPProvider, _correctable_wire_rejection
 from ares_core.study_trace import decrypt_study_owner, validate_public_study_trace
 from test_parser_study import gap_policy, routed_policy, obs, tool, proposal, from_observed_samples
 
@@ -114,7 +114,7 @@ class HttpStudyTests(unittest.TestCase):
             self.assertEqual(send.call_count, 1)
             self.assertEqual(provider.attempts, 1)
 
-    def run_case(self, scenario, callback, unknown=False):
+    def run_case(self, scenario, callback, unknown=False, *, corrections=0, forbidden=()):
         from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.primitives import serialization
         private = rsa.generate_private_key(public_exponent=65537, key_size=3072)
@@ -129,7 +129,7 @@ class HttpStudyTests(unittest.TestCase):
             endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
             cfg = ResearchProviderConfig(endpoint, MODEL, "UNSET_MOCK_KEY", "customer_local", "customer",
                                          "USD", "1", "2", 10, True)
-            admission = ExperimentAdmission(ProviderPlan(1,120,138000,16384), 24, 131072, 4096, 120, 10, 0, OWNER_EVIDENCE)
+            admission = ExperimentAdmission(ProviderPlan(1,120,138000,16384), 24, 131072, 4096, 120, 10, corrections, OWNER_EVIDENCE)
             gate = RateGate()
             route = StudyRoute(config=cfg, admission=admission, allowed_endpoint=endpoint,
                 max_cost={"currency":"USD","amount":"1"}, max_call_cost={"currency":"USD","amount":"0.2"},
@@ -155,6 +155,13 @@ class HttpStudyTests(unittest.TestCase):
                 self.assertNotIn(row["raw"].split(" ")[0], exported)
             self.assertNotIn(KEY, exported)
             self.assertNotIn("UNTRUSTED_MOCK_BODY", exported)
+            for marker in forbidden:
+                self.assertNotIn(marker, exported)
+                # The rejected body must not survive in protected K05 state
+                # either, not merely disappear from the public projection.
+                import sqlite3
+                with sqlite3.connect(path/"research-private.db") as db:
+                    self.assertNotIn(marker, "\n".join(db.iterdump()))
             return result, public, owner
 
     def test_actual_http_correct_first_candidate_and_blind_peer_gate(self):
@@ -247,8 +254,150 @@ class HttpStudyTests(unittest.TestCase):
         self.assertNotIn("effect_digest", turn)
         self.assertEqual(result["case_result"]["usage"]["unsettled_calls"], 0)
 
+    def test_classified_wire_rejection_then_real_evidence_and_honest_defer(self):
+        marker = "invalid-wire-value-not-retained-90210"
+        failed_call_ids = []
+        def decide(view):
+            # Reproduce the observed foundations of the live failure, but not
+            # its unknown rejected response. This is a synthetic native/wire
+            # mistake (object where the strict schema requires pair array).
+            if not obs(view, "workspace"):
+                return tool("workspace")
+            if not obs(view, "probe", sample=0):
+                return tool("probe", sample=0)
+            if not obs(view, "search"):
+                return tool("search", mode="source")
+            prior, = obs(view, "search")["data"]["slots"]
+            if not obs(view, "get", slot=prior):
+                return tool("get", slot=prior)
+            if not obs(view, "read", slot=prior):
+                return tool("read", slot=prior)
+            invalid = [h for h in view["history"] if h["action"] == "invalid"]
+            if not invalid:
+                # Deliberately invalid proposal. No actual draft exists yet.
+                wire = from_observed_samples(obs(view,"read",slot=prior)["material"],
+                                               [obs(view,"probe",sample=0)["material"]])
+                wire["discriminators"] = {marker:"not-a-pair-array"}
+                return proposal(0, wire)
+            [bad] = invalid
+            if not failed_call_ids:
+                assert view["issue_code"] == "tool.invalid_arguments"
+                diagnostic = bad["diagnostic"]
+                assert diagnostic["stage"] == "decision_schema"
+                assert diagnostic["category"] == "invalid_type"
+                assert diagnostic["path"][-1] == "discriminators"
+                assert "observation" not in bad and "hypothesis" not in bad
+                failed_call_ids.append(bad["call_id"])
+                return tool("workspace")
+            assert obs(view,"workspace")["data"]["draft_slots"] == []
+            # No mandatory repair or feedback. A legitimate fresh observation
+            # establishes the incumbent match; the owner's existing blind
+            # proof must independently agree before scoring abstention.
+            if not obs(view, "run", target="catalog", slot=prior):
+                return tool("run", target="catalog", slot=prior, sample=0)
+            assert obs(view,"run",target="catalog",slot=prior)["data"]["outcome"] == "unique_match"
+            if not obs(view, "inspect_format"):
+                return tool("inspect_format",codec="ordered-kv")
+            assert obs(view,"inspect_format")["data"]["supported"]
+            return {"action":"defer","reason":"unsupported_format"}
+
+        result, public, _owner = self.run_case(VALUE_GAP, decide, corrections=1, forbidden=(marker,))
+        case = result["case_result"]
+        self.assertEqual((case["status"], result["state"]), ("abstained","WAIT_INPUT"), result)
+        self.assertTrue(case["proof"]["blind_passed"])
+        self.assertIsNone(result["new_release"])
+        rows = public["tasks"][0]["turns"]
+        [bad] = [r for r in rows if r["decision"]["action"]=="invalid"]
+        self.assertEqual(bad["call_id"],failed_call_ids[0])
+        self.assertEqual((bad["state"],bad["receipt"]),("settled","not_applicable"))
+        self.assertEqual(bad["decision_diagnostic"],{"stage":"decision_schema","category":"invalid_type"})
+        self.assertNotIn("path",bad["decision_diagnostic"])
+        self.assertNotIn("effect_digest",bad)
+        self.assertNotIn("result_digest",bad)
+        self.assertNotIn("invocation_id",bad)
+        self.assertEqual(len({r["call_id"] for r in rows}),len(rows))
+        self.assertEqual(len({r["step_id"] for r in rows}),len(rows))
+        self.assertEqual(case["usage"]["settled_calls"],len(rows))
+        self.assertEqual(case["usage"]["actual_input_tokens"],len(rows)*64)
+        self.assertEqual(case["usage"]["actual_output_tokens"],len(rows)*32)
+        self.assertEqual(case["usage"]["unsettled_calls"],0)
+        self.assertTrue(all(r["state"]=="settled" for r in rows))
+
+    def test_native_constraint_rejection_then_actual_validation_and_feedback(self):
+        # A syntactically valid wire still cannot express captured-value
+        # discrimination in ordered-kv. A fresh corrected hypothesis must go
+        # through the actual native checks; feedback is grounded in that
+        # validation, not in the malformed proposal.
+        marker="unretained-invalid-native-selector"
+        corrected=[]
+        def decide(view):
+            action=gap_policy(view, report=True)
+            if action["action"]=="propose":
+                invalid=[h for h in view["history"] if h["action"]=="invalid"]
+                if not invalid:
+                    action["rule"]["discriminators"]=[{"key":"family","value":marker}]
+                else:
+                    [bad]=invalid
+                    assert bad["diagnostic"]["stage"]=="proposal_materialize"
+                    assert "observation" not in bad and "hypothesis" not in bad
+                    assert view["issue_code"]=="tool.invalid_arguments"
+                    corrected.append(bad["call_id"])
+            return action
+        result,public,owner=self.run_case(VALUE_GAP,decide,corrections=1,forbidden=(marker,))
+        self.assertEqual(result["case_result"]["status"],"abstained",result)
+        self.assertIsNone(result["new_release"])
+        self.assertTrue(owner["explicit_feedback"])
+        rows=public["tasks"][0]["turns"]
+        [bad]=[r for r in rows if r["decision"]["action"]=="invalid"]
+        self.assertEqual(corrected,[bad["call_id"]])
+        self.assertEqual(bad["decision_diagnostic"],{"stage":"proposal_materialize","category":"constraint_rejected"})
+        self.assertNotIn("invocation_id",bad)
+        self.assertTrue(any(r.get("summary",{}).get("overlap_controls",0)>0 and r["receipt"]=="success" for r in rows))
+        self.assertTrue(any(r["decision"].get("tool_id")=="parser.report_feedback" and r["receipt"]=="success" for r in rows))
+        self.assertEqual(result["case_result"]["usage"]["settled_calls"],len(rows))
+
+    def test_correctable_wire_respects_zero_and_one_correction_caps(self):
+        # Matching registered tool, but invalid bounded argument: no F03
+        # invocation. Keep sabotaging the response to prove finite stop.
+        for corrections in (0, 1):
+            with self.subTest(corrections=corrections):
+                result, public, _ = self.run_case(VALUE_GAP,
+                    lambda _v: tool("probe",sample="not-integer"),corrections=corrections)
+                self.assertEqual((result["state"],result["http_attempts"]),("BLOCKED",1+corrections))
+                self.assertEqual(result["case_result"]["usage"]["settled_calls"],1+corrections)
+                rows=public["tasks"][0]["turns"]
+                self.assertTrue(all(r["decision"]["action"]=="invalid" and r["receipt"]=="not_applicable" for r in rows))
+                self.assertTrue(all("invocation_id" not in r for r in rows))
+                self.assertIsNone(result["new_release"])
+
+    def test_unoffered_action_and_unbound_finish_do_not_spend_correction(self):
+        for callback in (lambda _v: tool("publish",slot=0),
+                         lambda _v: {"action":"finish","slot":0}):
+            with self.subTest(callback=callback):
+                result, public, _ = self.run_case(VALUE_GAP,callback,corrections=1)
+                self.assertEqual((result["state"],result["http_attempts"]),("BLOCKED",1))
+                self.assertIsNone(result["new_release"])
+                self.assertEqual(result["case_result"]["usage"]["settled_calls"],1)
+                self.assertNotIn("invocation_id",public["tasks"][0]["turns"][0])
+
+    def test_historical_and_untrusted_classifications_are_not_correctable(self):
+        base={"action":"invalid","reason":"proposal.invalid_output"}
+        self.assertFalse(_correctable_wire_rejection(base))
+        for diag in ({"stage":"response","category":"invalid_json","path":["not-a-schema-token"]},
+                     {"stage":"feedback_text","category":"invalid_value","path":["feedback"]},
+                     {"stage":"decision_schema","category":"unsupported_call","path":["decision","tool_id"]},
+                     {"stage":"decision_schema","category":"invalid_choice","path":["decision","action"]},
+                     {"stage":"response","category":"constraint_rejected","path":["decision"]},
+                     {"stage":"tool_arguments","category":"invalid_type","path":["decision","rule"]},
+                     {"stage":"proposal_materialize","category":"invalid_type","path":["decision","rule"]}):
+            self.assertFalse(_correctable_wire_rejection({**base,"diagnostic":diag}))
+        self.assertFalse(_correctable_wire_rejection({**base,"reason":"feedback.invalid_text",
+                             "diagnostic":{"stage":"decision_schema","category":"invalid_type","path":["rule"]}}))
+        self.assertTrue(_correctable_wire_rejection({**base,"diagnostic":{
+            "stage":"decision_schema","category":"invalid_type","path":["decision","rule","$field","action"]}}))
+
     def test_uncertain_http_not_retried_and_final_accounting_unknown(self):
-        result, _public, _owner = self.run_case(ROUTED, routed_policy, unknown=True)
+        result, _public, _owner = self.run_case(ROUTED, routed_policy, unknown=True, corrections=1)
         self.assertEqual((result["case_result"]["status"], result["http_attempts"], result["state"]),
                          ("unknown", 1, "WAIT_RETRY"), result)
         self.assertIsNone(result["case_result"]["usage"]["actual_input_tokens"])

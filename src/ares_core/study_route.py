@@ -216,13 +216,55 @@ class _StudyBridge(ResearchBridge):
         return replace(request, deadline=deadline), admission_id
 
     def _resolve_current(self, entry, ctx):
-        # A malformed/denied settled wire is a charged stop, not a free retry.
-        # Ordinary tool NoEffect/negative validation observations can guide a
-        # fresh hypothesis without weakening F03 repeated mutation protection.
+        # Keep policy failures, rejected owner bindings and invalid finishes
+        # conservative. Only a *classified*, settled provider-wire rejection
+        # with no executable decision may use the already admitted F03
+        # correction allowance. The parent verifies task/route/step, current
+        # authority and protected result digest, and commits the no-effect
+        # resolution before returning {}. Never repeat the provider handoff.
         decision = super()._resolve_current(entry, ctx)
         if isinstance(decision, dict) and not decision:
+            binding, action = self.store._settled(entry, self.task, self.route)
+            if ((binding["call"], binding["step"]) != (ctx.call_id, ctx.step_id) or
+                    self.store._resolution(ctx.call_id) != {}):
+                raise EngineError("integrity.failed")
+            if (entry.get("accounting_status") == "confirmed" and
+                    _correctable_wire_rejection(action)):
+                # Return the invalid decision to AgentEngine, rather than
+                # throwing above its correction handler. F03 alone persists
+                # the invalid count, clears pending, enforces its immutable
+                # correction/call caps and allocates a NEW call/step if allowed.
+                return decision
             raise EngineError("tool.invalid_arguments")
         return decision
+
+
+def _correctable_wire_rejection(action):
+    """Closed transport/schema failure, not rejection of owner authority.
+
+    The diagnostic is a trusted local classifier, never model-supplied fields.
+    This predicate alone does NOT establish settlement/no effect. The caller
+    must verify the exact current settled entry and committed empty resolution.
+    Historical unclassified decisions deliberately remain non-correctable.
+    """
+    if (type(action) is not dict or set(action) != {"action", "reason", "diagnostic"} or
+            action["action"] != "invalid" or action["reason"] != "proposal.invalid_output"):
+        return False
+    from .decision_diagnostics import checked_diagnostic
+    diagnostic = checked_diagnostic(action["diagnostic"])
+    if diagnostic is None or diagnostic["category"] == "unsupported_call":
+        return False
+    stage, category, path = (diagnostic[k] for k in ("stage", "category", "path"))
+    if stage == "response":
+        return category in {"invalid_shape", "invalid_type", "invalid_json"}
+    if stage == "proposal_materialize":
+        return category == "constraint_rejected" and path in (["decision","rule"], ["decision","requested"])
+    if stage == "tool_arguments":
+        return path[:2] == ["decision", "args"]
+    # Direct invalid/missing selector of an action or tool is not authority to
+    # invoke it. A nested rule field named "action" is not a tool selector.
+    return (stage == "decision_schema" and path[:1] == ["decision"] and
+            path[:2] not in (["decision","action"], ["decision","tool_id"]))
 
 
 class StudyHost:

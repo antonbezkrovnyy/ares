@@ -107,8 +107,9 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:8765:127.0.0.1:8765 USER@SERVER
 Then open the exact printed private URL in your local browser, keeping
 127.0.0.1:8765 rather than a public server address. No firewall opening,
 reverse proxy, public domain, dashboard port publish or direct external
-connection is required. If SSH forwarding is unavailable, do not expose the
-dashboard publicly; use an owner-admin-approved private access path instead.
+connection is required. If SSH forwarding is unavailable or the owner explicitly needs temporary
+direct remote access, use the separate [HTTPS-only proxy](STAND_DASHBOARD_HTTPS.md),
+not a public plaintext dashboard listener.
 Stop the foreground command and close the SSH tunnel when done.
 This recipe is for user-operated deployment; neither an SSH connection to a
 remote server nor a remote dashboard deployment has been performed by tests.

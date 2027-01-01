@@ -34,6 +34,7 @@ from .normalization_asset_wire import (ASSET_FORMATS, TASK_KIND as _ASSET_TASK_K
 from . import parser_asset_wire as _parser_asset
 from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
 from .tool_rejection import is_public_tool_rejection
+from .decision_diagnostics import invalid as _invalid_decision, schema_failure
 
 _SYSTEM = """You are the owner-domain researcher in one ongoing ARES research task. Choose exactly one
 next action in the supplied JSON schema; no prose, hidden reasoning or markdown. History is your own
@@ -76,7 +77,13 @@ Feedback is optional, never proof of candidate validity. Use the ordinary gap/re
 for an actual upstream interface gap when supported; a registered interface with a missing observed
 value or unknown enum is not necessarily such a gap. If a feedback binding is locally rejected
 and another decision is explicitly available, use the finite local_rejection reason to change the
-binding/evidence or defer; no unchanged retry. Never report a task's missing answer as a fact."""
+binding/evidence or defer; no unchanged retry. If a previous charged action is invalid and a new
+decision is offered with issue_code=tool.invalid_arguments, the invalid action did NOT execute or
+bind a draft. Use the finite diagnostic.stage/category/path (when present) and the supplied schema
+to choose a new valid decision. Do not repeat the malformed request, infer a tool receipt, or
+invent evidence from the rejection. A valid next decision may be an observation, a corrected
+authorable proposal, or defer; do not force a proposal if the native grammar cannot express the
+observed distinction. Never report a task's missing answer as a fact."""
 _TOOL_HELP = {
     "profile_get": "Read the exact released source-binding profile and authorized independent definitions.",
     "profile_check": "Run independent frozen controls on the exact published profile lowering. Do not assume a successful receipt passed.",
@@ -433,21 +440,32 @@ def _materialize_research(authoring,wire):
 
 def _action(raw, env, *, native_allowed=False):
     """Validate the provider decision before retaining any output. Invalid output is never echoed."""
+    stage, path = "decision_schema", ("decision",)
     try:
-        require(type(raw) is dict and len(canonical_json(raw)) <= MAX_RESULT_BYTES, "schema.invalid")
+        if type(raw) is not dict:
+            return _invalid_decision(stage, "invalid_type", path)
+        if len(canonical_json(raw)) > MAX_RESULT_BYTES:
+            return _invalid_decision(stage, "invalid_length", path)
         a = copy.deepcopy(raw)
         original = None
         if (native_allowed and a.get("action") == "propose" and type(a.get("rule")) is dict
                 and "format" in a["rule"]):
             original = a["rule"]
+            stage, path = "proposal_materialize", ("decision","rule")
             a["rule"] = _script_rule(original, env)
-        require(Draft202012Validator(research_response_schema(env)).is_valid({"decision": a}), "schema.invalid")
+        stage, path = "decision_schema", ("decision",)
+        schema = research_response_schema(env)
+        if not Draft202012Validator(schema).is_valid({"decision": a}):
+            return schema_failure(schema,a)
         if a["action"] == "propose":
-            require(type(a["args"].get("slot")) is int and 0 <= a["args"]["slot"] <= 7, "schema.invalid")
+            if type(a["args"].get("slot")) is not int or not 0 <= a["args"]["slot"] <= 7:
+                return _invalid_decision("tool_arguments","out_of_range",("decision","args","slot"))
+            stage, path = "proposal_materialize", ("decision","rule")
             data = _materialize_research(env["authoring"],a["rule"])
             a["rule"] = data["rule"]
             require(original is None or original == a["rule"], "policy.denied")
         elif a["action"] == "propose_requirement":
+            stage, path = "proposal_materialize", ("decision","requested")
             from .neighbor_requirements import capabilities
             a["requested"]=capabilities(env["view"]["domain"],a["requested"])
         elif a["action"] == "report_feedback":
@@ -459,10 +477,11 @@ def _action(raw, env, *, native_allowed=False):
                 a["feedback"] = validate_feedback_text(a["feedback"])
             except FeedbackError as exc:
                 # Discard the rejected text before the protected turn store.
-                return {"action": "invalid", "reason": feedback_rejection(exc)}
+                return _invalid_decision("feedback_text","constraint_rejected",("decision","feedback"),
+                                         reason=feedback_rejection(exc))
         return a
     except Exception:
-        return {"action": "invalid", "reason": "proposal.invalid_output"}
+        return _invalid_decision(stage,"constraint_rejected",path)
 
 
 @dataclass(frozen=True)
@@ -584,22 +603,32 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
             cost = cfg.cost(tin, tout)
             # A refusal, malformed candidate or incomplete generation WITH trusted usage
             # settles the original request. No implicit retries or alternate provider.
-            a = {"action": "invalid", "reason": "proposal.invalid_output"}
+            a = _invalid_decision("response","invalid_shape",("choices",))
             if (tin > request.estimated_input_tokens or tout > request.estimated_output_tokens or
                     Decimal(cost["amount"]) > Decimal(request.estimated_max_cost["amount"])):
                 a = {"action": "stop", "reason": "proposal.budget_overrun"}
             else:
+                # Only trusted model/usage passed above. Force closed diagnostics
+                # instead of retaining partial JSON, provider text or exception messages.
                 try:
                     choices = reply["choices"]
                     require(type(choices) is list and len(choices) == 1, "schema.invalid")
-                    choice, msg = choices[0], choices[0]["message"]
+                    choice = choices[0]
+                    a = _invalid_decision("response","invalid_shape",("choices","$item","message"))
+                    msg = choice["message"]
+                    require(type(msg) is dict, "schema.invalid")
                     if msg.get("refusal"):
                         a = {"action": "stop", "reason": "proposal.refused"}
                     elif choice["finish_reason"] != "stop":
                         a = {"action": "stop", "reason": "proposal.incomplete"}
                     else:
+                        a = _invalid_decision("response","unsupported_call",("choices","$item","message"))
                         require(not (msg.get("tool_calls") or msg.get("function_call")), "schema.invalid")
+                        a = _invalid_decision("response","invalid_type",("choices","$item","message","content"))
+                        require(type(msg.get("content")) is str, "schema.invalid")
+                        a = _invalid_decision("response","invalid_json",("choices","$item","message","content"))
                         envelope = load_json(msg["content"])
+                        a = _invalid_decision("response","invalid_shape",("decision",))
                         require(type(envelope) is dict and set(envelope) == {"decision"}, "schema.invalid")
                         a = _action(envelope["decision"], env)
                 except Exception:
