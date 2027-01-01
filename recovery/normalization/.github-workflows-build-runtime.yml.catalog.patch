@@ -1,0 +1,10 @@
+--- a/.github/workflows/build-runtime.yml
++++ b/.github/workflows/build-runtime.yml
+@@ -6,6 +6,7 @@
+     branches: [main]
+     paths:
+       - 'runtime/**'
++      - 'src/ares_core/normalization_primitives.json'
+       - 'schemas/f05/fixtures/**'
+       - 'schemas/f07/fixtures/**'
+       - '.github/workflows/build-runtime.yml'
