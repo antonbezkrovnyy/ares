@@ -164,8 +164,15 @@ class StandResearch:
         if r["kind"] == "rule":
             trusted = self._trusted("owner_controls")
             if r["domain"] == "parser":
+                if rec["content"].get("format")=="ares.parser/1.1.0":
+                    from .parser_graph_controls import graph_publication_gate
+                    return graph_publication_gate(ctx,trusted_controls=trusted,trusted_teaching=self._trusted("owner_parser_teaching"))
                 return parser_publication_gate(ctx, trusted_controls=trusted)
             return verify_staged(ctx, trusted_controls=trusted)
+        if r["kind"]=="component" and r["domain"]=="parser" and rec["content"].get("format")=="ares.parser.component/1.0.0":
+            from .parser_component_controls import component_publication_gate
+            return component_publication_gate(ctx,trusted_controls=self._trusted("owner_controls"),
+                                              trusted_teaching=self._trusted("owner_parser_teaching"))
         if rec["content"].get("format") == "ares.taxonomy.module/1.0.0":
             from .downstream_module_catalog import verify_module_definition
             return verify_module_definition(ctx,trusted_controls=self._trusted("owner_module_controls"))
@@ -480,6 +487,90 @@ class StandResearch:
             c["parser_release"]=binding["registry_ref"];self._save(c)
         return self.status(cid)
 
+    def _owner_parser_asset(self,body,digest,*,graph):
+        """Explicit protected first-release import, no model or task success claim."""
+        from .domains.parser_graph import COMPONENT_FORMAT, GRAPH_FORMAT, component_definition_shape, parser_graph_limits
+        from .domains.rules import parser_shape
+        from .parser_graph_knowledge import (component_children,graph_roots,graph_limits,
+                                             resolve_components,direct_component_pins)
+        from .parser_component_controls import freeze_component_doc,disjoint_component_docs
+        from .parser_graph_controls import freeze_graph_doc,disjoint_docs,target_for
+        doc=_document(body,digest);_keys(doc,"scope source operator_id asset dependencies teaching controls")
+        _need((doc["scope"],doc["source"],doc["operator_id"])==(self.scope,self.stand.source,self.stand.operator_id),"catalog_scope")
+        asset,teaching,controls,deps=(doc[k] for k in ("asset","teaching","controls","dependencies"))
+        _need(type(deps) is list and len(deps)==len(set(map(_json,deps))) and len(deps)<=32,"parser_asset_dependencies")
+        if graph:
+            _need(asset["format"]==GRAPH_FORMAT and asset["source"]==self.stand.source,"parser_asset_format")
+            parser_shape(asset);limits=parser_graph_limits(asset);target=target_for(asset); roots=graph_roots(asset)
+            freeze_graph_doc(teaching,scope=self.scope,target=target,teaching=True)
+            freeze_graph_doc(controls,scope=self.scope,target=target);disjoint_docs(teaching,controls)
+            kind="rule"
+        else:
+            _need(asset["format"]==COMPONENT_FORMAT,"parser_asset_format")
+            limits=graph_limits(controls["limits"]);component_definition_shape(asset,limits)
+            target={k:asset[k] for k in ("id","version","kind")};roots=component_children(asset)
+            freeze_component_doc(teaching,scope=self.scope,target=target,limits=limits,teaching=True)
+            freeze_component_doc(controls,scope=self.scope,target=target,limits=limits);disjoint_component_docs(teaching,controls)
+            kind="component"
+        records={};visiting=set()
+        def read(pin):
+            key=_json(pin)
+            if key in records:return
+            _need(pin["scope"]==self.scope and pin["domain"]=="parser" and pin["kind"]=="component" and
+                  key not in visiting and len(visiting)+len(records)<limits.max_components,"parser_asset_dependencies")
+            _need(self.reader.head("component",pin["id"],domain="parser")==pin,"parser_asset_stale")
+            rec=self.reader.read(pin);_need(rec["ref"]==pin,"parser_asset_dependencies")
+            visiting.add(key)
+            for child in rec["dependencies"]:read(child)
+            visiting.remove(key);records[key]=rec
+        for pin in deps:read(pin)
+        material=list(records.values())
+        _need(sorted(deps,key=_json)==direct_component_pins(roots,material,self.scope),"parser_asset_dependencies")
+        resolve_components(material,roots,limits=limits,scope=self.scope,exact=True)
+        writer=self._actor("parser","researcher");pub=self._actor("parser","publisher")
+        proofs=[]
+        for value,evidence_kind,purpose in ((controls,"controls","owner_controls"),(teaching,"research","owner_parser_teaching")):
+            key=content_digest(value)
+            proof=writer.record_evidence("parser-owner."+key,kind=evidence_kind,content=value,operation_id="freeze-parser-owner."+key)
+            self._trust(proof,purpose);proofs.append(proof)
+        pin=writer.stage(kind=kind,id=asset["id"],version=asset["version"],title=asset["id"],
+            description="Explicit protected owner Parser asset",tags=sorted({self.stand.source,"parser"}),
+            content=asset,dependencies=deps,evidence=proofs,operation_id="stage-parser-owner."+digest)
+        head=writer.head(kind,pin["id"])
+        _need(head is None or head==pin,"catalog_upgrade_requires_reconcile")
+        pub.publish(pin,expected_head=None,operation_id="publish-parser-owner."+pin["digest"])
+        return {"published":pin,"validation":"independent_parser_graph" if graph else "independent_parser_component",
+                "model_calls":0,"activated":False}
+
+    def publish_parser_component(self,body,digest):
+        return self._owner_parser_asset(body,digest,graph=False)
+
+    def publish_parser_graph(self,body,digest):
+        return self._owner_parser_asset(body,digest,graph=True)
+
+    def publish_graph_task(self,domain,task_id,*,authorize,approved_controls_digest,approved_teaching_digest):
+        """Explicit dedicated graph terminal publication and exact K06 binding."""
+        from .parser_graph_research import GraphParserResearchDomain,publish_graph_terminal
+        from .knowledge_registry import to_version_ref
+        _need(type(domain) is GraphParserResearchDomain and domain.scope==self.scope and callable(authorize),"graph_task")
+        binding=self.stand.reconciler.task_binding(task_id)
+        _need(binding["owner_domain"]=="parser" and binding["source"]==self.stand.source,"graph_task")
+        writer=self._actor("parser","researcher");pub=self._actor("parser","publisher")
+        for proof,digest,purpose in ((domain.controls_ref,approved_controls_digest,"owner_controls"),
+                                    (domain.teaching_ref,approved_teaching_digest,"owner_parser_teaching")):
+            _need(proof["scope"]==self.scope and content_digest(writer.read_evidence(proof)["content"])==digest,
+                  "approved_document_mismatch")
+            self._trust(proof,purpose)
+        published=publish_graph_terminal(self.stand.session,domain,writer,pub,task_id,authorize=authorize,
+                                        expected_head=domain.expected_head)
+        pin=published["registry_ref"]
+        def exact(tid,candidate):
+            _need(tid==task_id and writer.resolve_version(candidate)==pin and
+                  candidate==to_version_ref(pin,published=candidate["entity"]["kind"]=="release"),"graph_task")
+            return writer.read(pin)["content"]
+        self.stand.reconciler.bind_publication(task_id,writer,pin,read_validated_rule=exact)
+        return published
+
     def publish_module(self,body,digest):
         """Owner-authored independent module definition and typed controls."""
         from .domains.rules import module_definition_shape
@@ -720,6 +811,8 @@ def main(argv=None):
     q.add_argument("--allow-synthetic-model-material",action="store_true")
     q=subs.add_parser("publish-catalog");approve(q,"catalog")
     q=subs.add_parser("publish-module");approve(q,"module")
+    for command in ("publish-parser-component","publish-parser-graph"):
+        q=subs.add_parser(command);approve(q,"asset")
     for command in ("status","run","publish-parser","publish-descendant","assemble","activate","replay"):
         q=subs.add_parser(command);q.add_argument("--case-id",required=True)
         if command=="run":
@@ -740,6 +833,12 @@ def main(argv=None):
                                    model_material_authorized=a.allow_synthetic_model_material)
             elif cmd=="publish-catalog":result=svc.publish_catalog(_read(a.catalog),a.catalog_sha256)
             elif cmd=="publish-module":result=svc.publish_module(_read(a.module),a.module_sha256)
+            elif cmd in {"publish-parser-component","publish-parser-graph"}:
+                # The owner asset document contains protected teaching/control
+                # examples: same explicit private-file policy as the stand.
+                fd=_owned_file(a.asset,writable=False)
+                with os.fdopen(fd,"rb") as f:body=f.read(2*1024*1024+1)
+                result=getattr(svc,cmd.replace("-","_"))(body,a.asset_sha256)
             elif cmd=="run":
                 async def execute():
                     client=None

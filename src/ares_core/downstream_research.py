@@ -122,12 +122,12 @@ def _parser_for(owner, upstream_record, resolve):
     return p
 
 
-def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, visible_fields=()):
+def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, visible_fields=(), parser_components=None):
     flags = {k: [] for k in CLASSES}
     failures = []
     candidate_notes, control_notes = [], set()
     try:
-        view = candidate_view(owner, rule, upstream, parser, cat)
+        view = candidate_view(owner, rule, upstream, parser, cat, parser_components=parser_components)
     except (DomainError, ValueError, KeyError, TypeError):
         view = None
         if diagnostics is not None:
@@ -158,10 +158,10 @@ def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, vis
             "validator": PUB_GATE_MULTI if is_v11(cat) else PUB_GATE, "failed_cases": failures}
 
 
-def _training_report(owner, rule, upstream, parser, cat, training, *, visible_fields=()):
+def _training_report(owner, rule, upstream, parser, cat, training, *, visible_fields=(), parser_components=None):
     """Separate observation applicability; NOT the frozen validation verdict."""
     try:
-        view=candidate_view(owner,rule,upstream,parser,cat)
+        view=candidate_view(owner,rule,upstream,parser,cat,parser_components=parser_components)
         notes=[]
     except DomainError:
         view=None
@@ -228,13 +228,18 @@ def verify_staged(ctx, *, trusted_controls):
                 "examples.pins")
         upstream_record = next(d for d in deps if d["ref"] == data["upstream_ref"])
         up = upstream_record["content"]
-        parser = _parser_for(owner, upstream_record, lambda r: next(
-            x for x in ctx["dependency_closure"] if x["ref"] == r))["content"]
+        resolve=lambda r: next(x for x in ctx["dependency_closure"] if x["ref"] == r)
+        parser_record = _parser_for(owner, upstream_record, resolve)
+        parser=parser_record["content"]
+        components = None
+        if parser.get("format")=="ares.parser/1.1.0":
+            from .parser_graph_knowledge import resolve_graph_release
+            _,components=resolve_graph_release(parser_record,resolve,scope=scope)
         cat = check_catalog(owner, [d for d in deps if d["ref"] in data["catalog_refs"]])
         require(multi == is_v11(cat), "catalog.format")
         check_samples(owner, data["training"], data["frozen"], data["upstream_ref"], up, parser, catalog=cat)
         native_candidate(owner, rule, pin["id"], pin["version"], up, parser)
-        report = _report(owner, rule, up, parser, cat, data["frozen"])
+        report = _report(owner, rule, up, parser, cat, data["frozen"], parser_components=components)
         checks.update({k: report[k] for k in CLASSES})
         # Full closure can require consumer reissue. K04 cannot authorize that.
         regression = not ctx["impacted"]
@@ -259,7 +264,7 @@ def verify_staged(ctx, *, trusted_controls):
                                doc["catalog_refs"] == data["catalog_refs"])
                 if regression:
                     check_samples(owner, doc["training"], doc["frozen"], data["upstream_ref"], up, parser, catalog=cat)
-                    regression &= _report(owner, rule, up, parser, cat, doc["frozen"])["passed"]
+                    regression &= _report(owner, rule, up, parser, cat, doc["frozen"], parser_components=components)["passed"]
         checks["regression"] = bool(regression)
     except (DomainError, KeyError, ContractError, TypeError, ValueError, StopIteration):
         pass
@@ -404,6 +409,21 @@ class DownstreamResearchDomain:
     def _resources(self):
         up = self._session.read(self._upref)
         p = _parser_for(self.owner, up, self._session.read)
+        components=None
+        if p["content"].get("format")=="ares.parser/1.1.0":
+            from .parser_graph_knowledge import resolve_graph_release
+            def current(pin):
+                require(self._session.head(pin["kind"],pin["id"],domain=pin["domain"])==pin,"dependency.graph_stale")
+                return self._session.read(pin)
+            require(self._session.head("rule",p["ref"]["id"],domain="parser")==p["ref"],"dependency.graph_stale")
+            try:
+                _,components=resolve_graph_release(p,current,scope=self.scope)
+            except (ValueError,KeyError,TypeError,RecursionError):
+                raise DomainError("dependency.graph_closure") from None
+        # Owner-only immutable closure, never included in catalog/material/tools.
+        if hasattr(self,"_parser_components"):
+            require(self._parser_components==components,"dependency.graph_changed")
+        self._parser_components=components
         cat = check_catalog(self.owner, [self._session.read(r) for r in self._catrefs])
         if self.owner == "taxonomy":
             from .semantic_class import check_source_binding
@@ -439,7 +459,7 @@ class DownstreamResearchDomain:
         if not self._dependencies_match(candidate):
             return None
         native_candidate(self.owner, candidate["content"], self.rule_id, self.version, up, p)
-        if _report(self.owner, candidate["content"], up, p, cat, self._frozen)["passed"]:
+        if _report(self.owner, candidate["content"], up, p, cat, self._frozen, parser_components=self._parser_components)["passed"]:
             return to_version_ref(pin, published=True)
         return None
 
@@ -747,12 +767,12 @@ class DownstreamResearchDomain:
             native_candidate(self.owner, rule, self.rule_id, self.version, up, p)
             if tool == "preview":
                 visible=catalog_visible_fields(self.owner,cat) if self._material else ()
-                data,feedback,notes=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=visible)
+                data,feedback,notes=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=visible,parser_components=self._parser_components)
                 return self._receipt(call,d,data,material={"training_feedback":feedback,"candidate_diagnostics":notes})
             diagnostics = {} if tool == "test" and self._material else None
             fields = catalog_visible_fields(self.owner, cat) if diagnostics is not None else ()
             report = _report(self.owner, rule, up, p, cat, self._frozen,
-                             diagnostics=diagnostics, visible_fields=fields)
+                             diagnostics=diagnostics, visible_fields=fields, parser_components=self._parser_components)
             report_ref = _fref(self.scope, "validation_report",
                                {"report": report, "target": self.goal_criteria, "inputs": self.task_inputs})
             if tool == "test":
@@ -760,7 +780,7 @@ class DownstreamResearchDomain:
                 # The same immutable frozen verdict/proof remains authoritative
                 # for staging. Report actual teaching applicability separately;
                 # a passed frozen suite never implies the present observation fits.
-                train,feedback,_=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=fields)
+                train,feedback,_=_training_report(self.owner,rule,up,p,cat,self._training,visible_fields=fields,parser_components=self._parser_components)
                 material={**(diagnostics or {}),"validation_scope":"frozen_controls",
                           "training_feedback":[{"sample":x["sample"],"accepted":x["accepted"],
                               "observation_assessment":x["observation_assessment"]} for x in feedback]}
@@ -865,7 +885,7 @@ class DownstreamResearchDomain:
                     require(self._controls in rec["evidence"] and any(self._vault.get(
                         task["task_id"], f"stage.{i}") == pin for i in range(8)), "candidate.unbound")
                 native_candidate(self.owner, rec["content"], self.rule_id, self.version, up, p)
-                report = _report(self.owner, rec["content"], up, p, cat, self._frozen)
+                report = _report(self.owner, rec["content"], up, p, cat, self._frozen, parser_components=self._parser_components)
                 proof = {"candidate": candidate_ref, "validator": self.descriptor.validator_ref,
                          "suite": self._controls, "inputs": self.task_inputs, "report": report}
                 pin_report = _fref(self.scope, "validation_report", proof)

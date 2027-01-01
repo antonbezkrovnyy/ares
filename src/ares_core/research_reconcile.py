@@ -274,7 +274,8 @@ class ResearchReconciler:
         # K04 drafts *are* K01 candidate identities. Equal native instructions
         # alone cannot substitute different evidence, catalog pins or metadata.
         # Initial K03 drafts live in the independent Parser owner store.
-        if task["owner_domain"] != "parser" or candidate["entity"]["kind"] == "release":
+        if (task["owner_domain"] != "parser" or native.get("format") == "ares.parser/1.1.0"
+                or candidate["entity"]["kind"] == "release"):
             published = candidate["entity"]["kind"] == "release"
             _check(candidate == to_version_ref(r, published=published), "feedback.candidate_mismatch")
         release = to_version_ref(r, published=True)
@@ -310,6 +311,9 @@ class ResearchReconciler:
                and selected["kind"] == "rule", "feedback.unverified_release")
         rec = writer.read(selected) if terminal["entity"]["kind"] == "release" else writer.read_candidate(selected)
         _check(rec["ref"] == selected and rec.get("evidence"), "feedback.unverified_release")
+        # Graph assets require their dedicated owner terminal validator and
+        # explicit approved teaching/control publication, then exact binding.
+        _check(rec["content"].get("format") != "ares.parser/1.1.0", "feedback.graph_terminal_owner_required")
         # Check ownership of the business task *before* invoking a separate publisher.
         with self.session.atomic() as db:
             member = db.execute("SELECT feedback FROM k06_work WHERE scope=? AND task=?", (self.key, task_id)).fetchone()
@@ -571,6 +575,8 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
     The baseline may be an existing F07 bundle; its controls cannot be dropped.
     Caller freezes the independent full suite *before* admission. No activation.
     """
+    from .normalization_chain import CHAIN_RULE_FORMAT,CHAIN_PROFILE_FORMAT
+    from .normalization_knowledge import lower_profile
     _check(isinstance(releases, (tuple, list)) and 0 < len(releases) <= 96 and token(source), "release.selection")
     groups = {v: {} for v in _DOMAINS.values()}
     previous_id = None
@@ -580,13 +586,14 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
         for group, values in bundles.rules(previous_pin).items():
             # Definitions are not ordinary domain rules. A retained v1.1
             # mapping needs its exact current K01 release and dependencies
-            # selected again below; never inherit opaque native module bodies.
-            if group != "module_definitions":
+            # selected again below; never inherit opaque native module or Parser component bodies.
+            if group not in ("module_definitions", "parser_components"):
                 _check(group in groups, "release.native_identity")
                 groups[group].update((r["id"], r) for r in values)
 
     visited, visiting, selected = {}, set(), {}
     selected_modules = {}
+    selected_components = {}
     def visit(r):
         key = _json(r)
         if key in visited:
@@ -603,7 +610,9 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
             d, rule = r["domain"], rec["content"]
             _check(type(rule) is dict, "release.native_identity")
             valid_format = rule.get("format") == f"ares.{d}/1.0.0" or (
-                d == "taxonomy" and rule.get("format") == "ares.taxonomy/1.1.0")
+                d == "taxonomy" and rule.get("format") == "ares.taxonomy/1.1.0") or (
+                d == "normalization" and rule.get("format") == CHAIN_RULE_FORMAT) or (
+                d == "parser" and rule.get("format") == "ares.parser/1.1.0")
             _check(d in _DOMAINS and valid_format and
                    (r["id"], r["version"]) == (rule["id"], rule["version"]), "release.native_identity")
             _check((d != "parser" or rule["source"] == source), "release.source")
@@ -614,6 +623,28 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
                        rule[upstream] == ref(rules[0]["content"]), "release.upstream")
             else:
                 _check(not rules, "release.upstream")
+            if d=="normalization" and rule["format"]==CHAIN_RULE_FORMAT:
+                profiles=[dep for dep in direct if dep["ref"]["kind"]=="component" and
+                    dep["ref"]["domain"]=="normalization" and dep["content"].get("format")==CHAIN_PROFILE_FORMAT]
+                _check(len(profiles)==1 and len(direct)==2,"release.chain_profile_dependency")
+                profile=profiles[0]["content"]
+                _check(profile["parser"]==rules[0]["ref"],"release.chain_profile_parser")
+                try:
+                    lowered=lower_profile(profile,scope,lambda pin:visited[_json(pin)])
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    raise ReconcileError("release.chain_native_lowering") from None
+                _check(_json(lowered)==_json(rule),"release.chain_native_lowering")
+            if d == "parser" and rule["format"] == "ares.parser/1.1.0":
+                from .parser_graph_knowledge import resolve_graph_release
+                try:
+                    components, _ = resolve_graph_release(rec, lambda pin: visited[_json(pin)], scope=scope)
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    raise ReconcileError("release.graph_dependency") from None
+                for definition in components:
+                    ident=definition["content"]["id"]; prior=selected_components.get(ident)
+                    _check(prior is None or prior["ref"]==definition["ref"] and prior["content"]==definition["content"],
+                           "release.graph_multiple_versions")
+                    selected_components[ident]=definition
             if d == "taxonomy" and rule["format"] == "ares.taxonomy/1.1.0":
                 from .semantic_class import SOURCE_FORMAT
                 source_contracts=[r["content"] for r in direct if r["content"].get("format")==SOURCE_FORMAT]
@@ -641,7 +672,17 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
     for rule in groups["taxonomies"].values():
         if rule["format"] == "ares.taxonomy/1.1.0":
             _check(("taxonomy",rule["id"]) in selected, "release.module_mapping_not_selected")
+    for rule in groups["normalizers"].values():
+        if rule["format"]==CHAIN_RULE_FORMAT:
+            _check(("normalization",rule["id"]) in selected,"release.chain_profile_not_selected")
+    graph_present=False
+    for rule in groups["parsers"].values():
+        if rule["format"] == "ares.parser/1.1.0":
+            graph_present=True
+            _check(("parser",rule["id"]) in selected, "release.graph_parser_not_selected")
     native_rules={group:list(items.values()) for group,items in groups.items()}
+    if graph_present:
+        native_rules["parser_components"]=[r["content"] for _,r in sorted(selected_components.items())]
     if selected_modules:
         native_rules["module_definitions"]=[r["content"] for _,r in sorted(selected_modules.items())]
     rules = RuleSet.from_dict(native_rules)

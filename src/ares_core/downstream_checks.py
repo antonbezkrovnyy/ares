@@ -352,7 +352,7 @@ def native_candidate(owner, rule, rule_id, version_, upstream, parser):
         require(rule["normalization"] == ref(upstream), "dependency.normalization")
 
 
-def candidate_view(owner, rule, upstream, parser, cat):
+def candidate_view(owner, rule, upstream, parser, cat, *, parser_components=None):
     if owner == "normalization":
         require(rule["format"]=="ares.normalization/1.0.0","candidate.chain_owner_required")
         by_name = {f["name"]: f for f in rule["fields"]}
@@ -382,12 +382,12 @@ def candidate_view(owner, rule, upstream, parser, cat):
     if is_v11(cat):
         require(rule["format"] == RULE_FORMAT and rule["modules"] == cls["modules"],
                 "candidate.module")
-        return RuleSet([parser], [upstream], [rule], module_definitions=cat["module_definitions"])
+        return RuleSet([parser], [upstream], [rule], module_definitions=cat["module_definitions"], parser_components=parser_components)
     require(rule["format"] != RULE_FORMAT, "candidate.module")
     mod = cat["module"]
     require(rule["module"] == {"id": mod["id"], "version": mod["version"],
                                "fields": mod["fields"]}, "candidate.module")
-    return RuleSet([parser], [upstream], [rule])
+    return RuleSet([parser], [upstream], [rule], parser_components=parser_components)
 
 
 def _path(parser, capture):

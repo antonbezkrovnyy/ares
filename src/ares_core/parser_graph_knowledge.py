@@ -173,3 +173,36 @@ def graph_candidate_closure(rule, records, *, limits, scope):
     p = graph_limits(limits)
     graph_rule_shape(rule, p)
     return resolve_components(records, graph_roots(rule), limits=p, scope=scope)
+
+
+def resolve_graph_release(record, resolve, *, scope):
+    """Resolve exact direct/transitive release edges of one published graph.
+
+    The trusted resolve port supplies exact local published records (and may
+    additionally require current heads). No catalog query by native identity.
+    Returns (component_records, native_definitions) for independent assembly.
+    """
+    _need(type(record) is dict and type(record.get("ref")) is dict and type(record.get("content")) is dict,
+          "parser.graph.record")
+    pin, rule = record["ref"], record["content"]
+    _need(pin.get("scope")==scope and pin.get("domain")=="parser" and pin.get("kind")=="rule"
+          and rule.get("format")==GRAPH_FORMAT and (pin.get("id"), pin.get("version"))==(rule.get("id"),rule.get("version"))
+          and type(record.get("dependencies")) is list, "parser.graph.record")
+    from .domains.parser_graph import parser_graph_limits
+    limits=parser_graph_limits(rule); graph_rule_shape(rule,limits)
+    records,visiting={},set()
+    def visit(r):
+        _need(type(r) is dict and r.get("scope")==scope and r.get("domain")=="parser" and r.get("kind")=="component",
+              "parser.graph.record")
+        key=canonical_json(r)
+        if key in records:return
+        _need(key not in visiting and len(visiting)+len(records)<limits.max_components,"parser.graph.component_limit")
+        visiting.add(key); rec=resolve(r)
+        _need(rec.get("ref")==r,"parser.graph.reference"); _record_key(rec,scope)
+        for child in rec["dependencies"]:visit(child)
+        visiting.remove(key);records[key]=rec
+    for r in record["dependencies"]:visit(r)
+    roots=graph_roots(rule); material=list(records.values())
+    _need(_keys(record["dependencies"])==_keys(direct_component_pins(roots,material,scope)),"parser.graph.edges")
+    native=resolve_components(material,roots,limits=limits,scope=scope,exact=True)
+    return sorted(material,key=lambda x:canonical_json(x["ref"])),native

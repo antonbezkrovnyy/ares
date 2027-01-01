@@ -143,85 +143,103 @@ def _native_id(value):
 
 
 def _verify_event_artifact(result, bundle):
-    """Check emitted module provenance against the exact admitted IR.
+    """Check complete event membership and provenance in the admitted IR.
 
-    Applicability is decided only by the pinned trusted Rust evaluator. This
-    checks membership, required attachments, field bindings and exact refs,
-    never guesses whether an optional module should apply.
+    The pinned Rust evaluator decides applicability and actual values. This
+    independent stand check proves the emitted mapping/capture identities,
+    including graph paths and typed chain steps; it never guesses whether an
+    optional module should have applied or reparses source data.
     """
     if result.get("outcome")!="complete":
         return
-    event=result["event"]
+    event=result.get("event")
+    _need(type(event) is dict,"stand.event_rule_pin")
     artifact=bundle["artifact"]
-    matches=[t for t in artifact["taxonomies"] if t["ref"]==event["taxonomy"]]
+    matches=[t for t in artifact["taxonomies"] if t["ref"]==event.get("taxonomy")]
     _need(len(matches)==1,"stand.event_taxonomy_pin")
     t=matches[0]
     multi="modules" in t
     from .normalization_chain import CHAIN_OUTPUT_SCHEMA, step_lineage
-    normalizers=[n for n in artifact["normalizers"] if n["ref"]==event["normalization"]]
+    from .domains.rules import typed_module_value, parser_capture_path
+    normalizers=[n for n in artifact["normalizers"] if n["ref"]==event.get("normalization")]
     _need(len(normalizers)==1,"stand.event_normalization_pin")
     n=normalizers[0];chain="chain_policy" in n
-    _need(event["schema_version"]==(CHAIN_OUTPUT_SCHEMA if chain else "1.1.0" if multi else "1.0.0"),"stand.event_schema_pin")
-    if chain:
-        _need(t["normalization"]==event["normalization"] and n["parser"]==event["parser"],"stand.event_chain_pin")
-        from .domains.rules import parser_capture_path
-        parsers=[p for p in artifact["parsers"] if p["ref"]==event["parser"]]
-        _need(len(parsers)==1,"stand.event_chain_pin")
-        parser=parsers[0];captures={c["name"]:c for c in parser["captures"]}
-        fs={f["name"]:f for f in n["fields"]}
-        def verify_path(key,field):
-            f=fs[field];path=event["lineage"][key]
-            _need(path["chain"]==step_lineage(n,f) and path["capture"]==f["capture"] and path["operation"]==f["operation"] and
-                  path["path"]==parser_capture_path(parser,captures[f["capture"]]["key"]),
-                  "stand.event_chain_pin")
-        for role,field in t["core"].items():verify_path("core."+role,field)
-        verify_path("core.class",t["condition"]["field"])
-        if not multi:
-            fields={f["name"]:f["field"] for f in t["module"]["fields"]}
-            for name in event["modules"][0]["fields"]:verify_path("module."+name,fields[name])
+    parsers=[p for p in artifact["parsers"] if p["ref"]==event.get("parser")]
+    _need(len(parsers)==1 and t["normalization"]==n["ref"] and n["parser"]==event.get("parser"),
+          "stand.event_rule_pin")
+    parser=parsers[0];graph=parser["codec"]=="component-graph"
+    _need(event.get("source")==parser["source"] and event.get("capture_schema")==parser["capture_schema"]==n["capture_schema"]
+          and event.get("class_version")==t["class_version"] and type(event.get("core")) is dict
+          and event["core"].get("class")==t["class_id"] and result.get("matched_parsers")==[parser["ref"]]
+          and event.get("rules_digest")==bundle["manifest"]["rules_digest"],"stand.event_rule_pin")
+    _need(event.get("schema_version")==(CHAIN_OUTPUT_SCHEMA if chain else "1.1.0" if multi else "1.0.0"),"stand.event_schema_pin")
+    fields={f["name"]:f for f in n["fields"]}
+    captures={c["name"]:c for c in parser["captures"]}
+    lineage=event.get("lineage")
+    _need(type(lineage) is dict,"stand.event_lineage_pin")
+    expected_paths=set()
+
+    def verify_path(key, field, *, module_ref=None, code="stand.event_lineage_pin"):
+        f=fields.get(field)
+        _need(f is not None and f["capture"] in captures,code)
+        expected={"parser":parser["ref"],"normalization":n["ref"],"taxonomy":t["ref"],
+                  "capture":f["capture"],"operation":f["operation"],
+                  "path":parser_capture_path(parser,captures[f["capture"]]["key"])}
+        if chain:
+            expected["chain"]=step_lineage(n,f)
+        if module_ref is not None:
+            expected["module_definition"]=module_ref
+        _need(lineage.get(key)==expected,code)
+        expected_paths.add(key)
+
+    if graph or chain:
+        code="stand.event_chain_pin" if chain else "stand.event_graph_pin"
+        for role,field in t["core"].items():verify_path("core."+role,field,code=code)
+        verify_path("core.class",t["condition"]["field"],code=code)
+    modules=event.get("modules")
     if not multi:
-        # Legacy mixed-bundle event still has precisely its old mapping module.
-        modules=event["modules"]
-        _need(type(modules) is list and len(modules)==1 and
-              (modules[0]["id"],modules[0]["version"])==(t["module"]["id"],t["module"]["version"]),
+        # Legacy mixed-bundle event retains the exact old mapping module and
+        # unqualified paths. For graph/chain output independently verify each
+        # actual value's admitted field/capture path, not just module identity.
+        _need(type(modules) is list and len(modules)==1 and type(modules[0]) is dict and
+              (modules[0].get("id"),modules[0].get("version"))==(t["module"]["id"],t["module"]["version"]),
               "stand.event_module_pin")
+        if graph or chain:
+            specs={f["name"]:f for f in t["module"]["fields"]}
+            emitted=modules[0].get("fields")
+            _need(type(emitted) is dict and set(emitted)<=specs.keys() and
+                  all(not f["required"] or f["name"] in emitted for f in specs.values()),"stand.event_module_pin")
+            for name,value in emitted.items():
+                f=specs[name]
+                _need(typed_module_value(f["type"],value),"stand.event_module_pin")
+                verify_path("module."+name,f["field"],code=code)
+            _need(set(lineage)==expected_paths,code)
         return
-    from .domains.rules import typed_module_value, parser_capture_path
     definitions={_json_ref(m["ref"]):m for m in artifact["module_definitions"]}
     bindings={_json_ref(a["module_ref"]):a for a in t["modules"]}
     _need(len(bindings)==len(t["modules"]) and set(bindings)<=definitions.keys(),"stand.event_module_pin")
-    modules=event["modules"]
-    _need(type(modules) is list,"stand.event_module_pin")
+    _need(type(modules) is list and all(type(m) is dict and "definition_ref" in m for m in modules),"stand.event_module_pin")
     actual=[_json_ref(m["definition_ref"]) for m in modules]
     _need(len(actual)==len(set(actual)) and set(actual)<=bindings.keys() and
           all(not a["required"] or key in actual for key,a in bindings.items()),"stand.event_module_pin")
-    normalizers=[n for n in artifact["normalizers"] if n["ref"]==event["normalization"]]
-    parsers=[p for p in artifact["parsers"] if p["ref"]==event["parser"]]
-    _need(len(normalizers)==len(parsers)==1 and t["normalization"]==event["normalization"] and
-          normalizers[0]["parser"]==event["parser"],"stand.event_module_pin")
-    normalizer=normalizers[0]; parser=parsers[0]
-    norm_fields={f["name"]:f for f in normalizer["fields"]}
-    captures={f["name"]:f for f in parser["captures"]}
     for module,key in zip(modules,actual):
         definition=definitions[key]; attachment=bindings[key]
-        _need((module["id"],module["version"])==(definition["ref"]["id"],definition["ref"]["version"]),
+        _need((module.get("id"),module.get("version"))==(definition["ref"]["id"],definition["ref"]["version"]),
               "stand.event_module_pin")
-        fields=module["fields"]
-        _need(type(fields) is dict and bool(fields),"stand.event_module_pin")
+        emitted=module.get("fields")
+        _need(type(emitted) is dict and bool(emitted),"stand.event_module_pin")
         specs={f["name"]:f for f in definition["fields"]}
         slots={s["name"]:s for s in definition["slots"]}
         by_slot={b["slot"]:b["field"] for b in attachment["bindings"]}
-        _need(set(fields)<=specs.keys() and all(not f["required"] or f["name"] in fields for f in specs.values()),
+        _need(set(emitted)<=specs.keys() and all(not f["required"] or f["name"] in emitted for f in specs.values()),
               "stand.event_module_pin")
-        for name,value in fields.items():
-            slot=specs[name]["slot"]; f=norm_fields[by_slot[slot]]; capture=captures[f["capture"]]
-            path=event["lineage"]["module/"+module["id"]+"/"+name]
-            if chain:
-                _need(path["chain"]==step_lineage(n,f),"stand.event_chain_pin")
-            _need(typed_module_value(slots[slot]["type"],value) and
-                  path["module_definition"]==definition["ref"] and path["capture"]==f["capture"] and
-                  path["operation"]==f["operation"] and path["path"]==parser_capture_path(parser,capture["key"]),
-                  "stand.event_module_pin")
+        for name,value in emitted.items():
+            slot=specs[name]["slot"]
+            _need(typed_module_value(slots[slot]["type"],value),"stand.event_module_pin")
+            verify_path("module/"+module["id"]+"/"+name,by_slot[slot],module_ref=definition["ref"],
+                        code="stand.event_chain_pin" if chain else "stand.event_module_pin")
+    if graph or chain:
+        _need(set(lineage)==expected_paths,"stand.event_lineage_pin")
 
 
 def _json_ref(value):
