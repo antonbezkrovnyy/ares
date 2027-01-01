@@ -11,8 +11,9 @@ credentials or implicit provider substitution are used.
 All six cases and exact child manifest digests (including the approved
 runtime digest) are committed in a private matrix manifest before the first
 child executes. Every case remains in the report whether completed, abstained,
-unknown, or not run. Independent child profiles have separate registries and
-accounting. Their public proofs and immutable manifest bindings are rechecked
+unknown, or not run. Independent child profiles have separate private local registries and
+accounting. They reuse deterministic demo scope IDs; this is not a
+cross-tenant isolation experiment. Their public proofs and immutable manifest bindings are rechecked
 before the matrix counts an expected verdict. No accepted result simply
 means a model said "done".
 
@@ -24,6 +25,12 @@ means a model said "done".
 | Unsupported Base64 envelope | abstain | real Parser graph research and independent closed-codec proof; no native activation, not claimed as Rust intake |
 | Plain unordered top-level KV γ | complete | new all-three-owner graph, typed multi-step normalization, class/module and mapping learning |
 | Two overlapping incumbent native parsers | abstain | actual Rust ambiguous intake, no event, exact K06 feedback, real Parser tools verify two matches and defer; no incumbent change, new release or activation |
+
+The three fully learned cases deliberately share a document-access semantic
+goal; they exercise different source field names, ordering, lexical action
+values and composed normalization. The CEF case has a different telemetry
+class, but that downstream semantic prerequisite is owner-authored rather
+than learned. This is not a general multi-class taxonomy benchmark.
 
 The CEF graph profile also checks a fresh unknown runtime observation remains
 awaiting an approved plan rather than causing a spurious completed output.

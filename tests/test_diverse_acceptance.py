@@ -56,6 +56,21 @@ class Preregistration(unittest.TestCase):
             self.assertEqual([c["actual"]for c in r["cases"]],["unknown","unknown","not_run","not_run","not_run","not_run"])
             self.assertEqual(r["summary"]["planned"],6);self.assertIsNone(r["confirmed_matrix_ledger_rows"])
             self.assertEqual(r["summary"]["matched_expected"],0)
+    def test_verified_wrong_verdict_not_erased(self):
+        # Pure matrix bookkeeping adversary: deliberately inject a verified
+        # contrary projection; this is not a native or model proof test.
+        with tempfile.TemporaryDirectory()as tmp:
+            root=Path(tmp)/"test"
+            fake={"alpha-json":{"actual":"abstain"},"beta-kv":{"actual":"complete"}}
+            with patch.object(m,"_profile_runner",return_value={}),patch.object(m,"_verify_profile",return_value=(fake,7,set(),"d"*64)):
+                with self.assertRaisesRegex(m.MatrixError,"unexpected_verdict"):
+                    m.run(sys.executable,root,synthetic_authorized=True)
+            report=json.loads((root/"report.json").read_text())
+            self.assertEqual(report["cases"][0]["actual"],"abstain")
+            self.assertEqual(report["profiles"][0]["status"],"verified_unexpected")
+            self.assertEqual(report["summary"]["matched_expected"],1)
+            self.assertEqual(report["known_verified_profile_ledger_rows"],7)
+            self.assertIsNone(report["confirmed_matrix_ledger_rows"])
     def test_report_cannot_claim_completion_with_changed_manifest(self):
         with tempfile.TemporaryDirectory()as tmp:
             root=Path(tmp)/"test"

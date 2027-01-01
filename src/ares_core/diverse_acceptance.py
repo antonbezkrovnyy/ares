@@ -1,7 +1,7 @@
 """Fixed six-case synthetic acceptance matrix; no network/model credentials.
 
 Composes the actual K19, graph-learning, new plain-KV composed chain and
-incumbent ambiguity runners. Their scopes and budgets remain separate;
+incumbent ambiguity runners. Their local stores and budgets remain separate;
 no averaging away a missing or unknown case. This is not a Qwen benchmark.
 """
 from dataclasses import asdict
@@ -71,7 +71,7 @@ def preregister(binary_digest):
             "transport":"local-script-not-a-model","cases":cases,
             "children":[{"profile":p,"manifest_digest":content_digest(children[p]),"max_ledger_rows":profile_budgets[p]}
                         for p in PROFILE_ORDER],"max_total_ledger_rows":sum(profile_budgets.values()),
-            "no_automatic_retry":True,"independent_synthetic_scopes":True}
+            "no_automatic_retry":True,"isolated_child_stores":True,"deterministic_demo_scope_ids":True}
 
 def _save(root,report):legacy._save(root/"report.json",report)
 def _profile_runner(name,binary,root):
@@ -187,7 +187,7 @@ def _summary(report):
                        "wrong_complete":sum(c["actual"]=="complete"and c["expected"]=="abstain"for c in rows)}
     # A stopped active profile may contain a charge not represented in its
     # public checkpoint. Never add an absent or unknown total as zero.
-    known=sum(x["ledger_rows"]for x in report["profiles"]if x["status"]=="verified")
+    known=sum(x["ledger_rows"]for x in report["profiles"]if x["status"] in ("verified","verified_unexpected"))
     report["known_verified_profile_ledger_rows"]=known
     report["confirmed_matrix_ledger_rows"]=known if report["status"]=="complete" else None
 
@@ -207,6 +207,7 @@ def run(binary,directory,*,synthetic_authorized=False):
         own=[c for c in report["cases"]if c["profile"]==name]
         for c in own:c["actual"]="unknown"
         _summary(report);_save(root,report)
+        verified_projection=False
         try:
             # Exactly one new private child run; no fallback or restart of a
             # child with any uncertain F04 or owner effect.
@@ -217,15 +218,18 @@ def run(binary,directory,*,synthetic_authorized=False):
             for c in own:
                 row=rows[c["case_id"]];c["actual"]=row["actual"]
                 c["proof"]={k:v for k,v in row.items()if k!="actual"}
-            need(all(c["actual"]==c["expected"]for c in own),"unexpected_verdict")
-            selected.update(status="verified",ledger_rows=n,report_digest=rd)
-            need(sum(x["ledger_rows"]for x in report["profiles"]if x["status"]=="verified")<=manifest["max_total_ledger_rows"],"matrix_budget")
+            verified_projection=True
+            correct=all(c["actual"]==c["expected"]for c in own)
+            selected.update(status="verified" if correct else "verified_unexpected",ledger_rows=n,report_digest=rd)
+            need(correct,"unexpected_verdict")
+            need(sum(x["ledger_rows"]for x in report["profiles"]if x["status"] in ("verified","verified_unexpected"))<=manifest["max_total_ledger_rows"],"matrix_budget")
             _summary(report);_save(root,report)
         except BaseException:
-            selected["status"]="stopped";report["status"]="stopped"
-            report["reconciliation_required"]=True
-            for c in own:
-                if c["actual"]!=c["expected"]:c["actual"]="unknown";c["proof"]=None
+            if not verified_projection:
+                selected["status"]="stopped"
+                for c in own:c["actual"]="unknown";c["proof"]=None
+            report["status"]="stopped"
+            report["reconciliation_required"]=not verified_projection
             _summary(report);_save(root,report)
             raise
     report["status"]="complete";_summary(report);_save(root,report)
