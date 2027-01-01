@@ -171,7 +171,10 @@ def _kind_rows(owner, kind, up, cat):
         if kind == "class":
             return [_row(cls["id"], condition_available and all(r["available"] for r in roles),
                          class_id=cls["id"], class_version=cls["version"], condition=deepcopy(condition),
-                         condition_available=bool(condition_available), roles=deepcopy(cls["roles"]))]
+                         condition_available=bool(condition_available), roles=deepcopy(cls["roles"]),
+                         **({"semantic_class":deepcopy(cat["semantic_class"]),
+                             "source_contract":{k:deepcopy(cat["source_contract"][k]) for k in ("contract_id","contract_version","source_id","normalization_ref","class_ref")}}
+                            if "semantic_class" in cat else {}))]
         if kind == "role":
             return roles
         if kind == "module":

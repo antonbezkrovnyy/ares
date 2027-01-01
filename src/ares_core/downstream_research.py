@@ -394,6 +394,9 @@ class DownstreamResearchDomain:
         up = self._session.read(self._upref)
         p = _parser_for(self.owner, up, self._session.read)
         cat = check_catalog(self.owner, [self._session.read(r) for r in self._catrefs])
+        if self.owner == "taxonomy":
+            from .semantic_class import check_source_binding
+            check_source_binding(cat, up["content"], p["content"])
         return up["content"], p["content"], cat
 
     def _authorized(self):
