@@ -40,14 +40,18 @@ class LauncherTests(TestCase):
         self.args=base/"args.json"
         self.env={**os.environ,"PATH":str(bin)+":"+os.environ["PATH"],"FIXTURE_ARGS":str(self.args)}
         self.env.pop("DOCKER_CONTEXT",None);self.env.pop("DOCKER_HOST",None)
-    def invoke(self,**extra):
+    def invoke(self,*,cidfile=None,**extra):
         env={**self.env,**extra}
-        return subprocess.run(["sh",str(SCRIPT),str(self.root),"8765"],env=env,capture_output=True,text=True,timeout=20)
+        argv=["sh",str(SCRIPT),str(self.root),"8765"]
+        if cidfile is not None:argv += ["--cidfile",str(cidfile)]
+        return subprocess.run(argv,env=env,capture_output=True,text=True,timeout=20)
     def test_exact_readonly_host_loopback_container_launch(self):
         result=self.invoke()
         self.assertEqual(result.returncode,0,result.stderr)
         args=json.loads(self.args.read_text())
         self.assertIn("--read-only",args);self.assertIn("--cap-drop",args);self.assertEqual(args[args.index("--network")+1],"host")
+        self.assertEqual(args[args.index("--name")+1],PROJECT+"-dashboard-8765")
+        self.assertEqual(args[args.index("--label")+1],"com.ares.dashboard.project="+PROJECT)
         self.assertEqual(args[args.index("--user")+1],"65532:65532")
         self.assertEqual(args[args.index("--log-driver")+1],"none")
         self.assertEqual(args[args.index("--mount")+1],"type=volume,src="+PROJECT+"_runtime-state,dst=/var/lib/ares,readonly")
@@ -58,6 +62,19 @@ class LauncherTests(TestCase):
         for forbidden in ("docker.sock",PASSWORD):
             self.assertNotIn(forbidden," ".join(args))
         self.assertNotIn(PASSWORD,result.stdout+result.stderr)
+    def test_private_new_container_id_receipt(self):
+        cidfile=self.root/"ci-dashboard.cid"
+        result=self.invoke(cidfile=cidfile)
+        self.assertEqual(result.returncode,0,result.stderr)
+        args=json.loads(self.args.read_text()); self.assertEqual(args[args.index("--cidfile")+1],str(cidfile))
+        self.args.unlink()
+        cidfile.write_text("existing");cidfile.chmod(0o600)
+        self.assertNotEqual(self.invoke(cidfile=cidfile).returncode,0)
+        self.assertFalse(self.args.exists())
+        public=self.root.parent/"public";public.mkdir(mode=0o755)
+        self.assertNotEqual(self.invoke(cidfile=public/"receipt").returncode,0)
+        self.assertFalse(self.args.exists())
+
     def test_remote_engine_wrong_volume_and_private_file_are_denied(self):
         for extra in ({"DOCKER_HOST":"tcp://remote.example:2375"},{"FIXTURE_DOCKER_ENDPOINT":"ssh://remote.example"},
                       {"FIXTURE_VOLUME_PROJECT":"foreign-project"}):

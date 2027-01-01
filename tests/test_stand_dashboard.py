@@ -94,7 +94,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(result.state,"SUCCEEDED",result)
                 self.model_count=result.model_calls;self.tool_count=result.tool_calls
             finally:domain.close()
-            extra=stand.session.create_task(uid(),owner_domain="taxonomy",kind="test",operation_id=uid())
+            extra=stand.session.create_task(uid(),owner_domain="taxonomy",kind="research_class_definition",operation_id=uid())
             extra=stand.session.transition_task(extra["task_id"],"READY",expected_revision=extra["revision"],operation_id=uid())
             extra=stand.session.start_attempt(extra["task_id"],uid(),expected_revision=extra["revision"],operation_id=uid())
             self.blocked_task=extra["task_id"]
@@ -144,6 +144,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(tasks[self.task_id]["checkpoint_model_calls"],self.model_count)
             self.assertEqual(tasks[self.task_id]["checkpoint_tool_calls"],self.tool_count)
             self.assertEqual(tasks[self.blocked_task]["reason"],"other")
+            self.assertEqual(tasks[self.blocked_task]["kind"],"research_class_definition")
             self.assertEqual(d["recent_feedback"]["rows"][0]["task_id"],self.task_id)
             self.assertTrue(d["step_counts"]["available"])
             self.assertGreater(d["tool_effects"]["counts"]["CONFIRMED"],0)

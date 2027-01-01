@@ -123,7 +123,12 @@ private-file paths, tokenless requests and mutation methods. They prove
 no leakage of raw/prompt/foreign-scope metadata and no change to existing
 stand file bytes on readback. A distinct launcher test uses a clearly labeled
 scripted Docker CLI to check arguments and fail-closed paths, not a real
-Docker engine or remote deployment.
+Docker engine or remote deployment. The persistent stand workflow additionally
+starts the real dashboard container after its actual synthetic admission and
+ingestion, keeps the launch capability in a private temporary file, checks the
+loopback HTTP response against the actual stand counts and tokenless denial,
+and stops only the exact disposable dashboard container before the existing
+stand cleanup. Actual Docker execution must be confirmed by that workflow.
 
 ```sh
 PYTHONPATH=src:tests ARES_RUNTIME_BIN=/absolute/verified/ares-runtime python -m unittest -v test_stand_dashboard test_stand_observability test_stand_dashboard_launcher

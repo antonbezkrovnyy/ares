@@ -4,9 +4,15 @@
 set -eu
 umask 077
 fail() { printf '%s\n' "$1" >&2; exit 2; }
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'Usage: sh scripts/stand-dashboard.sh <absolute-private-install-directory> [loopback-port]'
+case "$#" in 1|2|4) ;; *) fail 'Usage: sh scripts/stand-dashboard.sh <absolute-private-install-directory> [loopback-port] [--cidfile <new-private-file>]' ;; esac
 local_dir=$1
 port=${2:-8765}
+cidfile=""
+if [ "$#" -eq 4 ]; then
+    [ "$3" = "--cidfile" ] || fail 'Unknown dashboard option.'
+    cidfile="$4"
+    case "$cidfile" in /*) ;; *) fail 'Use an absolute private container ID receipt path.';; esac
+fi
 case "$local_dir" in /*) ;; *) fail 'Use an absolute private installation directory.';; esac
 [ "$(uname -s)" = Linux ] || fail 'This Docker launcher requires a Linux host.'
 printf '%s\n' "$port" | grep -Eq '^[0-9]{4,5}$' && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || fail 'Use an explicit port 1024–65535.'
@@ -18,6 +24,13 @@ private_entry() {
 [ -d "$local_dir" ] && [ -f "$local_dir/stand.env" ] || fail 'Use an initialized existing ARES stand.'
 private_entry "$local_dir"
 private_entry "$local_dir/stand.env"
+if [ -n "$cidfile" ]; then
+    private_entry "$(dirname "$cidfile")"
+    [ ! -e "$cidfile" ] && [ ! -L "$cidfile" ] || fail 'Container ID receipt must be a new private file.'
+    set -- --cidfile "$cidfile"
+else
+    set --
+fi
 project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' "$local_dir/stand.env")"
 [ "$(wc -l < "$local_dir/stand.env" | tr -d ' ')" = 2 ] &&
     printf '%s\n' "$project" | grep -Eq '^ares-stand-[0-9a-f]{16}$' &&
@@ -47,6 +60,7 @@ printf '%s\n' "$image" | grep -Eq '^sha256:[0-9a-f]{64}$' || fail 'Invalid local
 # The private access URL is streamed to this attached owner terminal, not
 # persisted by a Docker logging driver.
 exec docker run --rm --pull never --network host --read-only --cap-drop ALL \
+    --name "$project-dashboard-$port" --label "com.ares.dashboard.project=$project" "$@" \
     --security-opt no-new-privileges:true --init --log-driver none --user 65532:65532 \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
     --mount "type=volume,src=$volume,dst=/var/lib/ares,readonly" \

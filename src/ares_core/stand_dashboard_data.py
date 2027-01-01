@@ -15,7 +15,7 @@ _STEP_KINDS = ("model", "tool", "validate", "publish", "wait")
 _STEP_STATES = ("planned", "running", "settled", "unknown")
 _TASK_KINDS = frozenset(("research_parser", "research_rule", "research_parser_component",
                          "research_parser_graph", "research_normalization_profile",
-                         "research_module_definition", "research_normalization_asset"))
+                         "research_module_definition", "research_class_definition", "research_normalization_asset"))
 _GROUPS = ("parsers", "normalizers", "taxonomies", "parser_components", "module_definitions")
 
 
