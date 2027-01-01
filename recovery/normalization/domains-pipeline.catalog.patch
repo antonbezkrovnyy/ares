@@ -1,0 +1,19 @@
+--- a/src/ares_core/domains/pipeline.py
++++ b/src/ares_core/domains/pipeline.py
+@@ -8,6 +8,7 @@
+ 
+ from ..contracts import ContractError, load_json, validate_contract
+ from ..contracts_schema import MAX_INT
++from ..normalization_primitives import maximum
+ from .rules import (DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, capture_path, ref, require, token,
+                     valid_utc_offset, TAXONOMY_MULTI_FORMAT, MODULE_OUTPUT_SCHEMA, typed_module_value)
+ from .literal_template import decode_literal_template
+@@ -124,7 +125,7 @@
+     if op in ("uint-bytes", "uint-port", "uint-count"):
+         if not UINT.fullmatch(value):
+             return None, "range" if value.startswith("-") else "invalid"
+-        ceiling = 65535 if op == "uint-port" else MAX_INT
++        ceiling = maximum(op)
+         if len(value) > len(str(ceiling)) or int(value) > ceiling:
+             return None, "range"
+         return int(value), None
