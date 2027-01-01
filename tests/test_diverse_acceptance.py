@@ -96,6 +96,51 @@ class AmbiguousRuntime(unittest.TestCase):
             self.assertIsNone(c["new_release"]);self.assertFalse(c["new_bundle_activated"])
             self.assertTrue(r["all_call_rows_settled"]);self.assertEqual(r["external_model_calls"],0)
 
+
+@unittest.skipUnless(runtime_binary(),"explicit actual Rust binary")
+class GraphReleaseBinding(unittest.TestCase):
+    def test_different_exact_graph_candidate_rejected_before_validation(self):
+        # Actual Rust unknown, F02/F04/K05 graph research + independent K01
+        # publication; stop after Parser to specifically exercise K18's new
+        # exact-readback identity guard, not repeat all downstream work.
+        from contextlib import ExitStack
+        from datetime import timedelta
+        from ares_core import learning_acceptance as k,learning_fixture as lf
+        from ares_core._f04 import timestamp
+        test=self;seen=[]
+        class CheckedHost(cl.Host):
+            def accept(self,cid,name,domain,pin):
+                original=domain._terminal_definition
+                def forged(task,candidate):
+                    actual,native=original(task,candidate);return {**actual,"digest":"f"*64},native
+                self.release_grants.add((cid,name,content_digest(pin)))
+                with patch.object(domain,"_terminal_definition",side_effect=forged),patch.object(domain,"validate",side_effect=AssertionError("wrong identity must deny before validation")):
+                    with test.assertRaisesRegex(CoordinationError,"coordination.release"):
+                        self.co.accept_release(cid,name,self.owners[name],pin,domain)
+                seen.append(True)
+                return super().accept(cid,name,domain,pin)
+        with tempfile.TemporaryDirectory()as tmp,ExitStack()as stack:
+            root=Path(tmp)/"graph";root.mkdir(mode=0o700)
+            scope=demo_scope();source=cf.PlainKV();manifest=cf.preregister(scope)
+            report={"tasks":[],"authored_assets":[],"reused_assets":[],"owner_source_contracts":[],"cases":[]}
+            h=CheckedHost(root,runtime_binary(),report,stack,manifest)
+            rules,examples=lf.sentinel(source,scope);suite=h.bundles.freeze_examples(scope,source.source,examples)
+            initial=h.bundles.admit(scope,source.source,rules,suite)
+            h.bundles.activate(scope,source.source,initial["bundle_id"],None,k.uid())
+            raw=source.wire(source.teaching[0]);obs=h.flow.ingest(scope,source.source,k.uid(),0,raw)
+            self.assertEqual(obs["outcome"],"unknown_format")
+            signal,=h.reconcile.collect(source.source);feedback=signal["feedback_ref"]
+            sample=h.reconcile.read_input(obs["observation_id"],1,authorize_material=lambda s:s["feedback_ref"]==feedback)
+            routes={n:h.route(n)for n in k.DOMAINS};deadline=timestamp(h.gateway.clock()+timedelta(seconds=k.CASE_SECONDS))
+            h.case_deadline=deadline
+            h.case_grants[content_digest(feedback)]=content_digest({"scope":scope,"source":source.source,"routes":routes,"deadline":deadline})
+            cid=h.co.create_case(feedback,case_limits=k.CASE_BUDGET,route_refs=routes,stage_limits=k.STAGE_LIMITS,deadline=deadline,synthetic_authorized=True)
+            pin,_=h.research_parser(source,rules,sample,cid)
+            self.assertEqual(seen,[True])
+            self.assertEqual(h.co.status(cid)["stages"]["parser"]["release_ref"],pin)
+            self.assertEqual(h.co.status(cid)["stages"]["parser"]["phase"],"release_accepted")
+            self.assertEqual(h.bundles.pin(scope,source.source),initial)
+
 @unittest.skipUnless(os.getenv("ARES_TEST_DIVERSE_CHAIN")=="1" and runtime_binary(),"explicit longer graph+chain synthetic run")
 class GraphChain(unittest.TestCase):
     def test_all_owner_pipeline_and_exact_graph_release_rejection(self):

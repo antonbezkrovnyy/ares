@@ -509,10 +509,10 @@ class ResearchCoordinator:
                         from .parser_graph_research import GraphParserResearchDomain
                         _need(type(domain) is GraphParserResearchDomain,"release")
                         exact,native=domain._terminal_definition(task,candidate)
-                        proof=domain.validate(task,candidate)
-                        _need(exact==release_ref and native==rec["content"] and proof.passed and
-                              list(proof.evidence_refs)==task["evidence_refs"] and
+                        _need(exact==release_ref and native==rec["content"] and
                               candidate==to_version_ref(release_ref,published=candidate["entity"]["kind"]=="release"),"release")
+                        proof=domain.validate(task,candidate)
+                        _need(proof.passed and list(proof.evidence_refs)==task["evidence_refs"],"release")
                         return native
                     return domain.rule_for_candidate(tid,candidate)
                 _need(candidate==to_version_ref(release_ref,published=candidate["entity"]["kind"]=="release"),"release")

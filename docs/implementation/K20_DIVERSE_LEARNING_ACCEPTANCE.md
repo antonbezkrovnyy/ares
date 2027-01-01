@@ -108,7 +108,8 @@ claim is never redispatched.
 
 Tests: `test_diverse_acceptance` exercises exact preregistration,
 interruption and denominator, mismatched child manifest denial, independent
-native fixture, and actual ambiguity on Rust when a binary is configured.
+native fixture, actual ambiguity on Rust, and actual graph candidate
+identity substitution rejected before owner revalidation when a binary is configured.
 `ARES_TEST_DIVERSE_CHAIN=1` enables the longer all-three-owner graph/chain
 test with a deliberately forged graph candidate readback rejection.
 `ARES_TEST_DIVERSE=1` enables the whole six-case local matrix.
