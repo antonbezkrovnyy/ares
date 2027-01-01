@@ -121,9 +121,13 @@ class _View:
         return normalize(self,p) if self.n else p
 
 class _Host:
-    def __init__(self,root,binary,report,stack):
+    def __init__(self,root,binary,report,stack,*,peer_decide=decide,formats=FORMATS,gate_factory=_Gate,extra_protected_markers=()):
+        # Trusted private synthetic composition hook only. Neither a caller
+        # CLI nor a model can substitute a provider, scope or owner authority.
+        need(callable(peer_decide) and callable(gate_factory) and type(formats) is tuple and
+             all(type(x) is str and x for x in extra_protected_markers),"local_profile")
         self.root,self.report,self.stack=root,report,stack
-        self.scope=demo_scope();self.gate=_Gate()
+        self.scope=demo_scope();self.gate=gate_factory()
         k=self.k=KnowledgeRegistry(root/"knowledge.db",gate=self.gate);stack.callback(k.close)
         self.w={d:k.session(self.scope,"writer."+d,roles=("researcher",),domain=d) for d in DOMAINS}
         self.pub={d:k.session(self.scope,"publisher."+d,roles=("publisher",),domain=d) for d in DOMAINS}
@@ -148,11 +152,11 @@ class _Host:
             need(not self.disabled and len(self.peer_calls)<MAX_LEDGER_CALLS,"script_budget")
             # Defense in depth for independently declared synthetic holdouts.
             s=canonical_json(view).decode()
-            need(all(marker not in s for marker in ("actor-blind","actor-boundary","object-blind","object-boundary","unrecognized line")),"protected_control")
+            need(all(marker not in s for marker in ("actor-blind","actor-boundary","object-blind","object-boundary","unrecognized line",*extra_protected_markers)),"protected_control")
             self.peer_calls.append((view["task_id"],view["domain"]))
             # Only the authorized projection reaches this finite peer.
-            return decide(view)
-        self.provider=ResearchScriptProvider(self.material,peer,supported_rule_formats=FORMATS)
+            return peer_decide(view)
+        self.provider=ResearchScriptProvider(self.material,peer,supported_rule_formats=formats)
         self.gateway=ModelGateway(self.state,self.scheduler,providers={"learning-local":self.provider},
                                   context_access=self.provider.access,platform_admin=True)
         for dim,key in (("provider","learning-local"),("tenant",self.scope["tenant_id"]),("payer","ares")):
@@ -352,6 +356,15 @@ class _Host:
         need(binding==candidate and self.reader.release_receipt(binding)["passed"],"source_binding")
         self.report["owner_source_contracts"].append(binding);self.record()
         return mod,binding,view
+    def research_parser(self,s,rules,sample,cid):
+        controls=s.parser_controls();proof=self.w["parser"].record_evidence("parser-controls."+s.name,kind="controls",
+                content={"target":s.rule_id("parser"),"cases":controls},operation_id=uid());self.gate.trusted.append(proof)
+        pdom=self.domain(ParserResearchDomain(self.scope,source=s.source,rule_id=s.rule_id("parser"),training=[sample,s.wire(s.teaching[1])],
+                 controls=controls,catalog=self.w["parser"],competing_rules=rules.to_dict()["parsers"],store_path=self.root/(s.name+".parser.db"),
+                 synthetic_authorized=True,owner_contract=s.contract))
+        pt=self.stage(cid,"parser",pdom);pref,p=self.publish_parser(pdom,pt,proof);self.accept(cid,"parser",pdom,pref)
+        return pref,p
+
     def case(self,s):
         case=next(c for c in self.report["cases"] if c["source"]==s.source)
         need(case["status"]=="not_run","duplicate_case")
@@ -371,12 +384,7 @@ class _Host:
         routes={n:self.route(n) for n in DOMAINS};deadline=timestamp(self.gateway.clock()+timedelta(seconds=CASE_SECONDS));self.case_deadline=deadline
         self.case_grants[content_digest(feedback)]=content_digest({"scope":self.scope,"source":s.source,"routes":routes,"deadline":deadline})
         cid=self.co.create_case(feedback,case_limits=CASE_BUDGET,route_refs=routes,stage_limits=STAGE_LIMITS,deadline=deadline,synthetic_authorized=True)
-        controls=s.parser_controls();proof=self.w["parser"].record_evidence("parser-controls."+s.name,kind="controls",
-                content={"target":s.rule_id("parser"),"cases":controls},operation_id=uid());self.gate.trusted.append(proof)
-        pdom=self.domain(ParserResearchDomain(self.scope,source=s.source,rule_id=s.rule_id("parser"),training=[sample,s.wire(s.teaching[1])],
-                 controls=controls,catalog=self.w["parser"],competing_rules=rules.to_dict()["parsers"],store_path=self.root/(s.name+".parser.db"),
-                 synthetic_authorized=True,owner_contract=s.contract))
-        pt=self.stage(cid,"parser",pdom);pref,p=self.publish_parser(pdom,pt,proof);self.accept(cid,"parser",pdom,pref)
+        pref,p=self.research_parser(s,rules,sample,cid)
         case["parser_ref"]=pref;case["status"]="parser_released";self.record()
         if not self.sems:self.author_normalization_assets(feedback)
         else:self.report["reused_assets"] += [*self.sems,*self.transforms,self.lookup]
@@ -396,7 +404,8 @@ class _Host:
             seen=_View(p,record["content"]).observe(raw)
             expect=s.normalization_expected(s.teaching[0])
             projected={key:{"value":row["value"],"type":row["type"],"unit":row["unit"],
-                            "capture":row["lineage"]["capture"],"operation":row["lineage"]["operation"]}
+                            "capture":row["lineage"]["capture"],"operation":row["lineage"]["operation"],
+                            **({"chain":row["lineage"]["chain"]} if "chain" in row["lineage"] else {})}
                        for key,row in seen["values"].items()}
             return seen["outcome"]=="normalized" and projected==expect["fields"] and all(
                 row["lineage"]["path"]==s.captures(s.teaching[0])[row["lineage"]["capture"]]["path"] for row in seen["values"].values())
