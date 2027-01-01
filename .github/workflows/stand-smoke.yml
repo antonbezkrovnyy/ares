@@ -10,6 +10,7 @@ on:
       - 'compose.stand.yaml'
       - 'compose.stand-worker.yaml'
       - 'scripts/stand*.sh'
+      - 'scripts/check-stand-launcher.sh'
       - 'src/ares_core/runtime_stand.py'
       - 'src/ares_core/stand_observability.py'
       - 'src/ares_core/stand_worker.py'
