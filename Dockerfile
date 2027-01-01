@@ -10,7 +10,7 @@ RUN cargo test --locked --manifest-path runtime/Cargo.toml \
     && cargo build --locked --release --manifest-path runtime/Cargo.toml
 
 FROM python:3.12.16-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 ARES_RUNTIME_BIN=/usr/local/bin/ares-runtime ARES_MULTIMODULE_RUNTIME_BIN=/usr/local/bin/ares-runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 ARES_RUNTIME_BIN=/usr/local/bin/ares-runtime ARES_MULTIMODULE_RUNTIME_BIN=/usr/local/bin/ares-runtime ARES_GRAPH_RUNTIME_BIN=/usr/local/bin/ares-runtime
 WORKDIR /opt/ares
 COPY --from=runtime-build /opt/ares/runtime/target/release/ares-runtime /usr/local/bin/ares-runtime
 COPY pyproject.toml README_IMPLEMENTATION.md LICENSE ./

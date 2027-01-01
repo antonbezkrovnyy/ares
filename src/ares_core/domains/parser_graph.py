@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-from functools import lru_cache
 from ipaddress import IPv4Address, IPv6Address
 
 from ..contracts import ContractError, canonical_json, load_json, MAX_DEPTH
@@ -287,8 +286,13 @@ def graph_capture_path(rule,key):
 
 
 def _regular(expression,text,m):
-    @lru_cache(None)
+    memo={}
     def ends(node_bytes,start):
+        m.charge(len(node_bytes));key=(node_bytes,start)
+        if key not in memo:
+            m.add("items");memo[key]=compute(node_bytes,start)
+        return memo[key]
+    def compute(node_bytes,start):
         n=load_json(node_bytes);op=n["op"];m.charge(1)
         if op=="literal":
             v=n["value"];m.charge(_bytes(v));return frozenset([start+len(v)] if text.startswith(v,start) else [])
