@@ -301,11 +301,12 @@ class LocalSDKAdapter:
         except SDKError as e:self.last_report.update(status="failed",reason=str(e));raise
         except Exception:self.last_report.update(status="failed",reason="mp_sdk.failed_closed");raise SDKError("mp_sdk.failed_closed") from None
 
-def _approved_file(path,digest):
+def _approved_file(path,digest,*,private=False):
     _need(_digest(digest),"authorization")
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as f:
-        st=os.fstat(fd);_need(stat.S_ISREG(st.st_mode) and st.st_size<=MAX_WIRE_BYTES,"path_unsafe");b=f.read(MAX_WIRE_BYTES+1)
+        st=os.fstat(fd);_need(stat.S_ISREG(st.st_mode) and st.st_size<=MAX_WIRE_BYTES and
+            (not private or st.st_uid==os.getuid() and not st.st_mode&0o077),"path_unsafe");b=f.read(MAX_WIRE_BYTES+1)
     _need(len(b)<=MAX_WIRE_BYTES and _sha(b)==digest,"authorization");return load_json(b)
 def config_document(doc):
     fields={"product_version","rcc","normalizer_cli","taxonomy","schema","knowledge_base","appendix","macros","support_roots",
@@ -333,7 +334,7 @@ def main(argv=None):
             _need(a.authorize_offline_sdk and snap["installation_digest"]==a.approve_installation_digest and snap["sdk_binding_digest"]==a.approve_binding_digest,"authorization")
             from .mp_xp_export import verify_official_sdk
             adapter=LocalSDKAdapter(cfg,approved_installation_digest=a.approve_installation_digest,authorize=lambda _:a.authorize_offline_sdk)
-            result=verify_official_sdk(_approved_file(a.candidate,a.candidate_sha256),snap["sdk_binding"],adapter,
+            result=verify_official_sdk(_approved_file(a.candidate,a.candidate_sha256,private=True),snap["sdk_binding"],adapter,
                 approved_binding_digest=a.approve_binding_digest,approved_candidate_id=a.approve_candidate_id)
             result["execution"]=adapter.last_report
         print(canonical_json(result).decode());return 0
