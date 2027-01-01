@@ -36,8 +36,15 @@ _MODULE = frozenset({
     "module.target_head_changed",
     "module.search_unavailable",
 })
+_PARSER_COMPONENT = frozenset({
+    "parser.component.no_draft", "parser.component.no_catalog", "parser.component.proposal_unbound",
+    "parser.component.same_slot", "parser.component.slot_taken", "parser.component.sample_unavailable",
+    "parser.component.validation_failed", "parser.component.reuse_available",
+    "parser.component.target_head_changed", "parser.component.search_unavailable",
+})
+_PARSER_GRAPH = frozenset(reason.replace("parser.component.", "parser.graph.") for reason in _PARSER_COMPONENT)
 PUBLIC_TOOL_REJECTIONS = MappingProxyType({
-    "parser": _PARSER, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM | _MODULE,
+    "parser": _PARSER | _PARSER_COMPONENT | _PARSER_GRAPH, "normalization": _DOWNSTREAM, "taxonomy": _DOWNSTREAM | _MODULE,
 })
 
 

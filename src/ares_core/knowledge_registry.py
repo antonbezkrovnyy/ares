@@ -623,6 +623,14 @@ class KnowledgeSession:
         except (DomainError, KeyError, ValueError, TypeError):
             raise KnowledgeError("knowledge.rule_shape") from None
         _need((doc["id"], doc["version"]) == (ref["id"], ref["version"]), "knowledge.rule_identity")
+        if domain == "parser" and doc.get("format") == "ares.parser/1.1.0":
+            from .parser_graph_knowledge import direct_component_pins, graph_roots
+            try:
+                expected = direct_component_pins(graph_roots(doc), resolved, ref["scope"])
+                _need(sorted(map(_json, expected)) == sorted(map(_json, (r["ref"] for r in resolved))),
+                      "knowledge.graph_dependency")
+            except (ValueError, KeyError, TypeError):
+                raise KnowledgeError("knowledge.graph_dependency") from None
         upstream = {"normalization": "parser", "taxonomy": "normalization"}.get(domain)
         if upstream:
             expected = doc[upstream]
@@ -754,6 +762,23 @@ class KnowledgeSession:
                               "ORDER BY c.digest LIMIT ?", (self._sc, ref["domain"], ref["id"], _MAX_GRAPH + 1)).fetchall()
             _need(len(rows) <= _MAX_GRAPH, "knowledge.impact_limit")
             peers = [material(self._row_ref(row)) for row in rows]
+        # Related historical graph closure is an exact additive CAS binding,
+        # not candidate dependencies and never resolved through current heads.
+        related_closure = None
+        if ref["domain"] == "parser" and ref["kind"] == "rule":
+            source = candidate["content"].get("source")
+            relevant = [r for r in ([prev] if prev is not None else []) + peers
+                        if r["content"].get("source") == source]
+            graph_version = "ares.parser/1.1.0"
+            if candidate["content"].get("format") == graph_version or any(
+                    r["content"].get("format") == graph_version for r in relevant):
+                related_closure = {}
+                pending = [d for r in relevant if r["content"].get("format") == graph_version for d in r["dependencies"]]
+                while pending:
+                    d = pending.pop()
+                    if d["digest"] not in related_closure:
+                        _need(d["domain"] == "parser" and d["kind"] == "component","knowledge.graph_dependency")
+                        rec = material(d);related_closure[d["digest"]] = rec;pending.extend(rec["dependencies"])
         related = {}
         for rec in [*closure.values(), *impacted, *peers]:
             for e in rec["evidence"]:
@@ -763,12 +788,16 @@ class KnowledgeSession:
                "previous_evidence": prev_evidence, "dependencies": deps,
                "dependency_closure": [closure[d] for d in sorted(closure)], "impacted": impacted,
                "peers": peers, "related_evidence": [related[d] for d in sorted(related)]}
+        if related_closure is not None:
+            ctx["related_dependency_closure"] = [related_closure[d] for d in sorted(related_closure)]
         # All content and evidence are immutable and checked on load. Only exact
         # identities go into the persisted binding fingerprint, never observation text.
         bindings = {"candidate": ref, "previous": current, "evidence": candidate["evidence"],
                     "dependencies": candidate["dependencies"], "upstream": [r["ref"] for r in ctx["dependency_closure"]],
                     "impacted": [r["ref"] for r in impacted], "peers": [r["ref"] for r in peers],
                     "related_evidence": [r["ref"] for r in ctx["related_evidence"]]}
+        if related_closure is not None:
+            bindings["related_upstream"] = [r["ref"] for r in ctx["related_dependency_closure"]]
         return ctx, bindings
 
     @staticmethod
@@ -848,6 +877,8 @@ class KnowledgeSession:
             for key in ("dependencies", "upstream", "impacted", "peers"):
                 for r in inputs[key]:
                     self._auth("metadata.read", r)
+            for r in inputs.get("related_upstream", []):
+                self._auth("metadata.read", r)
             for key in ("evidence", "related_evidence"):
                 for r in inputs[key]:
                     self._auth("evidence.read", r)
