@@ -21,6 +21,10 @@
 runtime/target/
 !deploy/
 !deploy/constraints-smoke.txt
+!deploy/trace-public.pem
+!.github/
+!.github/workflows/
+!.github/workflows/study-live.yml
 !tests/
 !tests/**
 !scripts/

@@ -22,6 +22,9 @@ RUN python -m pip install -c deploy/constraints-smoke.txt setuptools wheel \
 COPY schemas/f01 ./schemas/f01
 COPY schemas/f05 ./schemas/f05
 COPY schemas/f07 ./schemas/f07
+# Public test fixtures for independent study admission and workflow safety tests.
+COPY deploy/trace-public.pem ./deploy/trace-public.pem
+COPY .github/workflows/study-live.yml ./.github/workflows/study-live.yml
 COPY tests ./tests
 COPY scripts/container-check.sh ./scripts/container-check.sh
 USER 65532:65532
