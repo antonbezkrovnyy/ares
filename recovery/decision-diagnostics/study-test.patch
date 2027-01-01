@@ -1,0 +1,39 @@
+diff --git a/tests/test_decision_diagnostics.py b/tests/test_decision_diagnostics.py
+index b93b085..32f8f74 100644
+--- a/tests/test_decision_diagnostics.py
++++ b/tests/test_decision_diagnostics.py
+@@ -100,6 +100,34 @@ class Diagnostics(unittest.TestCase):
+                 finally:
+                     h.close();p.close()
+ 
++    def test_study_trace_actual_wire_failure_in_live_study_shape(self):
++        from uuid import uuid4
++        from ares_core.study_trace import (StudyTrace, decrypt_study_owner,
++                                           validate_public_study_trace)
++        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
++            root=Path(tmp);p=Peer(lambda v:bad_args(v) if not v["history"] else
++                                response({"action":"defer","reason":"insufficient_information"}))
++            h=Harness(root,peer=p)
++            try:
++                trace=StudyTrace(root,"parser.value_dispatch_gap",run_id=str(uuid4()),case_id=str(uuid4()),
++                    manifest_digest="a"*64,synthetic_authorized=True,public_key=self.pem,fingerprint=self.pin)
++                end=h.run(); self.assertEqual(end.tool_calls,0)
++                trace.capture(h.session,h.store,h.domain,h.adm["task_ref"],h.route,h.wf,h.gateway)
++                public=load_json((root/PUBLIC_FILE).read_bytes())
++                self.assertEqual(validate_public_study_trace(public),public)
++                self.assertEqual(public["tasks"][0]["analysis"]["decision_failures"],
++                    [{"sequence":1,"stage":"tool_arguments","category":"invalid_type"}])
++                row=public["tasks"][0]["turns"][0]
++                self.assertEqual(row["decision_diagnostic"],{"stage":"tool_arguments","category":"invalid_type"})
++                self.assertNotIn("path",row["decision_diagnostic"])
++                owner=decrypt_study_owner(load_json((root/OWNER_FILE).read_bytes()),public,self.key,self.pin)
++                self.assertEqual(owner["owner_diagnostics"][0]["detail"]["decision_diagnostic"],
++                    {"stage":"tool_arguments","category":"invalid_type","path":["decision","args","sample"]})
++                self.assertNotIn(MARKER.encode(),canonical_json(owner))
++                self.assertNotIn(MARKER.encode(),canonical_json(public))
++            finally:
++                h.close();p.close()
++
+     def test_unknown_usage_never_diagnostic_or_resend(self):
+         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}):
+             root=Path(tmp);p=Peer(unknown);h=Harness(root,peer=p)
