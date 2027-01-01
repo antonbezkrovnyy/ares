@@ -109,6 +109,21 @@ function render(s){
     heading(agents,"Recorded waiting / failure reasons");
     for(const [reason,count] of entries(c.waiting_or_terminal_failure_reasons))if(n(count)>0)meta(agents,label(reason),fmt(count));
   }
+  const w=d.stand_worker;
+  heading(agents,"Persistent stand worker");
+  if(w?.available){
+    meta(agents,"Daemon lock evidence",label(w.daemon_lock));
+    meta(agents,"Last recorded run",label(w.latest_recorded_run?.state));
+    meta(agents,"Last recorded tick",time(w.latest_recorded_run?.last_tick_at_epoch));
+    meta(agents,"Recorded provider mode",w.latest_recorded_run?.limits?.enable_loopback_provider?"Explicit local loopback":"Network disabled");
+    meta(agents,"Live health probe","Not performed");
+    outcomes(agents,w.queue_states,total(w.queue_states));
+    table(agents,["Case","Worker handoff","Current task","Owner Parser release","Feedback resolved"],
+      (w.recent_jobs??[]).map(j=>[mono(j.case_id),pill(j.state),pill(j.current_case?.task_state),
+       j.current_case?.available?(j.current_case.parser_release_recorded?"Recorded":"Not recorded"):"—",
+       j.current_case?.feedback_resolution_recorded===true?"Recorded":j.current_case?.feedback_resolution_recorded===false?"Not recorded":"—"]));
+    agents.append(elem("p","hint","Worker handoff is the last worker disposition; current owner progress is separately read from the existing case. No automatic publication or activation."));
+  }else unavailable(agents,w?.reason??"not_provisioned");
   const obHeads=["Observation","Received","Outcome","Attempt","Retention","Bytes","Bundle"];
   const obRows=arr=>arr.map(x=>[mono(x.observation_id),time(x.received_at_epoch),pill(x.outcome),fmt(x.active_attempt),
     label(x.availability)+(x.recoverable_by_retention===false?" / not recoverable":""),bytes(x.size_bytes),mono(x.bundle_id)]);

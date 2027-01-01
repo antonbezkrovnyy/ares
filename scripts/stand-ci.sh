@@ -94,7 +94,51 @@ stand operator admit-native --rules "$sample/rules-kv.json" --examples "$sample/
 first="$(bundle "$tmp/kv.json")"
 stand operator activate-native --bundle-id "$first" --expected-bundle-id none --operation-id "$(uid)" > "$tmp/active.json"
 stand sample-ingest --approve-local-processing > "$tmp/ingress.json"
-stand operator collect --limit 32 > "$tmp/collect.json"
+# Run the actual optional collector in this freshly allocated CI project.
+# The verified --project-name selects both the existing operator image and
+# the exact named volume. A hostile ambient ARES_STAND_PROJECT must not pick
+# a stale/different image. Do not print Compose config or environment secrets.
+worker_project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' "$d/stand.env")"
+worker_password="$(sed -n '2s/^ARES_STAND_NATS_PASSWORD=//p' "$d/stand.env")"
+printf '%s\n' "$worker_project" | grep -Eq '^ares-stand-[0-9a-f]{16}$'
+printf '%s\n' "$worker_password" | grep -Eq '^[0-9a-f]{48}$'
+worker_compose() {
+    COMPOSE_PROJECT_NAME="$worker_project" ARES_STAND_PROJECT=wrong-ambient-project ARES_STAND_NATS_PASSWORD="$worker_password" \
+        docker compose --project-name "$worker_project" --env-file "$d/stand.env" \
+        -f "$repo/compose.stand.yaml" -f "$repo/compose.stand-worker.yaml" --profile worker "$@"
+}
+worker_compose config --images > "$tmp/worker-images"
+grep -Fxq "$worker_project-operator" "$tmp/worker-images"
+! grep -Fq 'wrong-ambient-project' "$tmp/worker-images"
+worker_compose up -d --no-deps --pull never --no-build worker
+# Read real status while the persistent process is running. The owner lock
+# can transiently be busy during collection, so poll boundedly with no output.
+i=0
+while [ "$i" -lt 30 ]; do
+    if worker_compose exec -T worker python -m ares_core.stand_worker --root /var/lib/ares status >"$tmp/worker-live.json" 2>/dev/null && \
+       python3 - "$tmp/worker-live.json" <<'PYWORKER'
+import json,sys
+s=json.load(open(sys.argv[1]))
+r=s.get("latest_recorded_run") or {}
+assert s["source"]=="synthetic.audit" and s["daemon_lock"]=="held"
+assert r["state"]=="running" and r["collected_receipts_recorded"]==2 and r["jobs_started"]==0
+PYWORKER
+    then break; fi
+    i=$((i+1)); sleep 1
+done
+test "$i" -lt 30
+worker_compose stop worker
+worker_compose rm -f worker >/dev/null
+# Read the same durable journal through a new one-shot process. No worker
+# credentials or broker data appear in its captured stdout.
+worker_compose run --rm --no-deps --pull never worker status > "$tmp/worker-stopped.json"
+python3 - "$tmp/worker-stopped.json" <<'PYWORKER'
+import json,sys
+s=json.load(open(sys.argv[1]));r=s["latest_recorded_run"]
+assert s["daemon_lock"]=="free" and r["state"]=="stopped"
+assert r["collected_receipts_recorded"]==2 and r["jobs_started"]==0
+print("Worker acceptance: actual persistent network-none collector, 2 awaiting plans, no model dispatch, clean recorded stop.")
+PYWORKER
 stand operator pending --after 0 --limit 32 > "$tmp/pending.json"
 stand operator publish-outbox --demo-policy --limit 32 > "$tmp/broker.json"
 python3 - "$tmp" <<'PY'

@@ -16,6 +16,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import time
 from urllib.parse import urlsplit
 from uuid import uuid4, UUID, uuid5
 
@@ -392,9 +393,10 @@ class StandResearch:
     def _synthetic_origin(self,c):
         return self._fixture_origin(self._load_plan(c))
 
-    async def run(self,cid,route,*,authorize_route,authorize_external_model=False,temporal_client=None):
+    async def run(self,cid,route,*,authorize_route,authorize_external_model=False,temporal_client=None,worker_approval_deadline_epoch=None):
         """One explicit run. A later invocation observes, never reissues effects."""
         c = self._case(cid)
+        _need(not c.get("k18_case_id"),"coordinated_case_reserved")
         if c["run"] is not None:
             return self.status(cid)
         _need(type(route) is StudyRoute and authorize_route is True and c["model_material"] and
@@ -410,24 +412,31 @@ class StandResearch:
                   route.credential is None)
         _need(type(authorize_external_model) is bool and (loopback or (external and authorize_external_model)),
               "external_model_not_authorized")
-        origin_digest=self._synthetic_origin(c) if external else None
+        origin_digest=self._synthetic_origin(c) if external or worker_approval_deadline_epoch is not None else None
         _need(c["task_id"] and self.stand.session.get_task(c["task_id"])["state"] in {"REQUESTED","READY"},
               "task_not_runnable")
         oid, attempt = c["feedback"]["observation_id"], c["feedback"]["attempt"]
         _need(self.stand.observation(oid)["availability"]=="retained" and self.stand.active_pin()==c["previous_pin"],
               "observation_no_longer_pending")
         route_digest = _route_digest(route)
+        if worker_approval_deadline_epoch is not None:
+            _need(type(worker_approval_deadline_epoch) is int and loopback and
+                  not authorize_external_model and temporal_client is None and
+                  worker_approval_deadline_epoch-time.time()>=route.admission.case_timeout_seconds,
+                  "worker_approval_deadline")
         # Durable one-shot intent before *any* possible HTTP request. If the
         # host dies before a result, explicit observation/reconciliation only.
         c["run"]={"route_digest":route_digest,"state":"started","engine":"temporal" if temporal_client else "local",
                   "external_model_authorized":bool(external and authorize_external_model),
                   "synthetic_origin_manifest_digest":origin_digest}
+        if worker_approval_deadline_epoch is not None:
+            c["run"]["worker_approval_deadline_epoch"]=worker_approval_deadline_epoch
         self._save(c)
         with self._domain(c) as domain, ResearchMaterial(self.root/"turns.db",self.scope) as material:
             task=self.stand.ready_parser(c["task_id"],domain)
             task_ref={"scope":self.scope,"kind":"task","id":task["task_id"]}
             owner=self.stand.session
-            host=_LocalHost(route,owner,material,self.root,task_ref)
+            host=_LocalHost(route,owner,material,self.root,task_ref,worker_approval_deadline_epoch=worker_approval_deadline_epoch)
             worker_id=_id()
             worker=self.stand.store.session(self.scope,worker_id,roles=("worker","domain"),domain="parser")
             policy=_Policy(task_ref,worker_id,self.stand.operator_id,host.route_ref,domain)
@@ -465,11 +474,17 @@ class StandResearch:
         return self.status(cid)
 
     def publish_parser(self,cid):
-        c=self._case(cid); tid=c["task_id"]
+        c=self._case(cid)
+        _need(not c.get("k18_case_id") and c["run"] is not None,"task_binding")
+        return self._publish_parser_terminal(c)
+
+    def _publish_parser_terminal(self,c):
+        """Trusted terminal handoff after one-shot intent or K18 proof."""
+        cid=c["case_id"]; tid=c["task_id"]
         task=self.stand.session.get_task(tid)
         membership=self.stand.reconciler.task_binding(tid)
         _need(membership["feedback_ref"]==c["feedback"]["feedback_ref"] and membership["source"]==c["source"] and
-              membership["owner_domain"]=="parser" and c["run"] is not None, "task_binding")
+              membership["owner_domain"]=="parser", "task_binding")
         _need(all(r["state"] in {"settled","released"} for r in self._ledger(tid)), "uncertain_model_effect")
         _need(task["state"]=="SUCCEEDED" and len(task["result_refs"])==1 and task["evidence_refs"], "terminal_required")
         # A finished F03 candidate is not a release; independently see exact
@@ -685,7 +700,7 @@ class StandResearch:
         No downstream model run is claimed. The supplied exact native upstream
         pin is not rewritten and controls are not manufactured from the rule.
         """
-        c=self._case(cid);doc=_document(body,digest)
+        c=self._case(cid);_need(not c.get("k18_case_id"),"coordinated_case_reserved");doc=_document(body,digest)
         _keys(doc,"scope source operator_id case_id owner rule controls")
         owner=doc["owner"]; controls=doc["controls"]; rule=doc["rule"]
         _need(doc["case_id"]==cid and doc["scope"]==self.scope and doc["source"]==self.stand.source and
@@ -713,6 +728,11 @@ class StandResearch:
 
     def assemble(self,cid,releases):
         c=self._case(cid)
+        _need(not c.get("k18_case_id"),"coordinated_case_reserved")
+        return self._assemble(c,releases)
+
+    def _assemble(self,c,releases):
+        cid=c["case_id"]
         _need(type(releases) is list and 3<=len(releases)<=96 and c["parser_release"] in releases and
               len(set(map(_json,releases)))==len(releases) and
               all(type(r) is dict and r.get("kind")=="rule" and r.get("scope")==self.scope for r in releases) and
@@ -750,6 +770,16 @@ class StandResearch:
                 "feedback":self.stand.feedback(feedback["observation_id"],feedback["attempt"])}
 
 
+class _WorkerApprovalClock(CaseClock):
+    """The monotonic case limit AND the independently approved wall deadline."""
+    def __init__(self,admission,deadline):
+        super().__init__(admission)
+        self.approval_deadline=deadline
+
+    def remaining(self):
+        return min(super().remaining(),max(0.0,self.approval_deadline-time.time()))
+
+
 class _LocalHost:
     """Reuse K05 StudyRoute's explicit deadline/budget/actual HTTP adapters.
 
@@ -757,9 +787,9 @@ class _LocalHost:
     K05 private material journal and F02/F04 receipts retain exact actions and
     usage; this additional private journal retains only call latency counters.
     """
-    def __init__(self,route,owner,material,directory,task_ref):
+    def __init__(self,route,owner,material,directory,task_ref,*,worker_approval_deadline_epoch=None):
         self.route,self.owner,self.material=route,owner,material
-        self.clock=CaseClock(route.admission)
+        self.clock=CaseClock(route.admission) if worker_approval_deadline_epoch is None else _WorkerApprovalClock(route.admission,worker_approval_deadline_epoch)
         self.trace=self
         self.scheduler=Scheduler(owner,{"research":1})
         self.provider=_StudyHTTPProvider(route,material,self.clock,self)
