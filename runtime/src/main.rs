@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod candidate_index;
 mod parser_graph;
 mod normalization_primitives;
 mod normalization_chain;
@@ -944,33 +946,31 @@ fn failure(o: &str, matched: &[Ref], d: &str) -> V {
 }
 type Caps<'a> = BTreeMap<&'a str,(Option<V>,String)>;
 type Match<'a> = Result<(&'a Parser,Caps<'a>,Vec<Ref>),V>;
-fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> {
-        x.validate()?;
-        let ps: Vec<_> = all.iter()
-            .filter(|p| p.source == x.source)
-            .collect();
-        if ps.is_empty() {
-            return Ok(Err(failure("unknown_format", &[], "parser.source")));
-        }
-        if x.raw.len() > MAX_INPUT {
-            return Ok(Err(failure("parser_error", &[], "parser.resource")));
-        }
-        let jr = strict(x.raw.as_bytes()).ok().and_then(|x| {
-            x.as_object().map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<Obj>()
-            })
-        });
+fn decoded_record(x:&Input)->Option<Obj>{
+    strict(x.raw.as_bytes()).ok().and_then(|x|x.as_object().map(|m|
+        m.iter().map(|(k,v)|(k.clone(),v.clone())).collect::<Obj>()))
+}
+fn parse_input<'a>(all:&'a [Parser],components:&[V],x:&Input)->Res<Match<'a>>{
+    x.validate()?;
+    let ps:Vec<_>=all.iter().filter(|p|p.source==x.source).collect();
+    if ps.is_empty(){return Ok(Err(failure("unknown_format",&[],"parser.source")));}
+    if x.raw.len()>MAX_INPUT{return Ok(Err(failure("parser_error",&[],"parser.resource")));}
+    let jr=decoded_record(x);
+    let all_json=ps.iter().all(|p|p.codec==Codec::JsonObject);
+    // The deployed reference remains exhaustive. Candidate selection is an
+    // isolated experiment over the same evaluator, not a runtime option.
+    parse_candidates(ps.into_iter(),components,x,jr.as_ref(),all_json)
+}
+fn parse_candidates<'a>(ps:impl IntoIterator<Item=&'a Parser>,components:&[V],x:&Input,jr:Option<&Obj>,all_json:bool)->Res<Match<'a>>{
         let mut hits = vec![];
         let mut errors = vec![];
-        for p in &ps {
+        for p in ps {
             if x.raw.len() > p.max_bytes {
                 errors.push("parser.resource".to_owned());
                 continue;
             }
             if p.codec==Codec::ComponentGraph{
-                let p=*p;let r=parser_graph::run(p,components,&x.raw)?;
+                let r=parser_graph::run(p,components,&x.raw)?;
                 match r["outcome"].as_str(){
                     Some("unique_match")=>{
                         let caps:Caps<'a>=p.captures.iter().map(|c|{
@@ -985,7 +985,7 @@ fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> 
                 continue;
             }
             let rec = match p.codec {
-                Codec::JsonObject => jr.clone(),
+                Codec::JsonObject => jr.cloned(),
                 Codec::OrderedKv => ordered(&x.raw, p),
                 Codec::LiteralTemplate => p.template.as_ref().and_then(|t| template_capture(&x.raw,t)),
                 Codec::ComponentGraph=>None,
@@ -1021,7 +1021,7 @@ fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> 
                     ))
                 })
                 .collect::<Res<_>>()?;
-            hits.push((*p, caps));
+            hits.push((p, caps));
         }
         let mut matched: Vec<_> = hits.iter().map(|(p, _)| p.r.clone()).collect();
         matched.sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
@@ -1036,7 +1036,7 @@ fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> 
             return Ok(Err(failure(
                 "unknown_format",
                 &matched,
-                if ps.iter().all(|p| p.codec == Codec::JsonObject) && jr.is_none() {
+                if all_json && jr.is_none() {
                     "parser.decode"
                 } else {
                     "parser.no_match"
@@ -1046,8 +1046,8 @@ fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> 
         let (p,caps)=hits.pop().unwrap();
         Ok(Ok((p,caps,matched)))
 }
-fn parser_preview_all(ps:&[Parser],components:&[V],x:&Input)->Res<V> {
-    Ok(match parse_input(ps,components,x)? {
+fn parser_preview_result(result:Match<'_>)->V {
+    match result {
         Err(mut v)=>{ let m=v.as_object_mut().unwrap(); m.remove("event"); m.insert("captures".into(),V::Null); v },
         Ok((p,caps,matched))=>{
             let values:Obj=caps.into_iter().map(|(k,(v,path))| {
@@ -1055,7 +1055,10 @@ fn parser_preview_all(ps:&[Parser],components:&[V],x:&Input)->Res<V> {
             }).collect();
             json!({"outcome":"unique_match","matched_parsers":matched,"diagnostics":[],"parser":p.r,"capture_schema":p.capture_schema,"captures":values})
         }
-    })
+    }
+}
+fn parser_preview_all(ps:&[Parser],components:&[V],x:&Input)->Res<V>{
+    Ok(parser_preview_result(parse_input(ps,components,x)?))
 }
 #[cfg(test)]
 fn parser_preview(ps:&[Parser],x:&Input)->Res<V>{parser_preview_all(ps,&[],x)}
