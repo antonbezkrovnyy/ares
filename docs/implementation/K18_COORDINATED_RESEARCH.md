@@ -20,7 +20,8 @@ benchmark, a Temporal server test, or a Rust activation proof.
    domain. There is no generic multi-domain model credential.
 3. An actual F02 ActivityBackend admits and ticks each stage using F03's
    native domain tools. Durable operation IDs bind task/attempt/checkpoint
-   revision. A lost/claimed tick is uncertain, not permission to retry.
+   revision. A lost/claimed tick is uncertain, not permission to retry,
+   even if F03 reached terminal success before the activity completion receipt.
    Existing valid catalog artifacts can be reused through the ordinary F03
    owner path; no shortcut from identity to applicability.
 4. Every stage must succeed, produce evidence and have fully accounted
@@ -31,7 +32,10 @@ benchmark, a Temporal server test, or a Rust activation proof.
    progress. Approval of a downstream stage pins its predecessor in its own
    owner inputs, checks typed capabilities from the actual native rule, then
    creates/closes an existing K06 directed requirement using a
-   requester-owned readback recheck. A new capability deficit stops with
+   requester-owned readback recheck. An approved stage interrupted between
+   READY and dependency creation/recheck cannot run: exact SATISFIED
+   requirement and the requester's matched recheck receipt are mandatory.
+   A new capability deficit stops with
    `coordination.typed_requirement_needed`; it requires the separate
    explicit typed-neighbor workflow, not implicit approval by this
    coordinator.

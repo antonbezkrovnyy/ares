@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from uuid import uuid4
 from ares_core._f04 import timestamp
 from ares_core.contracts import content_digest,load_json
@@ -17,7 +18,7 @@ from ares_core.downstream_examples import document_cases
 from ares_core.downstream_research import DownstreamResearchDomain
 from ares_core.gateway import ModelGateway,RoutePolicy,Limits
 from ares_core.knowledge_pilot import (_PilotGate,_parser_controls,_parser_suite,_publish_parser,_StageView,_producer,
-                                    _TeachingTarget,_PublicDescriptor,_row,_wire,_captures,_RULE,_TAG,SOURCE)
+                                    _TeachingTarget,_PublicDescriptor,_row,_wire,_captures,_RULE,_TAG,_KEYS,SOURCE)
 from ares_core.knowledge_registry import KnowledgeRegistry
 from ares_core.orchestration import LocalWorkflow
 from ares_core.parser_research import ParserResearchDomain
@@ -113,6 +114,12 @@ class Coordinated(TestCase):
         n=self.downstream("normalization",p_ref,p_rule)
         self.err("typed_requirement_needed",self.prepare,"normalization",n,p_rule,bad=True)
         self.refuse.add("normalization");self.err("stage_denied",self.prepare,"normalization",n,p_rule);self.refuse.clear()
+        # Lost coordinator between READY and creating durable dependency cannot
+        # execute a downstream task even if a caller sees the READY state.
+        with patch.object(self.k06,"require_neighbor",side_effect=RuntimeError("lost")):
+            with self.assertRaises(RuntimeError):self.prepare("normalization",n,p_rule)
+        self.err("requester_recheck_required",self.co.step,self.cid,"normalization",n)
+        self.assertEqual(len({name for _,name in self.scripted}),1)
         r=self.prepare("normalization",n,p_rule);self.assertEqual(self.ctrl.get_requirement(r["stages"]["normalization"]["requirement_id"])["state"],"SATISFIED")
         r=self.drive("normalization",n);ntid=r["stages"]["normalization"]["task_id"]
         self.assertEqual(r["stages"]["normalization"]["phase"],"awaiting_owner_release")
@@ -143,3 +150,37 @@ class Coordinated(TestCase):
         p=self.parser();self.refuse.add("parser");self.err("stage_denied",self.prepare,"parser",p);self.refuse.clear()
         self.prepare("parser",p);self.refuse.add("parser");self.err("stage_denied",self.co.step,self.cid,"parser",p)
         self.assertEqual(self.scripted,[])
+
+    def test_exact_reuse_and_case_caps(self):
+        self.err("budget",self.co.create_case,self.feedback,case_limits=Limits(1,1,1,1,{"currency":"USD","amount":"0"}),
+                 route_refs=self.route,stage_limits={n:StageLimits(12,16,65536,2048,16,1) for n in DOMAINS},
+                 deadline=timestamp(self.gw.clock()+timedelta(seconds=120)),synthetic_authorized=True)
+        doc={"format":"ares.parser/1.0.0","id":_RULE,"version":"1.0.0","source":SOURCE,
+             "capture_schema":"1.0.0","codec":"json-object","discriminators":{"family":_row()["family"]},"max_bytes":4096,
+             "captures":[{"name":k,"key":k,"required":k!="user"} for k in _KEYS]}
+        ref=_publish_parser(self.w["parser"],self.p["parser"],doc,self.p_proof)
+        p=self.parser();self.prepare("parser",p);out=self.drive("parser",p)
+        self.assertEqual(out["stages"]["parser"]["phase"],"awaiting_owner_release")
+        self.assertEqual(out["accounting"]["ledger_rows"],0);self.assertEqual(self.scripted,[])
+        # Reuse still needs explicit acceptance of the already published exact rule.
+        self.assertEqual(self.co.accept_release(self.cid,"parser",self.o["parser"],ref,p)["stages"]["parser"]["phase"],"release_accepted")
+
+    def test_lost_marker_after_terminal_success(self):
+        p=self.parser();self.prepare("parser",p)
+        # Inject only the loss of ActivityBackend's completion marker after
+        # native owner F03 has written a successful terminal result.
+        from ares_core import temporal_adapter
+        orig=temporal_adapter.record_receipt
+        class Lost(BaseException):pass
+        def crash(db,key,kind,op,body,receipt):
+            if kind=="temporal.tick" and self.ctrl.get_task(body["task"])["state"]=="SUCCEEDED":raise Lost()
+            return orig(db,key,kind,op,body,receipt)
+        with patch.object(temporal_adapter,"record_receipt",side_effect=crash):
+            with self.assertRaises(Lost):self.drive("parser",p)
+        out=self.co.status(self.cid)
+        self.assertEqual(out["stages"]["parser"]["task_state"],"SUCCEEDED")
+        self.assertEqual(out["stages"]["parser"]["phase"],"uncertain_activity")
+        self.assertIsNone(out["accounting"]["confirmed_cost_so_far"])
+        tid=out["stages"]["parser"]["task_id"];doc=p.rule_for_candidate(tid,self.ctrl.get_task(tid)["result_refs"][0])
+        ref=_publish_parser(self.w["parser"],self.p["parser"],doc,self.p_proof)
+        self.err("accounting",self.co.accept_release,self.cid,"parser",self.o["parser"],ref,p)

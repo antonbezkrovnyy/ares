@@ -406,11 +406,38 @@ class ResearchCoordinator:
                     "outstanding_input_tokens":rin,"outstanding_output_tokens":rout,"outstanding_cost":format(reserved,"f"),
                     "confirmed_cost_so_far":None if unknown else format(actual,"f"),"budget_exceeded":over,"domains":per}
 
+    def _verified_requirement(self,db,c,s):
+        """A recovered sidecar task cannot run between READY and requester recheck."""
+        if s["upstream_ref"] is None:return
+        prev,_,child=self._predecessor(db,c,s["domain"])
+        row,_=self._stage(db,c["case_id"],s["domain"])
+        rid=row["requirement_id"];tid=row["task_id"]
+        _need(prev["release_ref"]==s["upstream_ref"],"release_stale")
+        _need(rid is not None,"requester_recheck_required")
+        req=self.session.get_requirement(rid)
+        expected={"capability_kind":"verified_upstream","criterion_ref":s["criterion_ref"]}
+        _need(req["source_task_id"]==tid and req["target_task_id"]==child and
+              req["state"]=="SATISFIED" and req["requester_domain"]==s["domain"] and
+              req["target_domain"]==DOMAINS[DOMAINS.index(s["domain"])-1] and
+              req["criteria"]==[expected] and req["resolved_artifact_refs"]==[to_version_ref(s["upstream_ref"],published=True)] and
+              req["resolved_evidence_refs"]==self.session.get_task(child)["evidence_refs"],"requester_recheck_required")
+        with self.session.atomic() as f02:
+            allowed=f02.execute("SELECT outcome FROM f04_recheck WHERE scope=? AND task_id=? AND requirement_id=? AND revision=?",
+                                (self.key,tid,rid,req["revision"])).fetchone()
+            _need(allowed is not None and allowed[0]=="matched","requester_recheck_required")
+
+    def _claimed(self,task_id):
+        # A lost marker after F03 terminal success is also uncertain. Never
+        # require an active attempt to detect a prior unresolved claim.
+        if self.session.get_task(task_id)["current_epoch"]==0:return False
+        with self.session.atomic() as f02:
+            return f02.execute("SELECT 1 FROM temporal_tick WHERE scope=? AND task_id=? AND state='claimed'",
+                               (self.key,task_id)).fetchone() is not None
+
     def _before_handoff(self,c,s):
         self._authorized_case(c);self._authorized_stage(c,s)
         with self.journal.tx() as db:
-            _need(s["upstream_ref"] is None or self._predecessor(db,c,s["domain"])[0]["release_ref"]==s["upstream_ref"],
-                  "release_stale")
+            self._verified_requirement(db,c,s)
             a=self._accounting(c,self._rows(db,c["case_id"]))
         _need(not a["budget_exceeded"],"budget")
         _need(all(x["open_or_unknown"]==0 for n,x in a["domains"].items() if n!=s["domain"]),"accounting")
@@ -421,7 +448,7 @@ class ResearchCoordinator:
             c=self._case(db,cid);r,s=self._stage(db,cid,name);tid=r["task_id"];_need(tid is not None,"task_binding")
         self._authorized_case(c);self._authorized_stage(c,s);_need(self._owner_plan(domain,name)==s["plan"],"plan_changed")
         task=self.session.get_task(tid);self._task_matches(c,s,task)
-        if task["state"] not in ("READY","RUNNING","VALIDATING","VALIDATED"):return self.status(cid)
+        if self._claimed(tid) or task["state"] not in ("READY","RUNNING","VALIDATING","VALIDATED"):return self.status(cid)
         _need(task["state"]!="READY" or task["current_epoch"]==0,"retry_requires_new_session")
         self._before_handoff(c,s)
         tref={"kind":"task","id":tid,"scope":self.scope}
@@ -465,6 +492,8 @@ class ResearchCoordinator:
             tid=row["task_id"];task=self.session.get_task(tid);self._task_matches(c,s,task)
             _need(task["state"]=="SUCCEEDED" and len(task["result_refs"])==1 and task.get("evidence_refs")
                   and not self.session.list_pending_effects(tid),"unverified_task")
+            self._verified_requirement(db,c,s)
+            _need(not self._claimed(tid),"accounting")
             a=self._accounting(c,self._rows(db,cid))
             _need(not a["budget_exceeded"] and a["open_or_unknown"]==0,"accounting")
             _need(a["domains"][name]["ledger_rows"]==self.session.get_checkpoint(tid)["checkpoint"]["model_calls"],"accounting")
@@ -494,19 +523,15 @@ class ResearchCoordinator:
                 r,s=self._stage(db,cid,n);task=self.session.get_task(r["task_id"]) if r["task_id"] else None
                 if task:self._task_matches(c,s,task)
                 accept=_decode(r["accepted"],r["accepted_digest"]) if r["accepted"] else None
-                claimed=False
-                if task and task["state"] in ("RUNNING","VALIDATING","VALIDATED"):
-                    with self.session.atomic() as f02:
-                        claimed=f02.execute("SELECT 1 FROM temporal_tick WHERE scope=? AND task_id=? AND attempt_id=? AND epoch=? AND state='claimed'",
-                                            (self.key,task["task_id"],task["active_attempt_id"],task["current_epoch"])).fetchone() is not None
+                claimed=bool(task and self._claimed(task["task_id"]))
                 current=False
                 if accept:
                     try:
                         _,receipt=self._release(accept["release_ref"]);current=_hash(receipt)==accept["gate_digest"]
                     except (CoordinationError,KnowledgeError):current=False
-                phase=("release_accepted" if current else "release_stale" if accept else
+                phase=("uncertain_activity" if claimed else "release_accepted" if current else "release_stale" if accept else
                        "awaiting_owner_release" if task and task["state"]=="SUCCEEDED" else
-                       "uncertain_activity" if claimed else "approved" if not task else task["state"])
+                       "approved" if not task else task["state"])
                 stages[n]={"phase":phase,"task_state":task["state"] if task else None,"task_id":r["task_id"],
                            "requirement_id":r["requirement_id"],"owner_principal":s["owner"]["principal_id"],
                            "worker_id":s["worker_id"],"release_ref":accept["release_ref"] if accept else None,
