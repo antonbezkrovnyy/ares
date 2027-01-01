@@ -10,6 +10,7 @@ import re
 from .contracts import canonical_json, content_digest, validate_contract
 from .contracts_schema import MAX_INT
 from .domains.pipeline import _transform
+from .normalization_primitives import UNITS, FAILURE_REASONS
 from .domains.rules import (DomainError, MAX_FIELDS, TYPES, normalization_field_shape,
     normalization_shape, parser_shape, ref as native_ref, require, token, version)
 from .downstream_checks import CLASSES, _Stage, check_samples, projection
@@ -24,7 +25,7 @@ ASSET_CONTROLS="ares.normalization.asset-controls/1.0.0"
 PROFILE_CONTROLS="ares.normalization.profile-controls/1.0.0"
 GATE_VERSION="normalization-reusable/1.0.0"
 _ASSETS={SEMANTIC:"capability",LOOKUP:"dictionary",TRANSFORM:"component",PROFILE:"component"}
-_ERROR_REASONS=frozenset(("missing","empty","null","type","range","invalid","unknown_enum","timestamp_context_or_format"))
+_ERROR_REASONS=FAILURE_REASONS
 _STAMP=re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 
 def _shape(obj,*keys): require(type(obj) is dict and set(obj)==set(keys),"normalization.asset_shape")
@@ -52,7 +53,7 @@ def _type_unit(typ,unit):
 
 def _field(operation,mapping,*,name="value",capture="input",required=True):
     f={"name":name,"capture":capture,"operation":operation,"required":required,
-       "unit":"bytes" if operation=="uint-bytes" else None,"mapping":deepcopy(mapping)}
+       "unit":UNITS[operation],"mapping":deepcopy(mapping)}
     normalization_field_shape(f);return f
 
 def dependencies(doc,scope):
@@ -71,7 +72,7 @@ def dependencies(doc,scope):
         _shape(doc,"format","id","version","input","operation","type","unit","parameters","dictionary")
         op=doc["operation"]
         require(doc["input"]=="scalar" and type(op) is str and op in TYPES and doc["type"]==TYPES[op]
-                and doc["unit"]==("bytes" if op=="uint-bytes" else None),"normalization.transform")
+                and doc["unit"]==UNITS[op],"normalization.transform")
         if op=="enum":
             require(doc["parameters"]=={},"normalization.transform_parameters")
             return [_pin(doc["dictionary"],scope,kind="dictionary")]
