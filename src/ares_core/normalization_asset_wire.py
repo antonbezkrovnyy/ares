@@ -3,6 +3,7 @@ from copy import deepcopy
 from jsonschema import Draft202012Validator
 from .contracts import canonical_json, validate_contract
 from .domains.rules import TYPES, token, version, valid_utc_offset, require
+from .normalization_primitives import UNITS, parameter_kind
 from .normalization_knowledge import SEMANTIC,LOOKUP,TRANSFORM,PROFILE,dependencies,_pin,_type_unit
 
 ASSET_FORMATS=(SEMANTIC,LOOKUP,TRANSFORM,PROFILE)
@@ -83,7 +84,7 @@ def asset_response_schema(ctx):
     if fmt==SEMANTIC:return _obj(type_slot=_idx(len(c["choices"])))
     if fmt==LOOKUP:return _obj(entries=_arr(_obj(key_slot=_idx(len(c["keys"])),value_slot=_idx(len(c["values"]))),len(c["keys"])))
     if fmt==TRANSFORM:
-        arms=[];ops=[x for x in c["operations"] if x not in ("enum","syslog-year-timestamp")]
+        arms=[];ops=[x for x in c["operations"] if parameter_kind(x)=="none"]
         if ops:arms.append(_obj(operation=_enum(ops)))
         if "enum" in c["operations"]:arms.append(_obj(operation=_enum(("enum",)),dictionary_slot=_idx(len(c["dictionaries"]))))
         if "syslog-year-timestamp" in c["operations"]:arms.append(_obj(operation=_enum(("syslog-year-timestamp",)),offset_slot=_idx(len(c["offsets"]))))
@@ -101,7 +102,7 @@ def materialize_asset(ctx,wire):
         doc.update(input="string",output="string",unknown="reject",
                    mapping={c["keys"][r["key_slot"]]["value"]:c["values"][slot(r["value_slot"])]["value"] for r in rows})
     elif fmt==TRANSFORM:
-        op=wire["operation"];doc.update(input="scalar",operation=op,type=TYPES[op],unit="bytes" if op=="uint-bytes" else None,
+        op=wire["operation"];doc.update(input="scalar",operation=op,type=TYPES[op],unit=UNITS[op],
             parameters={"offset":c["offsets"][slot(wire["offset_slot"])]} if op=="syslog-year-timestamp" else {},
             dictionary=c["dictionaries"][slot(wire["dictionary_slot"])] if op=="enum" else None)
     else:
