@@ -52,6 +52,12 @@ class ChainHTTPTests(ChainHTTPFixture):
             self.assertEqual(r['status'],'stopped');self.assertFalse(r['cases'][0]['activated']);self.assertEqual(r['authored_assets'],[])
             self.assertIsNone(r['usage']['actual_input_tokens']);self.assertEqual(r['usage']['unsettled_rows'],1)
             self.assertEqual(r['possible_http_handoffs'],1);self.assertFalse(r['usage']['accounting_complete'])
+            shard=load_json((root/'01'/PUBLIC_FILE).read_bytes());turn=shard['task']['turns'][0]
+            self.assertEqual(turn['transport_provenance'],{'handoff':'possible','category':'http_status_non200','status_class':'5xx'})
+            envelope=load_json((root/'01'/OWNER_FILE).read_bytes());owner=decrypt_owner_shard(envelope,shard,self.private)
+            detail=next(x['detail']['transport_provenance']for x in owner['owner_diagnostics']if 'transport_provenance'in x.get('detail',{}))
+            self.assertEqual(detail,{'stage':'response_headers',**turn['transport_provenance']})
+            self.assertNotIn(b'UNTRUSTED_MOCK_BODY',canonical_json([shard,owner]))
             with self.assertRaises(FileExistsError):run_http_chain(self.binary,root,a)
             self.assertEqual(len(server.views),1)
 
