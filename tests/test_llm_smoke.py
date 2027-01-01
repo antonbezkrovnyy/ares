@@ -11,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ares_core.domains.examples import baseline_rules
+from ares_core.domains.examples import baseline_rules, baseline_examples
+from ares_core.llm_brief import SMOKE_PROFILE
 from test_llm_provider import MODEL, SECRET, response, wire_rule
 
 
@@ -123,6 +124,38 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(report["reason"], "config.state_directory_unavailable")
         self.assertEqual(len(self.peer.requests), 3)
+
+    def test_owner_profile_and_visible_schema_reach_all_three_model_requests(self):
+        code, report = self.cli("--execute", *self.flags)
+        self.assertEqual((code, report["status"]), (0, "validated_not_published"), report)
+        contexts = {}
+        for _, _, body in self.peer.requests:
+            system, user = body["messages"]
+            content = json.loads(user["content"])
+            domain = content["domain"]
+            contexts[domain] = content
+            self.assertEqual(content["research_profile"], SMOKE_PROFILE)
+            self.assertEqual(content["output_schema"], body["response_format"]["json_schema"]["schema"])
+            self.assertIn("Never fabricate a rule to avoid unknown", system["content"])
+            self.assertNotIn("expected", content)
+            self.assertNotIn("diagnostics", content)
+            self.assertNotIn("observation_id", content)
+            self.assertNotIn("rule", content["owner_contract"])
+            self.assertNotIn("demo-7", json.dumps(content))
+            self.assertNotIn("doc-12", json.dumps(content))
+        self.assertEqual(set(contexts), {"parser", "normalization", "taxonomy"})
+        parser = contexts["parser"]["owner_contract"]["source_contract"]
+        fields = parser["ordered_fields"]
+        self.assertEqual([f["logical_name"] for f in fields], ["timestamp", "user", "op", "object", "bytes"])
+        self.assertEqual([f["required"] for f in fields], [True, False, True, True, True])
+        self.assertEqual(parser["record_limit_bytes"], 4096)
+        self.assertTrue(all(sample not in {e["raw"] for e in baseline_examples()}
+                            for sample in contexts["parser"]["samples"]))
+        normal = contexts["normalization"]["owner_contract"]["normalized_interface"]
+        self.assertEqual([f["field"] for f in normal], ["event_time", "actor", "action", "document", "size_bytes"])
+        self.assertEqual(normal[-1]["unit"], "bytes")
+        self.assertEqual(contexts["taxonomy"]["owner_contract"]["class_catalog"]["class_name"], "document.read")
+        self.assertEqual(contexts["taxonomy"]["owner_contract"]["module_catalog"]["fields"][0]["unit"], "bytes")
 
     def test_independent_validation_rejects_wrong_semantics(self):
         self.peer.mode = "validation_failure"

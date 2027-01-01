@@ -23,6 +23,7 @@ from .engine_fixture import FixturePolicy, ScriptedGateway
 from .engine_types import Decision, ToolCall
 from .gateway import Limits, ModelGateway, ModelRequest, RoutePolicy
 from .llm_provider import DOMAINS, OpenAIProposalProvider, ProposalStore, ProviderConfig, validate_candidate_set
+from .llm_brief import SMOKE_PROFILE
 from .orchestration import LocalWorkflow
 from .scheduler import Scheduler
 from .state import SQLiteStateStore
@@ -170,7 +171,8 @@ def execute(args, report):
                     customer_authorized=config.payer == "customer"))
                 protected = store.provision(task_ref=admission["task_ref"], route_policy_ref=policy, domain=domain,
                     rule_id=f"synthetic.smoke.{domain}", source=SOURCE, samples=samples,
-                    upstream=candidates[-1]["rule"] if candidates else None, synthetic_authorized=True)
+                    upstream=candidates[-1]["rule"] if candidates else None, synthetic_authorized=True,
+                    research_profile=SMOKE_PROFILE)
                 req = ModelRequest(uid(), uid(), scope, admission["task_ref"], admission["attempt_id"],
                     admission["epoch"], uid(), policy, config.model, config.payer, config.route_kind,
                     protected, args.max_input_tokens, args.max_output_tokens, per_call,

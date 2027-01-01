@@ -19,6 +19,7 @@ from ares_core.engine import AgentEngine
 from ares_core.engine_fixture import FixturePolicy, ScriptedGateway
 from ares_core.engine_types import Decision, ToolCall
 from ares_core.gateway import Limits, ModelGateway, ModelRequest, RoutePolicy
+from ares_core.llm_brief import SMOKE_PROFILE
 from ares_core.llm_provider import (OpenAIProposalProvider, ProposalError, ProposalStore,
                                    ProviderConfig, validate_candidate_set)
 from ares_core.scheduler import Scheduler
@@ -224,6 +225,15 @@ class ProposalTests(unittest.TestCase):
         self.assert_control("policy.denied", lambda: self.gw.invoke(replace(other, context_ref=req.context_ref), admission_id=aid))
         self.store.revoke(other.context_ref)
         self.assert_control("policy.denied", lambda: self.gw.invoke(other, admission_id=aid))
+        self.assertEqual(self.peer.requests, [])
+
+    def test_profile_is_enumerated_and_source_bound(self):
+        req, _ = self.request()
+        for profile, source in (("arbitrary.instructions", SOURCE), (SMOKE_PROFILE, "other.synthetic")):
+            with self.assertRaisesRegex(ProposalError, "policy.denied"):
+                self.store.provision(task_ref=req.task_ref, route_policy_ref=req.route_policy_ref,
+                    domain="parser", rule_id="test", source=source, samples=[baseline_record()],
+                    synthetic_authorized=True, research_profile=profile)
         self.assertEqual(self.peer.requests, [])
 
     def test_timeout_unknown_and_no_replay(self):
