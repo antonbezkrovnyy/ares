@@ -1,0 +1,515 @@
+{
+  "$comment": "Structural only. validate_bundle additionally verifies exact digests, closure, canonical and resource constraints.",
+  "$defs": {
+    "normalization": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_schema": {
+          "const": "1.0.0"
+        },
+        "fields": {
+          "items": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "operation": {
+                      "const": "nonempty-string"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "type": {
+                      "const": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "operation": {
+                      "const": "utc-timestamp"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "type": {
+                      "const": "timestamp"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "operation": {
+                      "const": "uint-bytes"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "type": {
+                      "const": "integer"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "operation": {
+                      "const": "enum"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "type": {
+                      "const": "string"
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "capture": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "mapping": {
+                "additionalProperties": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "maxProperties": 32,
+                "type": "object"
+              },
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "operation": {
+                "enum": [
+                  "nonempty-string",
+                  "utc-timestamp",
+                  "uint-bytes",
+                  "enum"
+                ]
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "type": {
+                "enum": [
+                  "integer",
+                  "string",
+                  "timestamp"
+                ]
+              },
+              "unit": {
+                "enum": [
+                  null,
+                  "bytes"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "capture",
+              "operation",
+              "required",
+              "unit",
+              "mapping",
+              "type"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "parser": {
+          "$ref": "#/$defs/rule_ref"
+        },
+        "ref": {
+          "$ref": "#/$defs/rule_ref"
+        }
+      },
+      "required": [
+        "parser",
+        "capture_schema",
+        "fields",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "parser": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_schema": {
+          "const": "1.0.0"
+        },
+        "captures": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "key",
+              "required"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "codec": {
+          "enum": [
+            "json-object",
+            "ordered-kv"
+          ]
+        },
+        "discriminators": {
+          "additionalProperties": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "maxProperties": 32,
+          "type": "object"
+        },
+        "max_bytes": {
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ref": {
+          "$ref": "#/$defs/rule_ref"
+        },
+        "source": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "capture_schema",
+        "codec",
+        "max_bytes",
+        "discriminators",
+        "captures",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "rule_ref": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "taxonomy": {
+      "additionalProperties": false,
+      "properties": {
+        "class_id": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+          "type": "string"
+        },
+        "class_version": {
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "type": "string"
+        },
+        "condition": {
+          "additionalProperties": false,
+          "properties": {
+            "equals": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "field": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "field",
+            "equals"
+          ],
+          "type": "object"
+        },
+        "core": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "event_time": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "object": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "subject": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_time",
+            "action",
+            "subject",
+            "object"
+          ],
+          "type": "object"
+        },
+        "module": {
+          "additionalProperties": false,
+          "properties": {
+            "fields": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "field": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "type": {
+                    "enum": [
+                      "string",
+                      "integer"
+                    ]
+                  },
+                  "unit": {
+                    "enum": [
+                      null,
+                      "bytes"
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "field",
+                  "type",
+                  "unit",
+                  "required"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "id": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "fields"
+          ],
+          "type": "object"
+        },
+        "normalization": {
+          "$ref": "#/$defs/rule_ref"
+        },
+        "ref": {
+          "$ref": "#/$defs/rule_ref"
+        }
+      },
+      "required": [
+        "normalization",
+        "class_id",
+        "class_version",
+        "condition",
+        "core",
+        "module",
+        "ref"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://ares.local/schemas/f07/ir.bundle.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "normalizers": {
+          "items": {
+            "$ref": "#/$defs/normalization"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "parsers": {
+          "items": {
+            "$ref": "#/$defs/parser"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "taxonomies": {
+          "items": {
+            "$ref": "#/$defs/taxonomy"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "parsers",
+        "normalizers",
+        "taxonomies"
+      ],
+      "type": "object"
+    },
+    "manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "bundle_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "compiler_version": {
+          "const": "1.0.0"
+        },
+        "examples_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "extensions": {
+          "const": {
+            "normalization": "1.0.0",
+            "parser": "1.0.0",
+            "taxonomy": "1.0.0"
+          }
+        },
+        "format": {
+          "const": "ares.ir.manifest/1.0.0"
+        },
+        "input_schema": {
+          "const": "1.0.0"
+        },
+        "ir_version": {
+          "const": "1.0.0"
+        },
+        "limits": {
+          "const": {
+            "max_fields": 32,
+            "max_input_bytes": 4096,
+            "max_rules_per_domain": 32
+          }
+        },
+        "output_schema": {
+          "const": "1.0.0"
+        },
+        "previous_bundle_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rules_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "runtime_version": {
+          "const": "1.0.0"
+        },
+        "validation_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "validator_version": {
+          "const": "1.0.0"
+        }
+      },
+      "required": [
+        "format",
+        "compiler_version",
+        "ir_version",
+        "runtime_version",
+        "input_schema",
+        "output_schema",
+        "validator_version",
+        "bundle_id",
+        "rules_digest",
+        "examples_digest",
+        "validation_digest",
+        "artifact_digest",
+        "previous_bundle_id",
+        "limits",
+        "extensions"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "manifest",
+    "artifact"
+  ],
+  "type": "object"
+}

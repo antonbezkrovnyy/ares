@@ -1,6 +1,18 @@
-FROM python:3.12.16-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+# The Rust executable is built and tested in the builder; runtime image has no
+# compiler toolchain and no model credentials.
+FROM rust:1.85.1-bookworm@sha256:e51d0265072d2d9d5d320f6a44dde6b9ef13653b035098febd68cce8fa7c0bc4 AS runtime-build
 WORKDIR /opt/ares
+COPY runtime ./runtime
+COPY schemas/f01/fixtures ./schemas/f01/fixtures
+COPY schemas/f05 ./schemas/f05
+COPY schemas/f07 ./schemas/f07
+RUN cargo test --locked --manifest-path runtime/Cargo.toml \
+    && cargo build --locked --release --manifest-path runtime/Cargo.toml
+
+FROM python:3.12.16-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 ARES_RUNTIME_BIN=/usr/local/bin/ares-runtime
+WORKDIR /opt/ares
+COPY --from=runtime-build /opt/ares/runtime/target/release/ares-runtime /usr/local/bin/ares-runtime
 COPY pyproject.toml README_IMPLEMENTATION.md LICENSE ./
 COPY src ./src
 COPY deploy/constraints-smoke.txt ./deploy/constraints-smoke.txt
@@ -9,6 +21,7 @@ RUN python -m pip install -c deploy/constraints-smoke.txt setuptools wheel \
     && python -m pip check
 COPY schemas/f01 ./schemas/f01
 COPY schemas/f05 ./schemas/f05
+COPY schemas/f07 ./schemas/f07
 COPY tests ./tests
 COPY scripts/container-check.sh ./scripts/container-check.sh
 USER 65532:65532

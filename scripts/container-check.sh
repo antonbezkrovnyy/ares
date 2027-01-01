@@ -15,3 +15,7 @@ if result.skipped:
 sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
 PYTEST
 python -m ares_core.pilot --vectors schemas/f01/fixtures/contract-vectors.json
+
+# All F07 Rust tests have already run in the builder; this runs the installed
+# Python coordinator with the separately built Rust executable.
+python -m ares_core.f07_pilot --vectors schemas/f01/fixtures/contract-vectors.json

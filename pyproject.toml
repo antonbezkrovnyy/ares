@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ares-v2-core"
 version = "0.1.0.dev0"
-description = "Local reference implementation of ARES V2 foundation and synthetic F01–F06 slice"
+description = "Local reference implementation of ARES V2 foundation and synthetic F01–F07 slice"
 readme = "README_IMPLEMENTATION.md"
 requires-python = ">=3.12"
 license = "LicenseRef-ARES-Proprietary"

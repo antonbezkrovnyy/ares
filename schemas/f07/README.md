@@ -1,0 +1,2 @@
+# F07 local IR v1
+See [implementation contract](../../docs/implementation/F07_IR.md). The schema is structural only; validating it does not prove digest, dependency closure, example coverage, Runtime gate or admission. The two bundle fixtures compile the existing predeclared synthetic F05 suites. Regenerate them and the schema with `PYTHONPATH=src python schemas/f07/export.py`; never change expected examples based on observed Runtime output.

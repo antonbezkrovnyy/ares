@@ -1,0 +1,692 @@
+"""F07 local single-installation durable file ingestion/output reference.
+
+Callers supply a trusted registry pin provider and a deterministic Rust evaluator.
+No control-plane, LLM, network or connector calls occur in this module.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import tempfile
+import time
+from typing import Callable
+from uuid import uuid4
+
+from .contracts import canonical_json, load_json, validate_id, validate_scope
+
+_FAILURES = {"unknown_format", "ambiguous_parser", "parser_error", "normalization_error",
+             "taxonomy_error", "missing_capability", "invalid", "incomplete", "runtime_failure"}
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS obs(
+ id TEXT PRIMARY KEY, installation TEXT NOT NULL, tenant TEXT NOT NULL, scope BLOB NOT NULL,
+ source TEXT NOT NULL, upload TEXT NOT NULL, position INTEGER NOT NULL,
+ digest TEXT NOT NULL, received INTEGER NOT NULL, raw BLOB, size INTEGER NOT NULL,
+ expires INTEGER NOT NULL, availability TEXT NOT NULL, outcome TEXT NOT NULL,
+ duplicates INTEGER NOT NULL DEFAULT 0, active_attempt INTEGER NOT NULL,
+ UNIQUE(scope,source,upload,position)
+);
+CREATE TABLE IF NOT EXISTS attempts(
+ observation TEXT NOT NULL REFERENCES obs(id), revision INTEGER NOT NULL,
+ operation TEXT NOT NULL, pin BLOB NOT NULL, outcome TEXT NOT NULL, diagnostics BLOB NOT NULL,
+ matches BLOB NOT NULL, completed INTEGER, event BLOB,
+ PRIMARY KEY(observation,revision), UNIQUE(observation,operation)
+);
+CREATE TABLE IF NOT EXISTS outputs(
+ scope BLOB NOT NULL, source TEXT NOT NULL, operation TEXT NOT NULL,
+ manifest BLOB NOT NULL, refs BLOB NOT NULL, status TEXT NOT NULL, error TEXT,
+ PRIMARY KEY(scope,source,operation)
+);
+CREATE INDEX IF NOT EXISTS retained_scope ON obs(installation,tenant,source,received,id)
+ WHERE raw IS NOT NULL;
+"""
+
+
+class FlowError(ValueError):
+    """Safe, stable reason codes; never includes raw input or private record contents."""
+
+
+@dataclass(frozen=True)
+class BufferLimit:
+    count: int
+    bytes: int
+
+    def __post_init__(self):
+        if type(self.count) is not int or type(self.bytes) is not int or min(self.count, self.bytes) < 1:
+            raise FlowError("invalid_buffer_limit")
+
+
+@dataclass(frozen=True)
+class FlowPolicy:
+    installation: BufferLimit = BufferLimit(1000, 4_096_000)
+    tenant: BufferLimit = BufferLimit(500, 2_048_000)
+    source: BufferLimit = BufferLimit(100, 409_600)
+    ttl_seconds: int = 3600
+    max_input_bytes: int = 4096
+    overflow: str = "evict_oldest"
+    max_batch: int = 100
+    max_event_bytes: int = 65536
+
+    def __post_init__(self):
+        for value in (self.ttl_seconds, self.max_input_bytes, self.max_batch, self.max_event_bytes):
+            if type(value) is not int or value < 1:
+                raise FlowError("invalid_flow_policy")
+        if self.overflow not in {"evict_oldest", "backpressure"}:
+            raise FlowError("unsupported_overflow_policy")
+        if self.max_batch * self.max_event_bytes > 8 * 1024 * 1024:
+            raise FlowError("batch_byte_limit")
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _source(value: str) -> str:
+    # F05 source tokens are not F01 UUIDs; this is a local fixture adapter.
+    if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is None:
+        raise FlowError("invalid_source")
+    return value
+
+
+def _raw(raw: str) -> bytes:
+    if type(raw) is not str:
+        raise FlowError("input_not_text")
+    try:
+        return raw.encode("utf-8", "strict")
+    except UnicodeError:
+        raise FlowError("input_not_utf8") from None
+
+
+def _safe_codes(values) -> list[str]:
+    if not isinstance(values, list) or len(values) > 128 or any(
+        not isinstance(v, str) or re.fullmatch(r"[A-Za-z0-9._-]{1,128}", v) is None for v in values
+    ):
+        raise FlowError("invalid_evaluator_diagnostics")
+    return values
+
+
+def _validate_ref(ref):
+    if not isinstance(ref, dict) or set(ref) != {"id", "version", "digest"} or not all(
+        isinstance(ref[k], str) and ref[k] for k in ("id", "version", "digest")
+    ) or re.fullmatch(r"[a-f0-9]{64}", ref["digest"]) is None:
+        raise FlowError("invalid_rule_ref")
+
+
+def _validate_result(result, pin, scope, source, observation_id, max_bytes):
+    """Validate the closed F05-shaped result and refuse any partial event."""
+    if not isinstance(result, dict) or set(result) != {"outcome", "diagnostics", "matched_parsers", "event"}:
+        raise FlowError("invalid_evaluator_result")
+    outcome = result["outcome"]
+    diagnostics = _safe_codes(result["diagnostics"])
+    matches = result["matched_parsers"]
+    if not isinstance(matches, list) or len(matches) > 32:
+        raise FlowError("invalid_parser_matches")
+    for ref in matches:
+        _validate_ref(ref)
+    if outcome in _FAILURES:
+        if result["event"] is not None or (outcome == "unknown_format" and matches) or (
+                outcome == "ambiguous_parser" and len(matches) < 2):
+            raise FlowError("invalid_evaluator_failure")
+        return outcome, diagnostics, matches, None
+    if outcome != "complete" or len(matches) != 1:
+        raise FlowError("invalid_evaluator_outcome")
+    event = result["event"]
+    required = {"scope", "source", "observation_id", "schema_version", "rules_digest", "parser",
+                "capture_schema", "normalization", "taxonomy", "core", "class_version", "modules", "lineage"}
+    if not isinstance(event, dict) or not required <= event.keys() or set(event) - required - {"bundle_id"}:
+        raise FlowError("invalid_event_fields")
+    if (event["scope"], event["source"], event["observation_id"]) != (scope, source, observation_id):
+        raise FlowError("event_identity_mismatch")
+    if event["parser"] != matches[0] or ("bundle_id" in event and event["bundle_id"] != pin["bundle_id"]):
+        raise FlowError("event_bundle_mismatch")
+    if "rules_digest" in pin and pin["rules_digest"] != event["rules_digest"]:
+        raise FlowError("event_rules_mismatch")
+    for name in ("parser", "normalization", "taxonomy"):
+        _validate_ref(event[name])
+    if re.fullmatch(r"[a-f0-9]{64}", event["rules_digest"]) is None:
+        raise FlowError("invalid_rules_digest")
+    for name in ("schema_version", "class_version", "capture_schema"):
+        if not isinstance(event[name], str) or not event[name]:
+            raise FlowError("invalid_event_version")
+    core = event["core"]
+    if not isinstance(core, dict) or set(core) != {"class", "event_time", "action", "subject", "object"} or not all(
+        isinstance(v, str) and v for v in core.values()
+    ):
+        raise FlowError("invalid_event_core")
+    modules, lineage = event["modules"], event["lineage"]
+    if not isinstance(modules, list) or not modules or not isinstance(lineage, dict):
+        raise FlowError("invalid_event_modules")
+    paths = {"core." + k for k in core}
+    for module in modules:
+        if not isinstance(module, dict) or set(module) != {"id", "version", "fields"} or not all(
+            isinstance(module[k], str) and module[k] for k in ("id", "version")
+        ) or not isinstance(module["fields"], dict):
+            raise FlowError("invalid_event_module")
+        paths.update("module." + k for k in module["fields"])
+        if any(v is None or type(v) not in {str, int, bool} for v in module["fields"].values()):
+            raise FlowError("invalid_event_module_field")
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", core["event_time"]) is None:
+        raise FlowError("invalid_event_time")
+    datetime.fromisoformat(core["event_time"])
+    if set(lineage) != paths:
+        raise FlowError("invalid_event_lineage")
+    for path in lineage.values():
+        if not isinstance(path, dict) or set(path) != {"parser", "capture", "path", "normalization", "operation", "taxonomy"}:
+            raise FlowError("invalid_event_lineage")
+        if any(path[name] != event[name] for name in ("parser", "normalization", "taxonomy")):
+            raise FlowError("invalid_event_lineage")
+        if not all(isinstance(path[k], str) and path[k] for k in ("capture", "path", "operation")):
+            raise FlowError("invalid_event_lineage")
+    if len(canonical_json(event)) > max_bytes:
+        raise FlowError("event_size_limit")
+    return outcome, diagnostics, matches, event
+
+
+class RuntimeFlow:
+    """Local durable intake, explicit attempts, and versioned JSON output.
+
+    SQLite serializes transitions; evaluation happens under the local writer
+    lock, not a cluster lease. A process crash rolls back that attempt; its
+    persisted original pin remains available for resume.
+    """
+
+    def __init__(self, db_path, output_dir, pin_provider: Callable, evaluator: Callable, *,
+                 policy: FlowPolicy = FlowPolicy(), clock: Callable = time.time):
+        self.policy, self.clock = policy, clock
+        self.pin_provider, self.evaluator = pin_provider, evaluator
+        self.output_dir = Path(output_dir).resolve()
+        self.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.destination_id = _hash(os.fsencode(self.output_dir))
+        if os.fspath(db_path) != ":memory:":
+            # Keep newly created local reference state owner-only; permissions
+            # of a preexisting caller-owned DB are the caller's responsibility.
+            try:
+                fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
+        self.db = sqlite3.connect(db_path, isolation_level=None, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA secure_delete=ON")
+        self.db.executescript(_SCHEMA)
+
+    def close(self):
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @contextmanager
+    def _tx(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    def _now(self):
+        return int(self.clock())
+
+    def _pin(self, scope, source):
+        pin = self.pin_provider(scope.copy(), source)
+        if not isinstance(pin, dict) or any(not isinstance(pin.get(k), str) or
+                re.fullmatch(r"[a-f0-9]{64}", pin[k]) is None for k in ("bundle_id", "artifact_digest")):
+            raise FlowError("invalid_bundle_pin")
+        if pin.get("scope") != scope or pin.get("source_id") != source:
+            raise FlowError("bundle_scope_mismatch")
+        return canonical_json(pin)
+
+    def _expire(self, now):
+        self.db.execute("UPDATE obs SET raw=NULL,availability='expired',outcome=CASE WHEN outcome='received' "
+                        "THEN 'lost' ELSE outcome END WHERE raw IS NOT NULL AND expires<=?", (now,))
+        self.db.execute("UPDATE attempts SET outcome='lost',diagnostics=?,completed=? WHERE outcome='received' "
+                        "AND observation IN (SELECT id FROM obs WHERE availability='expired')",
+                        (canonical_json(["input.expired"]), now))
+
+    def expire(self):
+        """Explicitly sweep retention; on access/intake/replay/export expiry also runs."""
+        with self._tx():
+            self._expire(self._now())
+
+    def _release(self, row, reason, now):
+        self.db.execute("UPDATE obs SET raw=NULL,availability=?,outcome=CASE WHEN outcome='received' THEN 'lost' "
+                        "ELSE outcome END WHERE id=?", (reason, row["id"]))
+        if row["outcome"] == "received":
+            self.db.execute("UPDATE attempts SET outcome='lost',diagnostics=?,completed=? WHERE observation=? AND revision=?",
+                            (canonical_json(["input." + reason]), now, row["id"], row["active_attempt"]))
+
+    def _make_room(self, scope, source, size, now):
+        limits = [
+            ("scope=? AND source=?", (canonical_json(scope), source), self.policy.source),
+            ("installation=? AND tenant=?", (scope["installation_id"], scope["tenant_id"]), self.policy.tenant),
+            ("installation=?", (scope["installation_id"],), self.policy.installation),
+        ]
+        if any(size > limit.bytes for _, _, limit in limits):
+            return "size_exceeds_buffer"
+        for predicate, params, limit in limits:
+            where = "raw IS NOT NULL AND " + predicate
+            while True:
+                count, total = self.db.execute("SELECT count(*),coalesce(sum(size),0) FROM obs WHERE " + where, params).fetchone()
+                if count + 1 <= limit.count and total + size <= limit.bytes:
+                    break
+                if self.policy.overflow == "backpressure":
+                    return "backpressure"
+                row = self.db.execute("SELECT * FROM obs WHERE " + where + " ORDER BY received,rowid LIMIT 1", params).fetchone()
+                self._release(row, "evicted", now)
+        return None
+
+    def intake(self, scope, source, upload_id, position, raw):
+        """Durably receive one file row. ACK means committed intake, not output.
+
+        Backpressure refuses admission without an ACK or observation identity.
+        An accepted duplicate returns the original observation, never a new one.
+        """
+        rb = _raw(raw)
+        invalid = "input.size_limit" if len(rb) > self.policy.max_input_bytes else None
+        return self._intake_record(scope, source, upload_id, position, rb if not invalid else None,
+                                   len(rb), _hash(rb), invalid)
+
+    def _intake_record(self, scope, source, upload_id, position, rb, size, digest, invalid):
+        scope, source = validate_scope(scope), _source(source)
+        validate_id(upload_id)
+        if type(position) is not int or not 0 <= position <= 9007199254740991:
+            raise FlowError("invalid_record_position")
+        now = self._now()
+        sb = canonical_json(scope)
+        with self._tx():
+            self._expire(now)
+            row = self.db.execute("SELECT * FROM obs WHERE scope=? AND source=? AND upload=? AND position=?",
+                                  (sb, source, upload_id, position)).fetchone()
+            if row:
+                if row["digest"] != digest:
+                    raise FlowError("delivery_identity_conflict")
+                self.db.execute("UPDATE obs SET duplicates=duplicates+1 WHERE id=?", (row["id"],))
+                return {"ack": True, "duplicate": True, **self._describe(row["id"])}
+            pin = self._pin(scope, source)
+            pressure = None if invalid else self._make_room(scope, source, size, now)
+            if pressure == "backpressure":
+                return {"ack": False, "duplicate": False, "outcome": "backpressure"}
+            observation = str(uuid4())
+            retained = not invalid and not pressure
+            outcome = "received" if retained else "invalid" if invalid else "lost"
+            availability = "retained" if retained else "rejected_encoding" if invalid == "input.encoding" else "rejected_size"
+            reason = invalid or ("input." + pressure if pressure else None)
+            self.db.execute("INSERT INTO obs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                observation, scope["installation_id"], scope["tenant_id"], sb, source, upload_id, position,
+                digest, now, rb if retained else None, size, now+self.policy.ttl_seconds,
+                availability, outcome, 0, 1))
+            self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)", (
+                observation, 1, "intake", pin, outcome, canonical_json([reason] if reason else []),
+                canonical_json([]), None if retained else now, None))
+            return {"ack": True, "duplicate": False, **self._describe(observation)}
+
+    def ingest(self, scope, source, upload_id, position, raw):
+        received = self.intake(scope, source, upload_id, position, raw)
+        if received["outcome"] == "received":
+            return {**self.process(scope, received["observation_id"]), "ack": True,
+                    "duplicate": received["duplicate"]}
+        return received
+
+    def ingest_file(self, scope, source, upload_id, path):
+        """Yield outcomes for LF-delimited UTF-8 rows from a reproducible file.
+
+        Oversized or malformed rows are recorded as invalid by digest and exact
+        length without reading the entire row into memory. LF framing is not
+        included in the digest; CR is content, not a terminator. Stop at the
+        first refused row so the caller can resubmit the same file/upload ID.
+        """
+        bound = self.policy.max_input_bytes + 1
+        with open(path, "rb") as stream:
+            position = 0
+            while True:
+                part = stream.readline(bound)
+                if not part:
+                    break
+                has_lf = part.endswith(b"\n")
+                raw = part[:-1] if has_lf else part
+                digest = hashlib.sha256(raw)
+                size = len(raw)
+                too_large = size > self.policy.max_input_bytes
+                while not has_lf and len(part) == bound:
+                    part = stream.readline(bound)
+                    if not part:
+                        break
+                    has_lf = part.endswith(b"\n")
+                    chunk = part[:-1] if has_lf else part
+                    size += len(chunk)
+                    digest.update(chunk)
+                    too_large = too_large or size > self.policy.max_input_bytes
+                invalid = "input.size_limit" if too_large else None
+                if not invalid:
+                    try:
+                        raw.decode("utf-8", "strict")
+                    except UnicodeError:
+                        invalid = "input.encoding"
+                received = self._intake_record(scope, source, upload_id, position, None if invalid else raw,
+                                               size, digest.hexdigest(), invalid)
+                if received["outcome"] == "received":
+                    received = {**self.process(scope, received["observation_id"]), "ack": True,
+                                "duplicate": received["duplicate"]}
+                yield {**received, "position": position}
+                if not received["ack"]:
+                    break
+                position += 1
+
+    def _row(self, scope, observation_id):
+        validate_id(observation_id)
+        row = self.db.execute("SELECT * FROM obs WHERE id=? AND scope=?", (
+            observation_id, canonical_json(validate_scope(scope)))).fetchone()
+        if row is None:
+            raise FlowError("observation_not_found")
+        return row
+
+    def _describe(self, observation_id):
+        row = self.db.execute("SELECT * FROM obs WHERE id=?", (observation_id,)).fetchone()
+        a = self.db.execute("SELECT * FROM attempts WHERE observation=? AND revision=?",
+                            (observation_id, row["active_attempt"])).fetchone()
+        return {"observation_id": observation_id, "source": row["source"], "scope": load_json(row["scope"]),
+                "outcome": row["outcome"], "availability": row["availability"], "expires": row["expires"],
+                "attempt": row["active_attempt"], "pin": load_json(a["pin"]),
+                "diagnostics": load_json(a["diagnostics"]), "matched_parsers": load_json(a["matches"]),
+                "duplicates": row["duplicates"]}
+
+    def status(self, scope, observation_id):
+        with self._tx():
+            self._expire(self._now())
+            row = self._row(scope, observation_id)
+            return self._describe(row["id"])
+
+    def process(self, scope, observation_id):
+        """Resume the persisted pending attempt, without acquiring a newer pin."""
+        with self._tx():
+            self._expire(self._now())
+            row = self._row(scope, observation_id)
+            if row["outcome"] != "received":
+                return self._describe(observation_id)
+            return self._run(row)
+
+    def _run(self, row):
+        a = self.db.execute("SELECT * FROM attempts WHERE observation=? AND revision=?",
+                            (row["id"], row["active_attempt"])).fetchone()
+        pin, scope = load_json(a["pin"]), load_json(row["scope"])
+        try:
+            if row["raw"] is None or _hash(row["raw"]) != row["digest"]:
+                raise FlowError("retained_input_integrity")
+            result = self.evaluator(pin, row["raw"].decode("utf-8"), scope, row["source"], row["id"])
+            outcome, diagnostics, matches, event = _validate_result(
+                result, load_json(a["pin"]), load_json(row["scope"]), row["source"], row["id"], self.policy.max_event_bytes)
+        except Exception:
+            outcome, diagnostics, matches, event = "runtime_failure", ["runtime.execution_failed"], [], None
+        now = self._now()
+        if event is not None:
+            self.db.execute("UPDATE obs SET raw=NULL,availability='released_complete',outcome=? WHERE id=?",
+                            (outcome, row["id"]))
+        else:
+            self.db.execute("UPDATE obs SET outcome=? WHERE id=?", (outcome, row["id"]))
+        self.db.execute("UPDATE attempts SET outcome=?,diagnostics=?,matches=?,completed=?,event=? "
+                        "WHERE observation=? AND revision=?", (outcome, canonical_json(diagnostics),
+                        canonical_json(matches), now, canonical_json(event) if event else None,
+                        row["id"], row["active_attempt"]))
+        self._expire(now)
+        return self._describe(row["id"])
+
+    def replay(self, scope, observation_id, operation_id, *, raw=None):
+        """New durable attempt, same identity. Optional explicitly supplied
+        exact raw permits historical reinterpretation without retaining the
+        complete stream. A crash resumes the persisted replay pin.
+        """
+        validate_id(operation_id)
+        with self._tx():
+            now = self._now()
+            self._expire(now)
+            row = self._row(scope, observation_id)
+            if raw is not None and _hash(_raw(raw)) != row["digest"]:
+                raise FlowError("replay_input_mismatch")
+            prior = self.db.execute("SELECT * FROM attempts WHERE observation=? AND operation=?",
+                                    (observation_id, operation_id)).fetchone()
+            if prior:
+                if prior["outcome"] != "received":
+                    return {"observation_id": observation_id, "attempt": prior["revision"], "outcome": prior["outcome"],
+                            "pin": load_json(prior["pin"]), "diagnostics": load_json(prior["diagnostics"]),
+                            "matched_parsers": load_json(prior["matches"]), "availability": row["availability"]}
+            else:
+                if row["outcome"] == "received":
+                    raise FlowError("pending_attempt")
+                rb = row["raw"] if raw is None else _raw(raw)
+                if rb is None:
+                    raise FlowError("replay_input_unavailable")
+                if now >= row["expires"]:
+                    raise FlowError("replay_input_expired")
+                pin = self._pin(load_json(row["scope"]), row["source"])
+                if row["raw"] is None:
+                    if len(rb) > self.policy.max_input_bytes:
+                        raise FlowError("replay_input_size_limit")
+                    pressure = self._make_room(load_json(row["scope"]), row["source"], len(rb), now)
+                    if pressure:
+                        raise FlowError("replay_" + pressure)
+                revision = row["active_attempt"] + 1
+                # The original retention deadline is not extended by replay.
+                self.db.execute("UPDATE obs SET raw=?,availability='retained',outcome='received',active_attempt=? WHERE id=?",
+                                (rb, revision, observation_id))
+                self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)", (
+                    observation_id, revision, operation_id, pin, "received", b"[]", b"[]", None, None))
+        return self.process(scope, observation_id)
+
+    def history(self, scope, observation_id):
+        self._row(scope, observation_id)
+        return [
+            {"attempt": a["revision"], "operation_id": a["operation"], "outcome": a["outcome"],
+             "pin": load_json(a["pin"]), "diagnostics": load_json(a["diagnostics"]),
+             "completed": a["completed"], "event": load_json(a["event"]) if a["event"] else None}
+            for a in self.db.execute("SELECT * FROM attempts WHERE observation=? ORDER BY revision", (observation_id,))
+        ]
+
+    def report(self, scope, source):
+        sb, source = canonical_json(validate_scope(scope)), _source(source)
+        with self._tx():
+            self._expire(self._now())
+            rows = self.db.execute("SELECT * FROM obs WHERE scope=? AND source=?", (sb, source)).fetchall()
+            outcomes, availability, losses = {}, {}, {}
+            for row in rows:
+                for key, target in (("outcome", outcomes), ("availability", availability)):
+                    target[row[key]] = target.get(row[key], 0) + 1
+                if row["availability"] in {"evicted", "expired", "rejected_size", "rejected_encoding"}:
+                    loss = losses.setdefault(row["availability"], {"count": 0, "first_received": row["received"],
+                                                                  "last_received": row["received"]})
+                    loss["count"] += 1
+                    loss["first_received"] = min(loss["first_received"], row["received"])
+                    loss["last_received"] = max(loss["last_received"], row["received"])
+            outputs = self.db.execute("SELECT refs,status FROM outputs WHERE scope=? AND source=?", (sb, source)).fetchall()
+            delivered = {tuple(ref) for o in outputs if o["status"] == "confirmed" for ref in load_json(o["refs"])}
+            current_refs = {(r["id"], r["current_revision"]) for r in self._current(sb, source)}
+            return {"accepted": len(rows), "duplicate_deliveries": sum(r["duplicates"] for r in rows),
+                    "outcomes": outcomes, "availability": availability, "unavailable_input_intervals": losses,
+                    "retained_count": sum(r["raw"] is not None for r in rows),
+                    "retained_bytes": sum(r["size"] for r in rows if r["raw"] is not None),
+                    "current_interpretations": len(current_refs),
+                    "confirmed_current": len(current_refs & delivered),
+                    "output_operations": {s: sum(o["status"] == s for o in outputs)
+                                          for s in ("pending", "failed", "confirmed")}}
+
+    def research_candidates(self, scope, source, *, limit=None):
+        """Bounded, exact-content candidate signals, not LLM tasks or publication.
+        Retained observation IDs remain independent; absent bytes are never
+        represented as recoverable. No raw material is returned.
+        """
+        sb, source = canonical_json(validate_scope(scope)), _source(source)
+        if limit is None:
+            limit = min(100, self.policy.source.count)
+        if type(limit) is not int or not 1 <= limit <= self.policy.source.count:
+            raise FlowError("invalid_research_limit")
+        owners = {"unknown_format": "parser", "ambiguous_parser": "parser",
+                  "normalization_error": "normalization", "taxonomy_error": "taxonomy"}
+        with self._tx():
+            self._expire(self._now())
+            rows = self.db.execute("SELECT o.id,o.digest,o.outcome,o.expires,a.pin,a.diagnostics FROM obs o "
+                                   "JOIN attempts a ON a.observation=o.id AND a.revision=o.active_attempt "
+                                   "WHERE o.scope=? AND o.source=? AND o.raw IS NOT NULL "
+                                   "ORDER BY o.received,o.id", (sb, source)).fetchall()
+            groups = {}
+            for row in rows:
+                owner = owners.get(row["outcome"])
+                if owner is None:
+                    continue
+                key = (row["digest"], row["outcome"], row["pin"], row["diagnostics"])
+                if key not in groups:
+                    if len(groups) >= limit:
+                        continue
+                    groups[key] = {"owner_domain": owner, "reason": row["outcome"], "pin": load_json(row["pin"]),
+                                   "input_digest": row["digest"], "diagnostics": load_json(row["diagnostics"]),
+                                   "observations": [], "earliest_expiry": row["expires"]}
+                item = groups[key]
+                item["observations"].append(row["id"])
+                item["earliest_expiry"] = min(item["earliest_expiry"], row["expires"])
+            return list(groups.values())
+
+    def _current(self, scope_bytes, source):
+        return self.db.execute("SELECT o.id, max(a.revision) AS current_revision FROM obs o "
+                               "JOIN attempts a ON a.observation=o.id WHERE o.scope=? AND o.source=? "
+                               "AND a.outcome='complete' GROUP BY o.id ORDER BY o.id",
+                               (scope_bytes, source)).fetchall()
+
+    def _output_data(self, refs):
+        events = []
+        for observation, revision in refs:
+            a = self.db.execute("SELECT event,pin FROM attempts WHERE observation=? AND revision=? AND outcome='complete'",
+                                (observation, revision)).fetchone()
+            if a is None or a["event"] is None:
+                raise FlowError("output_ref_unavailable")
+            event = load_json(a["event"])
+            previous = self.db.execute("SELECT max(revision) FROM attempts WHERE observation=? AND revision<? "
+                                       "AND outcome='complete'", (observation, revision)).fetchone()[0]
+            received = self.db.execute("SELECT received FROM obs WHERE id=?", (observation,)).fetchone()[0]
+            events.append({**event, "interpretation_revision": revision, "previous_interpretation_revision": previous,
+                           "received_at_epoch": received, "bundle_id": load_json(a["pin"])["bundle_id"]})
+        return canonical_json(events)
+
+    def prepare_output(self, scope, source, operation_id, observation_ids=None):
+        """Freeze current complete refs. Explicit selection must all be complete."""
+        sb, source = canonical_json(validate_scope(scope)), _source(source)
+        validate_id(operation_id)
+        if observation_ids is not None:
+            if not isinstance(observation_ids, (list, tuple)) or len(observation_ids) > self.policy.max_batch:
+                raise FlowError("invalid_batch_selection")
+            for i in observation_ids:
+                validate_id(i)
+            if len(set(observation_ids)) != len(observation_ids):
+                raise FlowError("duplicate_batch_observation")
+        requested = sorted(observation_ids) if observation_ids is not None else None
+        with self._tx():
+            self._expire(self._now())
+            prev = self.db.execute("SELECT * FROM outputs WHERE scope=? AND source=? AND operation=?",
+                                   (sb, source, operation_id)).fetchone()
+            if prev:
+                manifest = load_json(prev["manifest"])
+                if manifest["selection"] != requested or manifest["destination_id"] != self.destination_id:
+                    raise FlowError("output_operation_conflict")
+                return {**manifest, "status": prev["status"], "error": prev["error"]}
+            rows = self._current(sb, source)
+            if requested is not None:
+                rows = [r for r in rows if r["id"] in requested]
+                if len(rows) != len(requested):
+                    raise FlowError("output_selection_not_complete")
+            elif len(rows) > self.policy.max_batch:
+                raise FlowError("explicit_bounded_batch_required")
+            refs = [[r["id"], r["current_revision"]] for r in rows]
+            body = self._output_data(refs)
+            output_id = str(uuid4())
+            events = load_json(body)
+            manifest = {"format": "ares.runtime.output/1.0.0", "output_id": output_id,
+                        "operation_id": operation_id, "scope": load_json(sb), "source": source,
+                        "selection": requested, "count": len(refs), "digest": _hash(body),
+                        "filename": output_id + ".json", "destination_id": self.destination_id,
+                        "created_at": self._now(),
+                        "schema_versions": sorted({e["schema_version"] for e in events}),
+                        "bundle_ids": sorted({e["bundle_id"] for e in events}),
+                        "interpretations": refs}
+            self.db.execute("INSERT INTO outputs VALUES(?,?,?,?,?,?,?)", (
+                sb, source, operation_id, canonical_json(manifest), canonical_json(refs), "pending", None))
+            return {**manifest, "status": "pending", "error": None}
+
+    def publish_output(self, scope, source, operation_id):
+        """Reconcile before write/retry; hard-link a fully fsynced temp file
+        atomically with no replace. Confirm only after readback and dir fsync.
+        """
+        sb, source = canonical_json(validate_scope(scope)), _source(source)
+        validate_id(operation_id)
+        with self._tx():
+            row = self.db.execute("SELECT * FROM outputs WHERE scope=? AND source=? AND operation=?",
+                                  (sb, source, operation_id)).fetchone()
+            if not row:
+                raise FlowError("output_not_prepared")
+            m = load_json(row["manifest"])
+            if m["destination_id"] != self.destination_id:
+                raise FlowError("output_destination_mismatch")
+            body = self._output_data(load_json(row["refs"]))
+            if _hash(body) != m["digest"]:
+                raise FlowError("output_intent_integrity")
+            try:
+                self._publish_bytes(self.output_dir / m["filename"], body)
+                status, error = "confirmed", None
+            except (OSError, FlowError):
+                status, error = "failed", "output.write_or_readback_failed"
+            self.db.execute("UPDATE outputs SET status=?,error=? WHERE scope=? AND source=? AND operation=?",
+                            (status, error, sb, source, operation_id))
+            return {**m, "status": status, "error": error}
+
+    def export(self, scope, source, operation_id, observation_ids=None):
+        self.prepare_output(scope, source, operation_id, observation_ids)
+        return self.publish_output(scope, source, operation_id)
+
+    def _publish_bytes(self, destination, body):
+        if not all(hasattr(os, option) for option in ("O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY", "link")):
+            raise FlowError("output_filesystem_unsupported")
+
+        def readback():
+            fd = os.open(destination, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode) or f.read(len(body) + 1) != body:
+                    raise FlowError("output_destination_conflict")
+                os.fsync(f.fileno())
+        prefix = "." + destination.name + "."
+        # No other writer for this operation can run while our SQLite writer
+        # lock is held. Leftover temporary artifacts from a dead process are not outputs.
+        for stale in self.output_dir.glob(prefix + "*.tmp"):
+            stale.unlink()
+        try:
+            readback()
+        except FileNotFoundError:
+            fd, tmp = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=self.output_dir)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(body)
+                    f.flush()
+                    os.fsync(f.fileno())
+                try:
+                    os.link(tmp, destination)
+                except FileExistsError:
+                    pass
+                readback()
+            finally:
+                os.unlink(tmp)
+        fd = os.open(self.output_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)

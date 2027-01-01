@@ -1,0 +1,176 @@
+{
+  "artifact": {
+    "normalizers": [
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "timestamp",
+            "mapping": {},
+            "name": "event_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "user",
+            "mapping": {},
+            "name": "actor",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "op",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "object",
+            "mapping": {},
+            "name": "document",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "bytes",
+            "mapping": {},
+            "name": "size_bytes",
+            "operation": "uint-bytes",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "parser": {
+          "digest": "6d6b7aa35004f6b0f87fe181b6d7d05dbc70b092e8d6fff2c93e7f45c9d32f6f",
+          "id": "synthetic.document.parser",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "993802439b3a6384d56a2ce445d82f9d68888e72ff49a70e685cd029bdaa8920",
+          "id": "synthetic.document.normalization",
+          "version": "1.0.0"
+        }
+      }
+    ],
+    "parsers": [
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "timestamp",
+            "name": "timestamp",
+            "required": true
+          },
+          {
+            "key": "user",
+            "name": "user",
+            "required": false
+          },
+          {
+            "key": "op",
+            "name": "op",
+            "required": true
+          },
+          {
+            "key": "object",
+            "name": "object",
+            "required": true
+          },
+          {
+            "key": "bytes",
+            "name": "bytes",
+            "required": true
+          }
+        ],
+        "codec": "json-object",
+        "discriminators": {
+          "kind": "document_access"
+        },
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "6d6b7aa35004f6b0f87fe181b6d7d05dbc70b092e8d6fff2c93e7f45c9d32f6f",
+          "id": "synthetic.document.parser",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.audit"
+      }
+    ],
+    "taxonomies": [
+      {
+        "class_id": "document.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "action"
+        },
+        "core": {
+          "action": "action",
+          "event_time": "event_time",
+          "object": "document",
+          "subject": "actor"
+        },
+        "module": {
+          "fields": [
+            {
+              "field": "size_bytes",
+              "name": "size",
+              "required": true,
+              "type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "id": "document",
+          "version": "1.0.0"
+        },
+        "normalization": {
+          "digest": "993802439b3a6384d56a2ce445d82f9d68888e72ff49a70e685cd029bdaa8920",
+          "id": "synthetic.document.normalization",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "1683b1864c07d19d096e750c309bb7e4b5051408121131071e9b862eb75bb60e",
+          "id": "synthetic.document.taxonomy",
+          "version": "1.0.0"
+        }
+      }
+    ]
+  },
+  "manifest": {
+    "artifact_digest": "d85084e83fc5eb20bb25a04c8996af6676a4abf28749a59b4dea7175889ca57a",
+    "bundle_id": "66681e6f54ce9a0087a87660a48d06b8f3681ec98c825a50407a13b098745f8a",
+    "compiler_version": "1.0.0",
+    "examples_digest": "0826ad8ed6c81726917b6e0393787c6030f964b8e31ec03c7be782e99589e6d3",
+    "extensions": {
+      "normalization": "1.0.0",
+      "parser": "1.0.0",
+      "taxonomy": "1.0.0"
+    },
+    "format": "ares.ir.manifest/1.0.0",
+    "input_schema": "1.0.0",
+    "ir_version": "1.0.0",
+    "limits": {
+      "max_fields": 32,
+      "max_input_bytes": 4096,
+      "max_rules_per_domain": 32
+    },
+    "output_schema": "1.0.0",
+    "previous_bundle_id": null,
+    "rules_digest": "d94152d95a834273a2c2a707e07fed0ac8e8445ef1e124067950747b3b5e02aa",
+    "runtime_version": "1.0.0",
+    "validation_digest": "1175b2a5d6f72c5ba2f37fbb7a74b3f46462f188c613a600521702f783fd27dc",
+    "validator_version": "1.0.0"
+  }
+}

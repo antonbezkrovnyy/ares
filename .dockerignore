@@ -9,6 +9,16 @@
 !schemas/f01/**
 !schemas/f05/
 !schemas/f05/**
+!schemas/f07/
+!schemas/f07/**
+!runtime/
+!runtime/Cargo.toml
+!runtime/Cargo.lock
+!runtime/src/
+!runtime/src/**
+!runtime/tests/
+!runtime/tests/**
+runtime/target/
 !deploy/
 !deploy/constraints-smoke.txt
 !tests/
