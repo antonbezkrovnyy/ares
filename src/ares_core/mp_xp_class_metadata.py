@@ -90,7 +90,7 @@ def verify_class_target_metadata(reader,bundles,pin,candidate,approval,*,approve
         condition_field=next(f for f in n["content"]["fields"] if f["name"]==src["condition"]["field"])
         exhaustive=(condition_field["required"] is True and terminal_domain(condition_field)=={src["condition"]["equals"]} and action_field["required"] is True)
         selected=selected_class(native,mapping)
-        _require(selected is None or selected==rule,"xp.class_candidate")
+        _require(m.get("native_class_filter")==mapping.get("class_filter") and (selected is None or selected==rule),"xp.class_candidate")
         # The exact admitted owner controls provide a separate bounded check;
         # an MP event for a native no-class case cannot be called this class.
         by_id={ex["id"]:ex for ex in evidence["examples"]};outside=0;seen=set();emitted=0

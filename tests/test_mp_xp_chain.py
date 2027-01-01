@@ -217,6 +217,8 @@ class XPChains(TestCase):
         path=self.root/"chain-request.json";path.write_text(json.dumps(req));path.chmod(0o600)
         out=run_approved_request(self.root/"bundles.db",path,digest_bytes(path.read_bytes()),self.root/"export",synthetic_authorized=True,knowledge_reader=self.reader)
         self.assertEqual(out["candidate_id"],c["manifest"]["candidate_id"])
+        with self.assertRaisesRegex(BundleError,"xp.stand_scope"):
+            run_approved_request(self.root/"bundles.db",path,digest_bytes(path.read_bytes()),self.root/"other",synthetic_authorized=True,knowledge_reader=self.reader,_stand_identity=(self.scope,"different.source"))
         # Refuse wrong unit even for valid MP Number field, incomplete/guessed
         # category triple, or action role not bound to native class.
         for mutate in (lambda x:next(r for r in x["fields"] if r["target"]=="count.bytes").update(field="actor"),
@@ -227,7 +229,85 @@ class XPChains(TestCase):
             aauth=chain_authority(self.reader,self.rules,self.pin,a,approved_digest=content_digest(a),mapping_digest=a["mapping_digest"],stage_controls_digest=a["stage_controls_digest"],target_controls_digest=a["target_controls_digest"])
             with self.assertRaises(BundleError):compile_xp(self.rules,bad,chain_authority=aauth)
 
+    def test_actual_semantic_class_source_chain_and_stand_cli(self):
+        import sqlite3,json,os
+        from ares_core.runtime_stand import RuntimeStand
+        from ares_core.stand_research import StandResearch
+        from ares_core.semantic_class import CLASS_FORMAT,SOURCE_FORMAT,CONTROLS_FORMAT
+        from ares_core.domains import normalize
+        from ares_core.mp_xp_export import MAPPING_FORMAT_EXTENDED,run_stand_chain_request
+        from ares_core.mp_xp_class_metadata import APPROVAL_FORMAT as CLASS_APPROVAL,verify_class_target_metadata
+        from test_stand_semantic_class import raw_doc,header,release
+        root=self.root/"stand"
+        # Test-only copy of independently published synthetic K01 records into
+        # the actual private stand. No owner/customer DB or protected corpus.
+        with RuntimeStand.create(root,SOURCE,scope=self.scope,demo_profile=True,runtime_binary=runtime_binary()) as stand:
+            research=root/"research";research.mkdir(mode=0o700)
+            path=research/"knowledge.db";fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_RDWR,0o600);os.close(fd)
+            with sqlite3.connect(path) as dst:self.k._db.backup(dst)
+            with StandResearch(stand) as svc:
+                m={"format":"ares.taxonomy.module/1.0.0","id":"transfer.response-size","version":V,"description":"Exact server response bytes",
+                   "slots":[{"name":"size","type":"integer","unit":"bytes"}],"fields":[{"name":"size","slot":"size","required":True,"description":"Response bytes"}],"applicability":{"all_of":[]}}
+                def mc(id,cat,slot,expected):return {"id":id,"category":cat,"slots":{"size":slot},"expected":expected}
+                cases=[mc("positive","positive",{"state":"present","value":17},{"status":"applied","fields":{"size":17}}),mc("boundary","boundary",{"state":"present","value":0},{"status":"applied","fields":{"size":0}}),mc("negative","negative",{"state":"missing"},{"status":"missing_required"})]
+                mr=svc.publish_module(*raw_doc({**header(stand),"definition":m,"controls":{"format":"ares.taxonomy.module-controls/1.0.0","scope":self.scope,"target":{k:m[k] for k in ("id","version")},"cases":cases}}))["published"]
+                cls={"format":CLASS_FORMAT,"id":"document.read","version":V,"description":"Read document response","aliases":["document.access"],"actions":["read"],"module_relations":[{"module_ref":ref(m),"required":True}]}
+                expected={"status":"matched","class_id":cls["id"],"module_relations":cls["module_relations"]}
+                cr=svc.publish_semantic_class(*raw_doc({**header(stand),"definition":cls,"module_refs":[mr],"controls":{"format":CONTROLS_FORMAT,"scope":self.scope,"target":{k:cls[k] for k in ("id","version")},"cases":[{"id":"p","category":"positive","alias":cls["id"],"action":"read","expected":expected},{"id":"b","category":"boundary","alias":cls["aliases"][0],"action":"read","expected":expected},{"id":"n","category":"negative","alias":cls["id"],"action":"deny","expected":{"status":"not_match"}}]}}))["published"]
+                t=deepcopy(self.t);t.pop("module");t.update(format="ares.taxonomy/1.1.0",version="1.1.0",modules=[{"module_ref":ref(m),"required":True,"bindings":[{"slot":"size","field":"size_bytes"}]}])
+                src={"format":SOURCE_FORMAT,"family":"class","id":cls["id"],"version":V,"contract_id":"transfer.class.binding","contract_version":V,"source_id":SOURCE,"normalization_ref":ref(self.native),"class_ref":ref(cls),"condition":t["condition"],"roles":t["core"],"modules":t["modules"]}
+                sr=svc.publish_catalog(*raw_doc({**header(stand),"owner":"taxonomy","class":src,"class_release_ref":cr,"module_refs":[mr],"normalization_release_ref":self.nref}))["published"][0]
+                rules=RuleSet([self.p],[self.native],[t],module_definitions=[m])
+                examples=deepcopy(self.examples)
+                for ex in examples:
+                    exp=ex["expected"]
+                    if exp["outcome"]=="complete":
+                        size=exp["modules"][0]["fields"]["size"];exp["modules"]=[{"id":m["id"],"version":V,"definition_ref":ref(m),"fields":{"size":size}}]
+                        origin=exp["lineage"].pop("module.size");origin["module_definition"]=ref(m);exp["lineage"]["module/"+m["id"]+"/size"]=origin
+                by={ex["id"]:ex for ex in examples}
+                def env(r):return {"scope":self.scope,"upstream_ref":self.nref,"observation_id":uid(),"stage":normalize(rules,parse(rules,r,SOURCE))}
+                def tc(id,cat):
+                    ex=by[id];e=deepcopy(ex["expected"])
+                    if e["outcome"]=="complete":
+                        e["outcome"]="classified";e["diagnostics"]=[];e["class_version"]=V
+                        e["sources"]={k:v["capture"] for k,v in e["lineage"].items()}
+                        e["lineage"]={k:{a:b for a,b in v.items() if a!="chain"} for k,v in e["lineage"].items()}
+                    return {"id":id,"category":cat,"upstream":env(ex["raw"]),"expected":e}
+                refs=[sr,cr,mr]
+                proof={"format":"ares.downstream.controls/1.1.0","scope":self.scope,"owner":"taxonomy","target":{k:t[k] for k in ("id","version")},"upstream_ref":self.nref,"catalog_refs":refs,
+                       "training":[env(raw(fields(user="class-teaching",doc="new-doc",bytes="13")))],"frozen":[tc("known","positive"),tc("zero","boundary"),tc("denied","negative")]}
+                tr=release(svc,"taxonomy",t,proof,[self.nref,*refs]);assembly=stand.admit_knowledge(svc.reader,[self.p_ref,self.nref,tr],examples,previous_pin=None);pin=assembly["pin"]
+                db=BundleRegistry(stand.bundles.path,None,mode="read_export");suite=db.evidence(pin)["manifest"]["examples_digest"]
+                mapping=deepcopy(self.mapping);mapping["format"]=MAPPING_FORMAT_EXTENDED;mapping["class_filter"]={"taxonomy":ref(t),"class_id":t["class_id"],"class_version":V}
+                targets=deepcopy(self.target);next(x for x in targets if x["id"]=="denied")["expected"]=None
+                scope_approval={**self.approval,"bundle_id":pin["bundle_id"],"rules_digest":rules.digest,"mapping_digest":content_digest(mapping),"target_controls_digest":content_digest(targets)}
+                policy=XPPolicy(HandoffPolicy(self.scope,SOURCE,rules.digest,suite,content_digest(self.stage),"mp_siem","28.0",True),content_digest(mapping),content_digest(targets),content_digest(scope_approval))
+                c=build_candidate(db,pin,policy,self.stage,mapping,targets,knowledge_reader=svc.reader,chain_approval=scope_approval)
+                a={"format":CLASS_APPROVAL,"scope":self.scope,"source_id":SOURCE,"bundle_id":pin["bundle_id"],"xp_candidate_id":c["manifest"]["candidate_id"],"mapping_digest":content_digest(mapping),"taxonomy_release_ref":tr,"source_catalog_ref":sr,"class_release_ref":cr,"module_release_refs":[mr],"normalization_release_ref":self.nref,"source_wide_action":False}
+                result=verify_class_target_metadata(svc.reader,db,pin,c,a,approved_approval_digest=content_digest(a))
+                self.assertEqual(result["status"],"class_target_metadata_verified");self.assertEqual(result["frozen_target_events_outside_class"],0);self.assertEqual(result["frozen_target_events"],2)
+                self.assertFalse(result["native_taxonomy_equivalence"]);self.assertIsNone(stand.active_pin())
+                request={"format":"ares.mp-siem-xp-request/1.1.0","pin":pin,"rules_digest":rules.digest,"examples_digest":suite,"stage_controls":self.stage,"mapping":mapping,"target_controls":targets,"chain_approval":scope_approval}
+                path=self.root/"stand-request.json";path.write_text(json.dumps(request));path.chmod(0o600)
+        result=run_stand_chain_request(root,path,digest_bytes(path.read_bytes()),self.root/"stand-xp",synthetic_authorized=True,runtime=runtime_binary())
+        self.assertEqual(result["candidate_id"],c["manifest"]["candidate_id"])
+        with RuntimeStand.open(root,runtime_binary=runtime_binary()) as stand:self.assertIsNone(stand.active_pin())
+
 class ClassFilterSemantics(TestCase):
+    def test_timestamp_post_step_utf8_bound_not_skipped(self):
+        from ares_core.normalization_chain import execute_chain
+        from ares_core.mp_xp_chain import normalize_chain_ast
+        from ares_core.mp_xp_export import Builder,var,lit
+        stamp="Feb 1 2023 00:00:00"
+        self.assertEqual(len(stamp.encode()),19)
+        field={"name":"event_time","capture":"stamp","required":True,"steps":[{"operation":"nonempty-string","mapping":{}},{"operation":"syslog-year-timestamp","mapping":{"offset":"+00:00"}}]}
+        for maximum,want in ((19,None),(20,"2023-02-01T00:00:00Z")):
+            n={"chain_policy":{"max_intermediate_utf8_bytes":maximum},"fields":[field]}
+            expected,reason=execute_chain(n,field,stamp);self.assertEqual(expected,want)
+            if want is None:self.assertEqual(reason,"resource")
+            b=Builder();out=normalize_chain_ast(b,n,{"stamp":var("$ares_raw")});b.set("time",out["event_time"])
+            with patch("test_mp_xp_export._compile",return_value=(lit(1),tuple(b.rows))):
+                self.assertEqual(evaluate_ast(None,None,stamp),None if want is None else {"time":want})
     def test_multimodule_false_dominates_unknown_on_literal_source(self):
         from ares_core.asa106100_fixture import owner_rules
         from ares_core.mp_xp_demo import fixture_mapping,fixture_raw,fixture_facts

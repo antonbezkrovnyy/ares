@@ -80,7 +80,9 @@ chain path. Every capture is a string. XP `length()` counts characters, so the
 proven ASCII source plus canonical ASCII enum outputs are necessary to match
 native UTF-8 **byte** limits. For every ordered step, guard non-null/nonempty,
 input string byte bound, exact transform and (for string result) output bound
-before advancing. A failed intermediate step never falls through into a later
+before advancing. Native canonical timestamp outputs also have a fixed
+20-byte UTF-8 post-step resource bound (even though XP holds DateTime); a
+19-byte syslog capture cannot bypass it. A failed intermediate step never falls through into a later
 step. Required field failure drops the event; optional failure omits the
 field. All required target checks occur before assignments to the vendor event.
 
@@ -172,7 +174,12 @@ controls, and checks the generated private AST against owner target controls.
 Tests cover first and later enum miss, unreachable terminal mapping value,
 intermediate size overflow, optional omission, canonical integer/timestamp,
 no-class and required/optional module decisions, owner-request hash binding and
-wrong unit/category/role/ref denial. Existing legacy XP and class tests remain.
+wrong unit/category/role/ref denial. Existing legacy XP and class tests remain. A separately tested production-shaped
+private stand path publishes the actual reusable semantic class, module and
+source contract, independently passes K06/Rust admission, verifies the exact
+chain class metadata (zero outside-class emitted controls), and reopens the
+stand to run the exact file-hash-approved request with the same candidate ID,
+without activation.
 The AST interpreter is strictly a local model of documented XP operations;
 official SDK compile and one-case-per-input replay (with exact target schema,
 macros and product version) still required. Candidate status stays

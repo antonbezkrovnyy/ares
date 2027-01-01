@@ -464,7 +464,7 @@ def run_demo(directory,*,runtime=None):
         path=Path(tmp)/"bundles.db";reg=BundleRegistry(path,RustRuntime(binary).gate);suite=reg.freeze_examples(scope,mapping["source_id"],examples)
         pin=reg.admit(scope,mapping["source_id"],rules,suite);owner=HandoffPolicy(scope,mapping["source_id"],rules.digest,suite,sd,"mp_siem",PRODUCT_VERSION,True)
         return export_candidate(BundleRegistry(path,None,mode="read_export"),pin,XPPolicy(owner,md,td),stage,mapping,target,directory)
-def run_approved_request(registry_path,request_path,request_sha256,directory,*,synthetic_authorized,knowledge_reader=None):
+def run_approved_request(registry_path,request_path,request_sha256,directory,*,synthetic_authorized,knowledge_reader=None,_stand_identity=None):
     _require(synthetic_authorized is True and type(request_sha256) is str and _DIGEST.fullmatch(request_sha256),"xp.request_authority")
     try:
         fd=os.open(request_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -476,6 +476,7 @@ def run_approved_request(registry_path,request_path,request_sha256,directory,*,s
         _require(type(r) is dict and ((r.get("format")=="ares.mp-siem-xp-request/1.0.0" and set(r)==keys and knowledge_reader is None) or
             (r.get("format")=="ares.mp-siem-xp-request/1.1.0" and set(r)==keys|{"chain_approval"} and knowledge_reader is not None)),"xp.request")
         pin=r["pin"];stage=r["stage_controls"];mapping=r["mapping"];target=r["target_controls"];db=Path(registry_path)
+        if _stand_identity is not None:_require((pin.get("scope"),pin.get("source_id"))==_stand_identity,"xp.stand_scope")
         ri=db.parent.lstat();di=db.lstat()
         _require(stat.S_ISDIR(ri.st_mode) and stat.S_ISREG(di.st_mode) and di.st_nlink==1 and (os.name!="posix" or (ri.st_uid==di.st_uid==os.getuid() and not ri.st_mode&0o077)),"xp.registry_private")
         owner=HandoffPolicy(pin["scope"],pin["source_id"],r["rules_digest"],r["examples_digest"],content_digest(stage),"mp_siem",PRODUCT_VERSION,True)
@@ -496,7 +497,7 @@ def run_stand_chain_request(root,request_path,request_sha256,directory,*,synthet
             os.close(_owned_file(research/"knowledge.db",writable=False))
             with StandResearch(stand) as svc:
                 return run_approved_request(stand.root/"bundles.db",request_path,request_sha256,directory,
-                    synthetic_authorized=True,knowledge_reader=svc.reader)
+                    synthetic_authorized=True,knowledge_reader=svc.reader,_stand_identity=(stand.scope,stand.source))
     except BundleError:raise
     except Exception:raise BundleError("xp.stand_chain_request") from None
 

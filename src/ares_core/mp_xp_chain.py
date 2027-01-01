@@ -151,6 +151,11 @@ def normalize_chain_ast(b,n,captures):
             elif op in ("utc-timestamp","syslog-year-timestamp"):next_value=_timestamp(b,value,st)
             else:raise BundleError("xp.chain_unsupported_operation")
             if TYPES[op]=="string":b.guard(nonempty(next_value));b.guard(le(length(next_value),limit))
+            # Native timestamp output is serialized as a canonical 20-byte UTC
+            # string even though XP holds a DateTime. A 19-byte syslog input
+            # may fit while its canonical output does not. Do not apply XP
+            # string length to DateTime or skip this native post-step bound.
+            elif TYPES[op]=="timestamp":b.guard(le(lit(20),limit))
             value=next_value
         b.set(result,value);b.finish(begin,drop=False)
         if f["required"]:b.when(eq(result,lit(None)),[Stmt("drop")])
