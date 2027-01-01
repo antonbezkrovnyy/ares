@@ -177,7 +177,7 @@ class ComponentResearchDomain:
 
     @property
     def goal_criteria(self):
-        return {"criterion": TASK, "target": _fref(self.scope, "target", self._target),
+        return {"criterion": self.task_type, "target": _fref(self.scope, "target", self._target),
                 "controls_ref": self.task_inputs[-3], "teaching_ref": self.task_inputs[-2],
                 "disclosure_ref": self.task_inputs[-1]}
 
