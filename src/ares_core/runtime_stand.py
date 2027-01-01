@@ -538,6 +538,8 @@ def main(argv=None):
         if name=="publish-outbox":
             p.add_argument("--demo-policy",action="store_true")
             p.add_argument("--broker-policy",type=Path,help="explicit DeliveryPolicy JSON (all fields)")
+    observe=subs.add_parser("observe",help="read-only local operational snapshot; no retention sweep")
+    observe.add_argument("--format",choices=("json","prometheus"),default="json")
     p=subs.add_parser("observation"); p.add_argument("--observation-id",required=True)
     p=subs.add_parser("feedback"); p.add_argument("--observation-id",required=True); p.add_argument("--attempt",required=True,type=int)
     p=subs.add_parser("admit-native")
@@ -568,6 +570,15 @@ def main(argv=None):
             with RuntimeStand.create(args.root,args.source,policy=policy,scope=scope,runtime_binary=args.runtime) as stand:
                 _output(stand.status())
             return 0
+        if args.command=="observe":
+            from .stand_observability import snapshot,prometheus,ObservationError
+            try:
+                observed=snapshot(args.root,runtime_binary=args.runtime)
+                if args.format=="prometheus":sys.stdout.write(prometheus(observed))
+                else:_output(observed)
+                return 0
+            except ObservationError as exc:
+                _output({"error":str(exc)});return 1
         with RuntimeStand.open(args.root,runtime_binary=args.runtime) as stand:
             cmd=args.command
             if cmd=="status": result=stand.status()

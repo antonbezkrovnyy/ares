@@ -28,6 +28,7 @@ from .engine_types import (Decision, DomainDescriptor, EngineError, NoEffect, Sc
                            ToolDescriptor, ToolResult, Validation, checked_ref)
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .knowledge_search import KnowledgeSearch
+from .neighbor_requirements import capabilities as neighbor_capabilities, deficits as neighbor_deficits
 from .research_feedback import FEEDBACK_TOOLS, FeedbackError, FeedbackJournal, descriptors as feedback_descriptors
 
 REV = "1.0.0"
@@ -57,7 +58,7 @@ def _schema(name, fields, revision=REV):
                               "required": list(fields), "additionalProperties": False})
 
 
-def _descriptors(owner, scope, *, revision=REV):
+def _descriptors(owner, scope, *, revision=REV, typed_requirements=False):
     row_types = [
         ("inspect", "read", {}, {"observations": NUM, "fields": NUM}),
         ("catalog", "read", {}, {"entries": NUM, "deficits": NUM}),
@@ -77,6 +78,11 @@ def _descriptors(owner, scope, *, revision=REV):
         ("gap", "draft_mutation", {"index": {"type": "integer", "minimum": 0, "maximum": 63}},
          {"requested": FLAG}),
     ]
+    if typed_requirements:
+        row_types.extend([("propose_requirement","draft_mutation",{"slot":SLOT},
+                           {"slot":SLOT,"proposed":FLAG,"count":NUM}),
+                          ("withdraw_requirement","draft_mutation",{"slot":SLOT},
+                           {"slot":SLOT,"cancelled":FLAG})])
     row_types += inspection_tools(owner)
     tools = []
     for name, effect, args, out in row_types:
@@ -324,7 +330,8 @@ class DownstreamResearchDomain:
     task_type = "research_rule"
 
     def __init__(self, session, *, owner, rule_id, upstream_ref, catalog_refs, training, frozen,
-                 state_path, version=REV, allow_model_material=False, model_knowledge_refs=(), gap_sink=None):
+                 state_path, version=REV, allow_model_material=False, model_knowledge_refs=(), gap_sink=None,
+                 typed_requirements=False):
         require(owner in DOMAINS and session.domain == owner and token(rule_id) and semver(version),
                 "research.owner")
         self._session, self.owner, self.scope = session, owner, session.scope
@@ -349,7 +356,10 @@ class DownstreamResearchDomain:
             require(pin["scope"] == self.scope, "research.scope")
             session.get_metadata(pin)
         self._gap_sink = gap_sink
-        self.descriptor = _descriptors(owner, self.scope, revision="1.1.0" if self._multi else REV)
+        require(type(typed_requirements) is bool,"research.requirement_policy")
+        self._typed_requirements=typed_requirements
+        self.descriptor = _descriptors(owner, self.scope, revision="1.1.0" if self._multi else REV,
+                                       typed_requirements=typed_requirements)
         self._tool = {d.tool_id: d for d in self.descriptor.tools}
         self._control_doc = {"format": CONTROLS_MULTI if self._multi else "ares.downstream.controls/1.0.0", "scope": self.scope,
                              "target": {"id": self.rule_id, "version": self.version}, "owner": self.owner,
@@ -388,7 +398,8 @@ class DownstreamResearchDomain:
                 "target": _fref(self.scope, "target", {"rule_id": self.rule_id, "version": self.version}),
                 "controls_ref": self.task_inputs[-1],
                 "disclosure_ref": _fref(self.scope, "policy", {"material": self._material, "allow": self._model_refs,
-                    "neighbor_sink": self._gap_sink is not None})}
+                    "neighbor_sink": self._gap_sink is not None,
+                    **({"typed_requirements": True} if self._typed_requirements else {})})}
 
     def _resources(self):
         up = self._session.read(self._upref)
@@ -456,6 +467,16 @@ class DownstreamResearchDomain:
         require((proposal.get("format") == RULE_FORMAT) == self._multi, "candidate.format")
         with self._vault.txn():
             self._vault.put(task_id, f"proposal.{slot}", {"step": step_id, "rule": proposal})
+
+    def bind_neighbor_proposal(self,task_id,step_id,slot,requested):
+        """Protected post-settlement owner hook; finite F03 slot arguments only."""
+        self._task(task_id);validate_contract("ID",step_id)
+        require(self._typed_requirements and type(slot) is int and 0<=slot<8,"research.requirement_policy")
+        up,_,_=self._authorized()
+        caps=neighbor_capabilities(self.owner,requested)
+        require(neighbor_deficits(self.owner,caps,up)==caps,"research.no_gap")
+        with self._vault.txn():
+            self._vault.put(task_id,f"neighbor.binding.{slot}",{"step":step_id,"requested":caps})
 
     def bind_feedback(self, task_id, step_id, slot, feedback):
         self._task(task_id)
@@ -656,6 +677,27 @@ class DownstreamResearchDomain:
                 return self._receipt(call, d, {"found": True}, refs=(to_version_ref(pin, published=True),),
                     material={"ref": pin, "content": item["content"]} if pin in self._model_refs else None,
                     reads=[{"mode": "content", "ref": pin}])
+            if tool == "propose_requirement":
+                slot=args["slot"]
+                binding=self._vault.get(task,f"neighbor.binding.{slot}")
+                if binding is None or binding["step"]!=call.step_id:raise NoEffect("research.proposal_unbound")
+                caps=binding["requested"]
+                if neighbor_deficits(self.owner,caps,up)!=caps:raise NoEffect("research.no_gap")
+                doc={"scope":self.scope,"task_id":task,"requester":self.owner,"target":DOMAINS[self.owner],
+                     "baseline_ref":self._upref,"requested":caps,"evidence_refs":[self.task_inputs[-1]]}
+                proposal=_fref(self.scope,"requirement_proposal",doc);member=f"neighbor.proposal.{slot}"
+                prior=self._vault.get(task,member)
+                if self._vault.get(task,f"neighbor.withdrawn.{slot}") or (prior is not None and prior!={"ref":proposal,"doc":doc}):
+                    raise NoEffect("research.slot_taken")
+                self._vault.put(task,member,{"ref":proposal,"doc":doc})
+                return self._receipt(call,d,{"slot":slot,"proposed":True,"count":len(caps)},
+                    refs=(proposal,self.task_inputs[-1]),effect=proposal)
+            if tool == "withdraw_requirement":
+                slot=args["slot"];prior=self._vault.get(task,f"neighbor.proposal.{slot}")
+                if prior is None:raise NoEffect("research.proposal_unbound")
+                withdrawal=_fref(self.scope,"requirement_withdrawal",prior)
+                self._vault.put(task,f"neighbor.withdrawn.{slot}",withdrawal)
+                return self._receipt(call,d,{"slot":slot,"cancelled":True},refs=(prior["ref"],withdrawal),effect=withdrawal)
             if tool == "gap":
                 missing = gaps(self.owner, up, cat)
                 if args["index"] >= len(missing):
@@ -734,6 +776,19 @@ class DownstreamResearchDomain:
                     evidence=[self._controls], operation_id=call.operation_id)
                 return self._stage(call, d, slot, rule, rec)
             raise NoEffect("research.unregistered")
+
+    def read_neighbor_proposal(self,task_id,proposal_ref):
+        """Owner readback only; withdrawal prevents a new owner submission."""
+        self._task(task_id);self._authorized();checked_ref(proposal_ref,self.scope)
+        require(self._typed_requirements,"research.requirement_policy")
+        with self._vault.txn():
+            for slot in range(8):
+                prior=self._vault.get(task_id,f"neighbor.proposal.{slot}")
+                if prior and prior["ref"]==proposal_ref:
+                    require(not self._vault.get(task_id,f"neighbor.withdrawn.{slot}") and
+                        _fref(self.scope,"requirement_proposal",prior["doc"])==proposal_ref,"research.proposal_withdrawn")
+                    return deepcopy(prior["doc"])
+        raise DomainError("research.criterion_unavailable")
 
     def resolve_criterion(self, task_id, criterion_ref):
         """Out-of-band owner read: typed semantic deficit for an exact published feedback ref.

@@ -450,6 +450,18 @@ class KnowledgeSession:
         with self._registry._tx() as db:
             return self._evidence(db, ref)
 
+    def evidence_metadata(self, ref):
+        """Exact committed evidence identity and existing ACL, without SELECT content."""
+        ref = self._check_ref(ref, evidence=True)
+        self._auth("evidence.read", ref)
+        with self._registry._tx() as db:
+            row = db.execute("SELECT digest FROM k01_evidence WHERE scope=? AND domain=? AND kind=? "
+                             "AND entity_id=? AND digest=?",
+                             (self._sc, ref["domain"], ref["kind"], ref["id"], ref["digest"])).fetchone()
+            _need(row is not None, "knowledge.not_found")
+            self._auth("evidence.read", ref)
+            return {"ref": ref}
+
     def _entry(self, db, ref, *, published=True, material=False):
         action = ("content.read" if material else "metadata.read") if published else "candidate.read"
         self._auth(action, ref)
