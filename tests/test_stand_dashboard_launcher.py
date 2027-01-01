@@ -1,0 +1,71 @@
+"""Local launcher argv and deny-path checks using an explicit fake Docker CLI.
+
+No Docker service is simulated as healthy and no deployment claim is made.
+Actual stand + HTTP behavior is tested in test_stand_dashboard.py.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+SCRIPT=Path(__file__).resolve().parents[1]/"scripts"/"stand-dashboard.sh"
+PROJECT="ares-stand-0123456789abcdef"
+PASSWORD="1234567890abcdef"*3
+FAKE=r'''
+import json,os,sys
+a=sys.argv[1:]
+if a==["context","show"]:print("default")
+elif a[:3]==["context","inspect","default"]:print(os.environ.get("FIXTURE_DOCKER_ENDPOINT","unix:///var/run/docker.sock"))
+elif a[:2]==["info","--format"]:print("linux")
+elif a[:2]==["volume","inspect"]:
+    if 'com.docker.compose.project' in a[-1]:print(os.environ.get("FIXTURE_VOLUME_PROJECT","ares-stand-0123456789abcdef"))
+    else:print("runtime-state")
+elif a[:2]==["image","inspect"]:print("sha256:"+"a"*64)
+elif a and a[0]=="run":
+    with open(os.environ["FIXTURE_ARGS"],"w") as f:json.dump(a,f)
+    print("scripted launcher argv recorded")
+else:sys.exit(9)
+'''
+
+class LauncherTests(TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory();self.addCleanup(tmp.cleanup);base=Path(tmp.name)
+        self.root=base/"stand";self.root.mkdir(mode=0o700)
+        self.envfile=self.root/"stand.env";self.envfile.write_text("ARES_STAND_PROJECT="+PROJECT+"\nARES_STAND_NATS_PASSWORD="+PASSWORD+"\n");self.envfile.chmod(0o600)
+        bin=base/"bin";bin.mkdir()
+        f=bin/"docker";f.write_text("#!"+sys.executable+"\n"+FAKE);f.chmod(0o700)
+        self.args=base/"args.json"
+        self.env={**os.environ,"PATH":str(bin)+":"+os.environ["PATH"],"FIXTURE_ARGS":str(self.args)}
+        self.env.pop("DOCKER_CONTEXT",None);self.env.pop("DOCKER_HOST",None)
+    def invoke(self,**extra):
+        env={**self.env,**extra}
+        return subprocess.run(["sh",str(SCRIPT),str(self.root),"8765"],env=env,capture_output=True,text=True,timeout=20)
+    def test_exact_readonly_host_loopback_container_launch(self):
+        result=self.invoke()
+        self.assertEqual(result.returncode,0,result.stderr)
+        args=json.loads(self.args.read_text())
+        self.assertIn("--read-only",args);self.assertIn("--cap-drop",args);self.assertEqual(args[args.index("--network")+1],"host")
+        self.assertEqual(args[args.index("--user")+1],"65532:65532")
+        self.assertEqual(args[args.index("--log-driver")+1],"none")
+        self.assertEqual(args[args.index("--mount")+1],"type=volume,src="+PROJECT+"_runtime-state,dst=/var/lib/ares,readonly")
+        self.assertEqual(args[-8:],["python","sha256:"+"a"*64,"-m","ares_core.stand_dashboard","--root","/var/lib/ares","--port","8765"])
+        for forbidden in ("--publish","-p","--privileged","--env","--env-file"):
+            self.assertNotIn(forbidden,args)
+            self.assertFalse(any(v.startswith(forbidden+"=") for v in args))
+        for forbidden in ("docker.sock",PASSWORD):
+            self.assertNotIn(forbidden," ".join(args))
+        self.assertNotIn(PASSWORD,result.stdout+result.stderr)
+    def test_remote_engine_wrong_volume_and_private_file_are_denied(self):
+        for extra in ({"DOCKER_HOST":"tcp://remote.example:2375"},{"FIXTURE_DOCKER_ENDPOINT":"ssh://remote.example"},
+                      {"FIXTURE_VOLUME_PROJECT":"foreign-project"}):
+            with self.subTest(extra=list(extra)):
+                result=self.invoke(**extra)
+                self.assertNotEqual(result.returncode,0)
+                self.assertFalse(self.args.exists())
+                self.assertNotIn(PASSWORD,result.stdout+result.stderr)
+        self.envfile.chmod(0o644)
+        self.assertNotEqual(self.invoke().returncode,0)
+        self.assertFalse(self.args.exists())
