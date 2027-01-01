@@ -1,0 +1,68 @@
+"""Export F05 structural schemas and synthetic fixtures. Semantic validation is in RuleSet."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from ares_core.domains import baseline_rules, baseline_examples, demo_rules, demo_examples
+
+HERE = Path(__file__).resolve().parent
+TOKEN = {"type": "string", "pattern": r"^[a-z][a-z0-9_.-]{0,95}$"}
+VERSION = {"type": "string", "pattern": r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"}
+BOOLEAN = {"type": "boolean"}
+
+
+def obj(**properties):
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def array(items):
+    return {"type": "array", "items": items, "minItems": 1, "maxItems": 32}
+
+
+def literal(value):
+    return {"const": value}
+
+
+def one(*values):
+    return {"enum": list(values)}
+
+
+def mapping(value):
+    return {"type": "object", "additionalProperties": value, "maxProperties": 32}
+
+
+def reference(name):
+    return {"$ref": "#/$defs/" + name}
+
+
+DEFS = {"rule_ref": obj(id=TOKEN, version=VERSION, digest={"type": "string", "pattern": "^[0-9a-f]{64}$"}),
+        "parser": obj(format=literal("ares.parser/1.0.0"), id=TOKEN, version=VERSION, source=TOKEN,
+                      capture_schema=VERSION, codec=one("json-object", "ordered-kv"),
+                      max_bytes={"type": "integer", "minimum": 1, "maximum": 4096},
+                      discriminators=mapping({"type": "string", "maxLength": 128}),
+                      captures=array(obj(name=TOKEN, key=TOKEN, required=BOOLEAN))),
+        "normalization": obj(format=literal("ares.normalization/1.0.0"), id=TOKEN, version=VERSION,
+                             parser=reference("rule_ref"), capture_schema=VERSION,
+                             fields=array(obj(name=TOKEN, capture=TOKEN, operation=one("nonempty-string", "utc-timestamp", "uint-bytes", "enum"),
+                                              required=BOOLEAN, unit=one(None, "bytes"), mapping=mapping(TOKEN)))),
+        "taxonomy": obj(format=literal("ares.taxonomy/1.0.0"), id=TOKEN, version=VERSION,
+                        normalization=reference("rule_ref"), class_id=TOKEN, class_version=VERSION,
+                        condition=obj(field=TOKEN, equals=TOKEN), core=obj(event_time=TOKEN, action=TOKEN, subject=TOKEN, object=TOKEN),
+                        module=obj(id=TOKEN, version=VERSION, fields=array(obj(name=TOKEN, field=TOKEN, type=one("string", "integer"), unit=one(None, "bytes"), required=BOOLEAN))))}
+SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:ares:f05:rules:1.0.0",
+          "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
+          "$defs": DEFS, **obj(parsers=array(reference("parser")), normalizers=array(reference("normalization")), taxonomies=array(reference("taxonomy")))}
+
+
+def export():
+    fixtures = HERE / "fixtures"
+    fixtures.mkdir(exist_ok=True)
+    for path, data in ((HERE / "rules.schema.json", SCHEMA), (fixtures / "baseline-rules.json", baseline_rules().to_dict()),
+                       (fixtures / "baseline-examples.json", baseline_examples()), (fixtures / "json-rules.json", demo_rules().to_dict()),
+                       (fixtures / "json-examples.json", demo_examples())):
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    export()

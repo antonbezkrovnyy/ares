@@ -1,0 +1,297 @@
+[
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 2048
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "document-read",
+    "observation_id": "00000000-0000-4000-8000-000000000064",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 0
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "zero-bytes",
+    "observation_id": "00000000-0000-4000-8000-000000000065",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"0\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 9007199254740991
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "max-bytes",
+    "observation_id": "00000000-0000-4000-8000-000000000066",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"9007199254740991\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "unknown-kind",
+    "observation_id": "00000000-0000-4000-8000-000000000067",
+    "raw": "{\"kind\":\"other\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.decode"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "trailing",
+    "observation_id": "00000000-0000-4000-8000-000000000068",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"2048\"} extra",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.invalid"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "not-integer",
+    "observation_id": "00000000-0000-4000-8000-000000000069",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"abc\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "negative-bytes",
+    "observation_id": "00000000-0000-4000-8000-00000000006a",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"-1\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "overflow",
+    "observation_id": "00000000-0000-4000-8000-00000000006b",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"9007199254740992\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.empty"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "empty",
+    "observation_id": "00000000-0000-4000-8000-00000000006c",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.null"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "null",
+    "observation_id": "00000000-0000-4000-8000-00000000006d",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":null}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.type"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "wrong-type",
+    "observation_id": "00000000-0000-4000-8000-00000000006e",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":0}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.event_time.timestamp_context_or_format"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "no-zone",
+    "observation_id": "00000000-0000-4000-8000-00000000006f",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T10:15:00\",\"user\":\"demo-7\",\"op\":\"read\",\"object\":\"doc-12\",\"bytes\":\"2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.actor.missing",
+        "taxonomy.missing_capability"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "missing-actor",
+    "observation_id": "00000000-0000-4000-8000-000000000070",
+    "raw": "{\"kind\": \"document_access\", \"timestamp\": \"2026-03-10T11:15:00+01:00\", \"op\": \"read\", \"object\": \"doc-12\", \"bytes\": \"2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "unknown-class",
+    "observation_id": "00000000-0000-4000-8000-000000000071",
+    "raw": "{\"kind\":\"document_access\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"user\":\"demo-7\",\"op\":\"list\",\"object\":\"doc-12\",\"bytes\":\"2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  }
+]

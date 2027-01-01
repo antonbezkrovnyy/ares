@@ -5,12 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ares-v2-core"
 version = "0.1.0.dev0"
-description = "Local reference implementation of ARES V2 foundation contracts F01–F04"
+description = "Local reference implementation of ARES V2 foundation and synthetic F01–F06 slice"
 readme = "README_IMPLEMENTATION.md"
 requires-python = ">=3.12"
 license = "LicenseRef-ARES-Proprietary"
 license-files = ["LICENSE"]
 dependencies = ["jsonschema>=4.18,<5"]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4"]
+nats = ["nats-py>=2.9,<3"]
+temporal = ["temporalio>=1.9,<2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

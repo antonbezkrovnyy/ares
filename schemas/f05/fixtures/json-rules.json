@@ -1,0 +1,138 @@
+{
+  "normalizers": [
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "timestamp",
+          "mapping": {},
+          "name": "event_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "user",
+          "mapping": {},
+          "name": "actor",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "op",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "object",
+          "mapping": {},
+          "name": "document",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "bytes",
+          "mapping": {},
+          "name": "size_bytes",
+          "operation": "uint-bytes",
+          "required": true,
+          "unit": "bytes"
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "synthetic.document.normalization",
+      "parser": {
+        "digest": "6d6b7aa35004f6b0f87fe181b6d7d05dbc70b092e8d6fff2c93e7f45c9d32f6f",
+        "id": "synthetic.document.parser",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "parsers": [
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "timestamp",
+          "name": "timestamp",
+          "required": true
+        },
+        {
+          "key": "user",
+          "name": "user",
+          "required": false
+        },
+        {
+          "key": "op",
+          "name": "op",
+          "required": true
+        },
+        {
+          "key": "object",
+          "name": "object",
+          "required": true
+        },
+        {
+          "key": "bytes",
+          "name": "bytes",
+          "required": true
+        }
+      ],
+      "codec": "json-object",
+      "discriminators": {
+        "kind": "document_access"
+      },
+      "format": "ares.parser/1.0.0",
+      "id": "synthetic.document.parser",
+      "max_bytes": 4096,
+      "source": "synthetic.audit",
+      "version": "1.0.0"
+    }
+  ],
+  "taxonomies": [
+    {
+      "class_id": "document.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "action"
+      },
+      "core": {
+        "action": "action",
+        "event_time": "event_time",
+        "object": "document",
+        "subject": "actor"
+      },
+      "format": "ares.taxonomy/1.0.0",
+      "id": "synthetic.document.taxonomy",
+      "module": {
+        "fields": [
+          {
+            "field": "size_bytes",
+            "name": "size",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "id": "document",
+        "version": "1.0.0"
+      },
+      "normalization": {
+        "digest": "993802439b3a6384d56a2ce445d82f9d68888e72ff49a70e685cd029bdaa8920",
+        "id": "synthetic.document.normalization",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ]
+}

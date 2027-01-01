@@ -1140,6 +1140,59 @@ class StateSession:
                                'envelope':json.loads(row['envelope']) if row['envelope'] else None})
             return result
 
+    def list_wire_outbox(self, *, limit: int = 100) -> list[Json]:
+        """Authorized pending wire facts ordered by ordinal; bounded keyset pages.
+
+        Internal entries and ACL-denied rows cannot block later eligible facts.
+        Per-page database and result sizes are bounded; scanning denied rows may
+        still take multiple pages. No claim/lease is implied by this read.
+        """
+        if type(limit) is not int or not 1 <= limit <= 1_000:
+            raise StateError('schema.invalid')
+        self.authorize('outbox.read')
+        result, last = [], 0
+        with self._store._lock:
+            while len(result) < limit:
+                rows = self._store._db.execute(
+                    """SELECT * FROM f02_outbox WHERE scope=? AND published=0 AND envelope IS NOT NULL
+                       AND ordinal>? ORDER BY ordinal LIMIT ?""",
+                    (self.scope_key, last, limit)).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    last = row['ordinal']
+                    ref = self._ref(row['subject_kind'], row['subject_id'])
+                    try:
+                        self.authorize('read', subject=ref)
+                    except StateError as exc:
+                        if exc.code not in ('scope.denied', 'policy.denied'):
+                            raise
+                        continue
+                    result.append({'event_id':row['event_id'], 'operation_id':row['operation_id'],
+                                   'event_type':row['event_type'], 'subject':ref, 'revision':row['revision'],
+                                   'created_at':row['created_at'], 'published':bool(row['published']),
+                                   'envelope':json.loads(row['envelope'])})
+                    if len(result) >= limit:
+                        break
+        return result
+
+    def authorize_outbox_publish(self, event_id: str) -> None:
+        """Check current authority BEFORE external delivery of an F01 envelope.
+
+        This is not a broker receipt or claim; mark_outbox_published rechecks
+        authority after delivery. Network I/O must remain outside this unit.
+        """
+        self.require_role('publisher', 'control', 'operator')
+        with self.atomic() as conn:
+            row = conn.execute(
+                'SELECT subject_kind,subject_id,envelope FROM f02_outbox WHERE scope=? AND event_id=?',
+                (self.scope_key, _id(event_id))).fetchone()
+            if not row or row['envelope'] is None:
+                raise StateError('state.not_found')
+            ref = self._ref(row['subject_kind'], row['subject_id'])
+            self.authorize('read', subject=ref)
+            self.authorize('outbox.publish', subject=ref)
+
     def mark_outbox_published(self, event_id: str) -> None:
         self.require_role('publisher','control','operator')
         with self.atomic() as conn:
