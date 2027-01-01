@@ -395,6 +395,7 @@ class StandResearch:
     async def run(self,cid,route,*,authorize_route,authorize_external_model=False,temporal_client=None):
         """One explicit run. A later invocation observes, never reissues effects."""
         c = self._case(cid)
+        _need(not c.get("k18_case_id"),"coordinated_case_reserved")
         if c["run"] is not None:
             return self.status(cid)
         _need(type(route) is StudyRoute and authorize_route is True and c["model_material"] and
@@ -465,11 +466,17 @@ class StandResearch:
         return self.status(cid)
 
     def publish_parser(self,cid):
-        c=self._case(cid); tid=c["task_id"]
+        c=self._case(cid)
+        _need(not c.get("k18_case_id") and c["run"] is not None,"task_binding")
+        return self._publish_parser_terminal(c)
+
+    def _publish_parser_terminal(self,c):
+        """Trusted terminal handoff after one-shot intent or K18 proof."""
+        cid=c["case_id"]; tid=c["task_id"]
         task=self.stand.session.get_task(tid)
         membership=self.stand.reconciler.task_binding(tid)
         _need(membership["feedback_ref"]==c["feedback"]["feedback_ref"] and membership["source"]==c["source"] and
-              membership["owner_domain"]=="parser" and c["run"] is not None, "task_binding")
+              membership["owner_domain"]=="parser", "task_binding")
         _need(all(r["state"] in {"settled","released"} for r in self._ledger(tid)), "uncertain_model_effect")
         _need(task["state"]=="SUCCEEDED" and len(task["result_refs"])==1 and task["evidence_refs"], "terminal_required")
         # A finished F03 candidate is not a release; independently see exact
@@ -685,7 +692,7 @@ class StandResearch:
         No downstream model run is claimed. The supplied exact native upstream
         pin is not rewritten and controls are not manufactured from the rule.
         """
-        c=self._case(cid);doc=_document(body,digest)
+        c=self._case(cid);_need(not c.get("k18_case_id"),"coordinated_case_reserved");doc=_document(body,digest)
         _keys(doc,"scope source operator_id case_id owner rule controls")
         owner=doc["owner"]; controls=doc["controls"]; rule=doc["rule"]
         _need(doc["case_id"]==cid and doc["scope"]==self.scope and doc["source"]==self.stand.source and
@@ -713,6 +720,11 @@ class StandResearch:
 
     def assemble(self,cid,releases):
         c=self._case(cid)
+        _need(not c.get("k18_case_id"),"coordinated_case_reserved")
+        return self._assemble(c,releases)
+
+    def _assemble(self,c,releases):
+        cid=c["case_id"]
         _need(type(releases) is list and 3<=len(releases)<=96 and c["parser_release"] in releases and
               len(set(map(_json,releases)))==len(releases) and
               all(type(r) is dict and r.get("kind")=="rule" and r.get("scope")==self.scope for r in releases) and

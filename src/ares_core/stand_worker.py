@@ -243,7 +243,7 @@ class WorkerJournal:
         _need(0<expires-now<=86400 and expires-now>=route.admission.case_timeout_seconds,"approval_deadline")
         case=svc._case(cid);status=svc.status(cid);plan=svc._load_plan(case)
         _need(case["scope"]==self.stand.scope and case["source"]==self.stand.source
-              and case["run"] is None and case["model_material"] is True and plan.classification=="synthetic_fixture"
+              and case["run"] is None and not case.get("k18_case_id") and case["model_material"] is True and plan.classification=="synthetic_fixture"
               and status["task_state"] in ("REQUESTED","READY") and status["feedback"]["status"]=="open"
               and case["previous_pin"]==self.stand.active_pin() and
               self.stand.observation(case["feedback"]["observation_id"])["availability"]=="retained",
@@ -416,7 +416,7 @@ def _execute(journal,svc,j,run_id,now,stop):
         plan=svc._load_plan(c)
         _need(c["model_material"] is True and plan.classification=="synthetic_fixture"
               and svc._fixture_origin(plan)==a["synthetic_origin_manifest_digest"]
-              and c["run"] is None and facts["task_epoch"]==0 and not facts["ledger_calls"] and not facts["pending_effect_count"]
+              and c["run"] is None and not c.get("k18_case_id") and facts["task_epoch"]==0 and not facts["ledger_calls"] and not facts["pending_effect_count"]
               and facts["task_state"] in ("REQUESTED","READY") and status["feedback"]["status"]=="open"
               and svc.stand.active_pin()==a["previous_pin"] and
               svc.stand.observation(c["feedback"]["observation_id"])["availability"]=="retained","case_not_eligible")
