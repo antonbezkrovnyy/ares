@@ -29,6 +29,8 @@ from .domains.rules import (DomainError, RuleSet, MAX_FIELDS, normalization_shap
 from .domains.validation import validate_rules
 from .gateway import ContextAccess, ModelRequest, ProviderResult
 from .llm_brief import brief_for
+from .normalization_asset_wire import ASSET_FORMATS
+from .normalization_primitives import OPERATIONS as NORMALIZATION_OPERATIONS
 
 MAX_WIRE = 128 * 1024
 CATEGORY = "synthetic"
@@ -36,7 +38,7 @@ DOMAINS = ("parser", "normalization", "taxonomy")
 LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
 TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
 TAXONOMY_MODULE_FORMAT = "ares.taxonomy.module/1.0.0"
-RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT)
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,*ASSET_FORMATS)
 
 
 class ProposalError(ValueError):
@@ -95,7 +97,7 @@ _SCHEMAS = {
                     mode=_enum("token", "uint", "ipv4", "hex", "words"), words=_INT)), suffix=_STRING))
     ]},
     "normalization": _object(fields=_array(_object(name=_STRING, capture=_STRING,
-        operation=_enum("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"),
+        operation=_enum(*NORMALIZATION_OPERATIONS),
         required=_BOOL, unit={"type": ["string", "null"], "enum": ["bytes", None]},
         mapping=_array(_PAIR)))),
     "taxonomy": _object(class_id=_STRING, class_version=_STRING,
@@ -113,7 +115,8 @@ def checked_rule_format(domain, rule_format=None):
     legacy = f"ares.{domain}/1.0.0"
     selected = legacy if rule_format is None else rule_format
     _require(type(selected) is str and
-             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))),
+             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))
+              or (domain=="normalization" and selected in ASSET_FORMATS)),
              "schema.unsupported")
     return selected
 
@@ -184,6 +187,7 @@ _TAXONOMY_MODULE_SCHEMA = _object(
 
 def response_schema(domain, *, rule_format=None):
     selected = checked_rule_format(domain, rule_format)
+    _require(selected not in ASSET_FORMATS, "schema.unsupported")
     rule_schema = (_TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
                    _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain])
     # Nested union, NOT a root anyOf (unsupported in strict structured output).
@@ -289,6 +293,7 @@ def _map(rows):
 def _materialize(context, result):
     domain = context["domain"]
     selected = authoring_format(context)
+    _require(selected not in ASSET_FORMATS and "asset_contract" not in context,"schema.unsupported")
     if selected == TAXONOMY_MULTI_FORMAT:
         allowed_refs = checked_module_refs(context.get("module_refs"))
         _require("semantic_slots" not in context, "schema.unsupported")

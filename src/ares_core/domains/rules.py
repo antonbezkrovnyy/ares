@@ -8,6 +8,7 @@ from typing import Any
 
 from ..contracts import canonical_json, content_digest
 from ..contracts_schema import MAX_INT
+from ..normalization_primitives import OUTPUT_TYPES, UNITS, parameter_kind, dictionary_limits
 
 MAX_INPUT_BYTES = 4096
 MAX_RULES = 32
@@ -124,12 +125,13 @@ def normalization_field_shape(f: Json) -> None:
     shape(f, "name capture operation required unit mapping")
     require(token(f["name"]) and token(f["capture"]) and type(f["required"]) is bool)
     require(type(f["operation"]) is str and f["operation"] in TYPES)
-    require(f["unit"] == ("bytes" if f["operation"] == "uint-bytes" else None))
+    require(f["unit"] == UNITS[f["operation"]])
     require(type(f["mapping"]) is dict)
-    if f["operation"] == "enum":
-        require(0 < len(f["mapping"]) <= MAX_FIELDS and all(
-            type(k) is str and 0 < len(k) <= 128 and token(v) for k, v in f["mapping"].items()))
-    elif f["operation"] == "syslog-year-timestamp":
+    if parameter_kind(f["operation"]) == "exact-dictionary":
+        entries, chars = dictionary_limits(f["operation"])
+        require(0 < len(f["mapping"]) <= entries and all(
+            type(k) is str and 0 < len(k) <= chars and token(v) for k, v in f["mapping"].items()))
+    elif parameter_kind(f["operation"]) == "fixed-utc-offset":
         require(set(f["mapping"]) == {"offset"} and valid_utc_offset(f["mapping"]["offset"]),
                 "rule.timestamp_context")
     else:
@@ -252,8 +254,7 @@ def taxonomy_shape(t: Json) -> None:
         unique(t["module"]["fields"], "name")
 
 
-TYPES = {"nonempty-string": "string", "utc-timestamp": "timestamp", "syslog-year-timestamp": "timestamp",
-         "uint-bytes": "integer", "uint-port": "integer", "uint-count": "integer", "enum": "string"}
+TYPES = OUTPUT_TYPES
 
 
 class RuleSet:

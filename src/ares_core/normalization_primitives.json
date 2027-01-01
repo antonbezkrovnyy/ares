@@ -1,0 +1,207 @@
+{
+  "format": "ares.normalization.primitives/1.0.0",
+  "input": {
+    "type": "string",
+    "unit": null,
+    "max_utf8_bytes": 4096,
+    "missing": "reject",
+    "null": "reject",
+    "empty": "reject",
+    "wrong_type": "reject",
+    "implicit_cast": false
+  },
+  "input_reasons": [
+    "missing",
+    "null",
+    "empty",
+    "type"
+  ],
+  "operations": {
+    "nonempty-string": {
+      "output_type": "string",
+      "unit": null,
+      "ir_extension": "1.0.0",
+      "parameters": "none",
+      "reasons": [],
+      "contract": "Return unchanged nonempty string; no trimming, casing, scalar conversion or locale.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.0.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "unchanged_string"
+          ]
+        }
+      }
+    },
+    "utc-timestamp": {
+      "output_type": "timestamp",
+      "unit": null,
+      "ir_extension": "1.0.0",
+      "parameters": "none",
+      "reasons": [
+        "timestamp_context_or_format",
+        "invalid"
+      ],
+      "contract": "Calendar timestamp with seconds and explicit Z or numeric offset; output canonical UTC seconds. Reject unknown -00:00 offset, impossible dates or UTC outside years 0001–9999.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.0.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "strict_full_timestamp",
+            "offset_and_calendar_exact",
+            "utc_seconds_exact"
+          ]
+        }
+      }
+    },
+    "syslog-year-timestamp": {
+      "output_type": "timestamp",
+      "unit": null,
+      "ir_extension": "1.1.0",
+      "parameters": "fixed-utc-offset",
+      "reasons": [
+        "timestamp_context_or_format",
+        "invalid"
+      ],
+      "contract": "English abbreviated month, day, explicit year, seconds; owner-fixed numeric UTC offset. No host clock, locale or inferred year/zone.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.1.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "strict_full_timestamp",
+            "owner_fixed_offset",
+            "offset_and_calendar_exact",
+            "utc_seconds_exact"
+          ]
+        }
+      }
+    },
+    "uint-bytes": {
+      "output_type": "integer",
+      "unit": "bytes",
+      "ir_extension": "1.0.0",
+      "parameters": "none",
+      "maximum": 9007199254740991,
+      "reasons": [
+        "range",
+        "invalid"
+      ],
+      "contract": "Canonical ASCII unsigned decimal text, zero or nonzero digit followed by digits; exact integral byte count.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.0.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "strict_whole_ascii_decimal",
+            "exact_integer_range",
+            "exact_unit"
+          ]
+        }
+      }
+    },
+    "uint-port": {
+      "output_type": "integer",
+      "unit": null,
+      "ir_extension": "1.1.0",
+      "parameters": "none",
+      "maximum": 65535,
+      "reasons": [
+        "range",
+        "invalid"
+      ],
+      "contract": "Canonical ASCII unsigned decimal text, 0–65535. No service-name lookup.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.1.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "strict_whole_ascii_decimal",
+            "exact_integer_range"
+          ]
+        }
+      }
+    },
+    "uint-count": {
+      "output_type": "integer",
+      "unit": null,
+      "ir_extension": "1.1.0",
+      "parameters": "none",
+      "maximum": 9007199254740991,
+      "reasons": [
+        "range",
+        "invalid"
+      ],
+      "contract": "Canonical ASCII unsigned decimal text, exact integer in interoperable JSON range; no inference of unit.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.1.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "strict_whole_ascii_decimal",
+            "exact_integer_range"
+          ]
+        }
+      }
+    },
+    "enum": {
+      "output_type": "string",
+      "unit": null,
+      "ir_extension": "1.0.0",
+      "parameters": "exact-dictionary",
+      "reasons": [
+        "unknown_enum"
+      ],
+      "max_entries": 32,
+      "max_key_characters": 128,
+      "contract": "Exact case-sensitive key in closed dictionary; values are canonical ARES tokens. Unknown keys rejected; no dynamic lookup or default.",
+      "targets": {
+        "ares_native": {
+          "status": "implemented",
+          "extension": "1.0.0"
+        },
+        "mp_siem_xp_28.0": {
+          "status": "blocked_unverified",
+          "requires": [
+            "type_exact",
+            "missing_null_empty_exact",
+            "exact_case_sensitive_dictionary",
+            "unknown_key_reject"
+          ]
+        }
+      }
+    }
+  }
+}

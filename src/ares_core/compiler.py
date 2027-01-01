@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import ContractError, canonical_json, content_digest, load_json
+from .normalization_primitives import EXTENDED_OPERATIONS
 from .domains.rules import (DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique,
                             TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, MODULE_OUTPUT_SCHEMA)
 from .domains.validation import VALIDATOR_VERSION, MULTI_VALIDATOR_VERSION, validate_rules, validator_version
@@ -21,7 +22,7 @@ LIMITS = {"max_input_bytes": 4096, "max_rules_per_domain": 32, "max_fields": 32}
 EXTENSIONS = {domain: VERSION for domain in DOMAINS.values()}
 TEMPLATE_EXTENSION = NORMALIZATION_EXTENSION = TAXONOMY_EXTENSION = "1.1.0"
 PARSER_PREVIEW = "ares.ir.parser-preview/1.0.0"
-EXTENDED_NORMALIZATION = frozenset({"uint-port", "uint-count", "syslog-year-timestamp"})
+EXTENDED_NORMALIZATION = EXTENDED_OPERATIONS
 
 
 def _parser_extension(parsers: list[Json]) -> str:
