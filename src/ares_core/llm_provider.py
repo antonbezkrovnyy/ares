@@ -36,7 +36,8 @@ DOMAINS = ("parser", "normalization", "taxonomy")
 LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
 TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
 TAXONOMY_MODULE_FORMAT = "ares.taxonomy.module/1.0.0"
-RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT)
+PARSER_ASSET_FORMATS = ("ares.parser.component/1.0.0", "ares.parser/1.1.0")
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, *PARSER_ASSET_FORMATS)
 
 
 class ProposalError(ValueError):
@@ -113,7 +114,8 @@ def checked_rule_format(domain, rule_format=None):
     legacy = f"ares.{domain}/1.0.0"
     selected = legacy if rule_format is None else rule_format
     _require(type(selected) is str and
-             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))),
+             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))
+              or (domain == "parser" and selected in PARSER_ASSET_FORMATS)),
              "schema.unsupported")
     return selected
 
@@ -184,6 +186,7 @@ _TAXONOMY_MODULE_SCHEMA = _object(
 
 def response_schema(domain, *, rule_format=None):
     selected = checked_rule_format(domain, rule_format)
+    _require(selected not in PARSER_ASSET_FORMATS, "schema.unsupported")
     rule_schema = (_TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
                    _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain])
     # Nested union, NOT a root anyOf (unsupported in strict structured output).
