@@ -1,0 +1,39 @@
+name: NeuralDeep LLM smoke
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: neuraldeep-synthetic-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out authorized public commit and install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/antonbezkrovnyy/ares.git "$RUNNER_TEMP/ares"
+          cd "$RUNNER_TEMP/ares"
+          git checkout --detach "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/ares-llm-venv"
+          "$RUNNER_TEMP/ares-llm-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema
+          PYTHONPATH=src "$RUNNER_TEMP/ares-llm-venv/bin/python" -m ares_core.llm_smoke
+      - name: Run at most three synthetic model proposals
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares
+        env:
+          ARES_MODEL_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          PROVIDER_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          PROVIDER_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+        run: |
+          set -euo pipefail
+          test -n "$ARES_MODEL_API_KEY" && test -n "$PROVIDER_BASE_URL" && test -n "$PROVIDER_MODEL"
+          PYTHONPATH=src "$RUNNER_TEMP/ares-llm-venv/bin/python" -m ares_core.llm_smoke --execute \
+            --endpoint "${PROVIDER_BASE_URL%/}/chat/completions" --model "$PROVIDER_MODEL" \
+            --route customer_provider --payer customer --currency RUB \
+            --input-rate 0 --output-rate 0 --max-cost 0 \
+            --max-input-tokens 16384 --max-output-tokens 4096 --timeout-seconds 120 \
+            --state-dir "$RUNNER_TEMP/ares-llm-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
