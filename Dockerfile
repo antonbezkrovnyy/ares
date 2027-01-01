@@ -18,7 +18,7 @@ COPY pyproject.toml README_IMPLEMENTATION.md LICENSE ./
 COPY src ./src
 COPY deploy/constraints-smoke.txt ./deploy/constraints-smoke.txt
 RUN python -m pip install -c deploy/constraints-smoke.txt setuptools wheel \
-    && python -m pip install --no-build-isolation -c deploy/constraints-smoke.txt '.[postgres,nats,temporal,trace]' \
+    && python -m pip install --no-build-isolation -c deploy/constraints-smoke.txt '.[postgres,nats,temporal,trace,logicore]' \
     && python -m pip check
 COPY schemas/f01 ./schemas/f01
 COPY schemas/f05 ./schemas/f05

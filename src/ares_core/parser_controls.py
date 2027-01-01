@@ -27,6 +27,7 @@ def ensure(ok: bool, code: str) -> None:
 
 def check_rule(rule: dict) -> dict:
     try:
+        ensure(type(rule) is dict and rule.get("format") == "ares.parser/1.0.0", "parser.invalid_rule")
         ensure(len(canonical_json(rule)) <= 16384, "parser.rule_size")
         parser_shape(rule)
         return copy.deepcopy(rule)
@@ -85,7 +86,8 @@ def run_parser(rule: dict, raw: str, *, source: str, competing_rules=()) -> dict
     return _execute(_ParserSet(rule, competing_rules), raw, source)
 
 
-def freeze_controls(controls) -> list[dict]:
+def freeze_controls(controls, *, max_path=106) -> list[dict]:
+    ensure(type(max_path) is int and 106 <= max_path <= MAX_INPUT_BYTES+102, "parser.controls_invalid")
     ensure(isinstance(controls, (tuple, list)) and len(controls) <= MAX_CONTROLS, "parser.controls_invalid")
     ids, samples = set(), set()
     for row in controls:
@@ -112,7 +114,7 @@ def freeze_controls(controls) -> list[dict]:
         for key, c in captures.items():
             ensure(token(key) and type(c) is dict and c.get("state") in ("present", "missing")
                    and set(c) == ({"state", "path", "value"} if c["state"] == "present" else {"state", "path"})
-                   and type(c["path"]) is str and len(c["path"]) <= 106
+                   and type(c["path"]) is str and len(c["path"]) <= max_path
                    and (c.get("value") is None or type(c.get("value")) in (str, bool, int)), "parser.controls_invalid")
     try:
         data = list(controls)

@@ -22,6 +22,7 @@ from .gateway import ContextAccess, ModelRequest, ProviderResult
 from .llm_provider import (OpenAIProposalProvider, ProviderConfig, ProposalError, _DOMAIN_INSTRUCTIONS,
                            _TAXONOMY_MULTI_INSTRUCTIONS, _TAXONOMY_MODULE_INSTRUCTIONS, _TAXONOMY_CLASS_INSTRUCTIONS,
                            LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, TAXONOMY_CLASS_FORMAT,
+                           PARSER_ASSET_FORMATS,
                            authoring_format, checked_rule_format, checked_module_refs, checked_semantic_slots,
                            checked_supported_rule_formats, _materialize, response_schema)
 from .orchestration import GatewayDecisionAdapter
@@ -29,6 +30,7 @@ from .research_material import CATEGORY, MAX_RESULT_BYTES, OWNERS, ResearchMater
 from .normalization_asset_wire import (ASSET_FORMATS, TASK_KIND as _ASSET_TASK_KIND,
     TOOL_EFFECTS as _ASSET_TOOL_EFFECTS, TOOL_HELP as _ASSET_TOOL_HELP, INSTRUCTIONS as _ASSET_INSTRUCTIONS,
     checked_context as _checked_asset_context, asset_response_schema, materialize_asset, asset_to_wire)
+from . import parser_asset_wire as _parser_asset
 from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
 from .tool_rejection import is_public_tool_rejection
 
@@ -179,21 +181,25 @@ def _strict_args(schema):
 
 
 def _proposal_tools(domain, selected):
-    prefix = ("taxonomy.class" if selected == TAXONOMY_CLASS_FORMAT else
+    prefix = (_parser_asset.PREFIX[selected] if selected in PARSER_ASSET_FORMATS else
+              "taxonomy.class" if selected == TAXONOMY_CLASS_FORMAT else
               "taxonomy.module" if selected == TAXONOMY_MODULE_FORMAT else
               "normalization.asset" if selected in ASSET_FORMATS else domain)
     return {prefix + ".draft", prefix + ".repair"}
 
 
 def _tool_in_format(name, effect, selected):
+    if selected in PARSER_ASSET_FORMATS:return _parser_asset.EFFECTS(selected).get(name)==effect
     if selected == TAXONOMY_MODULE_FORMAT:
         return _MODULE_TOOL_EFFECTS.get(name) == effect
     if selected in ASSET_FORMATS:return _ASSET_TOOL_EFFECTS.get(name)==effect
     if selected == TAXONOMY_CLASS_FORMAT:return _CLASS_TOOL_EFFECTS.get(name)==effect
-    return not name.startswith(("taxonomy.module.","taxonomy.class.","normalization.asset."))
+    return not name.startswith(("taxonomy.module.","taxonomy.class.","normalization.asset.","parser.component.","parser.graph."))
 
 
 def _can_propose(name, env):
+    selected=_research_format(env)
+    if selected in PARSER_ASSET_FORMATS and not _parser_asset.can_propose(env["authoring"]):return False
     return (env["authoring"] is not None and name in _proposal_tools(env["view"]["domain"], _research_format(env))
             and any(t["name"] == name and t["effect"] == "draft_mutation" for t in env["view"]["tools"]))
 
@@ -205,7 +211,11 @@ def _research_format(env):
         selected = checked_rule_format(domain) if authoring is None else authoring_format(authoring)
         require(authoring is None or authoring.get("domain") == domain, "schema.unsupported")
         require(authoring is None or selected in ASSET_FORMATS or "asset_contract" not in authoring, "schema.unsupported")
-        if selected == TAXONOMY_MULTI_FORMAT:
+        require(authoring is None or selected in PARSER_ASSET_FORMATS or
+                not {"component_refs","graph_limits","component_kind"}.intersection(authoring),"schema.unsupported")
+        if selected in PARSER_ASSET_FORMATS:
+            _parser_asset.checked_context(authoring)
+        elif selected == TAXONOMY_MULTI_FORMAT:
             checked_module_refs(authoring.get("module_refs"))
             require("semantic_slots" not in authoring, "schema.unsupported")
         elif selected == TAXONOMY_CLASS_FORMAT:
@@ -264,12 +274,13 @@ def research_response_schema(env):
             # Offering a second plain tool variant invites an unbound mutation.
             # Direct F03 trusted callers still retain the ordinary bound tools.
             if _can_propose(t["name"], env):
-                rule = (asset_response_schema(env["authoring"]) if selected in ASSET_FORMATS else
+                rule = (_parser_asset.wire_schema(env["authoring"]) if selected in PARSER_ASSET_FORMATS else
+                        asset_response_schema(env["authoring"]) if selected in ASSET_FORMATS else
                         response_schema(domain, rule_format=selected)["properties"]["decision"]["anyOf"][1]["properties"]["rule"])
                 variants.append(_object(action=_literal("propose"), **common, rule=rule))
         else:
             variants.append(_object(action=_literal("tool"), **common))
-    if selected not in (TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT) and selected not in ASSET_FORMATS:
+    if selected not in (TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS,*PARSER_ASSET_FORMATS):
         variants.append(_object(action=_literal("finish"), slot={"type": "integer", "minimum": 0, "maximum": 7}))
     variants.append(_object(action=_literal("defer"), reason=_literal(*sorted(_DEFER))))
     if selected in ASSET_FORMATS:
@@ -307,6 +318,18 @@ def _context_metadata(owner, task_id, supplied):
         require(selected == declared, "schema.unsupported")
     if actual_format is not None:
         require(selected == actual_format, "schema.unsupported")
+    require(selected in PARSER_ASSET_FORMATS or
+            not {"component_refs","graph_limits","component_kind"}.intersection(raw),"schema.unsupported")
+    if selected in PARSER_ASSET_FORMATS:
+        from .parser_component_research import ComponentResearchDomain
+        from .parser_graph_research import GraphParserResearchDomain
+        cls=ComponentResearchDomain if selected==PARSER_ASSET_FORMATS[0] else GraphParserResearchDomain
+        require(type(owner) is cls and advertised==selected and type(actual) is dict and actual==raw
+                and owner.descriptor.task_types==(_parser_asset.TASKS[selected],)
+                and {t.tool_id:t.effect_class for t in owner.descriptor.tools}==_parser_asset.EFFECTS(selected),"schema.unsupported")
+        require(owner.model_material_authorized is True,"policy.denied")
+        try:return _parser_asset.checked_context(raw)
+        except (ValueError,KeyError,TypeError):raise EngineError("schema.unsupported") from None
     if selected == TAXONOMY_MULTI_FORMAT:
         require(type(actual) is dict and actual == raw and
                 set(raw) == {"domain", "rule_id", "version", "upstream", "rule_format", "module_refs"},
@@ -365,6 +388,9 @@ def _context_metadata(owner, task_id, supplied):
 def _script_rule(native, env):
     domain = env["view"]["domain"]
     selected = checked_rule_format(domain, native.get("format"))
+    if selected in PARSER_ASSET_FORMATS:
+        require(env.get("authoring") is not None and selected==_research_format(env),"policy.denied")
+        return _parser_asset.native_to_wire(env["authoring"],native)
     if selected in ASSET_FORMATS:
         require(env.get("authoring") is not None and selected==_research_format(env),"policy.denied")
         return asset_to_wire(env["authoring"],native)
@@ -397,7 +423,9 @@ def _script_rule(native, env):
 
 
 def _materialize_research(authoring,wire):
-    if authoring_format(authoring) in ASSET_FORMATS:
+    selected=authoring_format(authoring)
+    if selected in PARSER_ASSET_FORMATS:return {"kind":"candidate","rule":_parser_asset.materialize(authoring,wire)}
+    if selected in ASSET_FORMATS:
         return {"kind":"candidate","rule":materialize_asset(authoring,wire)}
     return _materialize(authoring,{"decision":{"kind":"candidate","rule":wire}})
 
@@ -523,16 +551,17 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
         module = selected == TAXONOMY_MODULE_FORMAT
         asset=selected in ASSET_FORMATS
         cls=selected==TAXONOMY_CLASS_FORMAT
-        require((not (multi or module or asset or cls) and "rule_format" not in view) or
-                ((multi or module or asset or cls) and view.get("rule_format") == selected), "schema.unsupported")
-        instruction = (_ASSET_INSTRUCTIONS if asset else _TAXONOMY_CLASS_INSTRUCTIONS if cls else _TAXONOMY_MODULE_INSTRUCTIONS if module else
+        parser_asset=selected in PARSER_ASSET_FORMATS
+        require((not (multi or module or asset or cls or parser_asset) and "rule_format" not in view) or
+                ((multi or module or asset or cls or parser_asset) and view.get("rule_format") == selected), "schema.unsupported")
+        instruction = (_parser_asset.INSTRUCTION if parser_asset else _ASSET_INSTRUCTIONS if asset else _TAXONOMY_CLASS_INSTRUCTIONS if cls else _TAXONOMY_MODULE_INSTRUCTIONS if module else
                        _TAXONOMY_MULTI_INSTRUCTIONS if multi else _DOMAIN_INSTRUCTIONS[view["domain"]])
         return {
             "model": self.config.model, "n": 1, "store": False, "max_completion_tokens": max_output,
             "messages": [{"role": "system", "content": _SYSTEM + "\n" + instruction},
                          {"role": "user", "content": canonical_json(view).decode("utf-8")}],
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "ares_research_" + view["domain"] + ("_asset_v10" if asset else "_class_v10" if cls else "_module_v10" if module else "_v11" if multi else ""),
+                "name": "ares_research_" + view["domain"] + ("_component_v10" if selected==PARSER_ASSET_FORMATS[0] else "_graph_v11" if parser_asset else "_asset_v10" if asset else "_class_v10" if cls else "_module_v10" if module else "_v11" if multi else ""),
                 "strict": True, "schema": research_response_schema(context)}},
         }
 
@@ -744,7 +773,8 @@ class ResearchBridge(GatewayDecisionAdapter):
                 continue
             refs.append(t.definition_ref)
             allowed.add(name)
-            helptext = (_ASSET_TOOL_HELP[name] if selected in ASSET_FORMATS else
+            helptext = (_parser_asset.HELP[name.rsplit(".",1)[-1]] if selected in PARSER_ASSET_FORMATS else
+                        _ASSET_TOOL_HELP[name] if selected in ASSET_FORMATS else
                         _CLASS_TOOL_HELP[name] if selected==TAXONOMY_CLASS_FORMAT else
                         _MODULE_TOOL_HELP[name] if selected == TAXONOMY_MODULE_FORMAT else
                         _TOOL_HELP.get(name.rsplit(".", 1)[-1], "Use this registered local owner tool within its schema."))
@@ -779,7 +809,7 @@ class ResearchBridge(GatewayDecisionAdapter):
                         "history": history, "issue_code": ctx.issue_code},
                "authoring": authoring,
                "authorized_refs": refs, "receipts": receipts, "hypotheses": hypotheses}
-        if selected in (TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS):
+        if selected in (TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS,*PARSER_ASSET_FORMATS):
             # Version only; approved refs or abstract slots remain private until
             # an actual authorized catalog/inspect observation exposes them.
             env["view"]["rule_format"] = selected
@@ -820,7 +850,7 @@ class ResearchBridge(GatewayDecisionAdapter):
                     # For the separately versioned taxonomy and module formats,
                     # even settled proposals use the current exact owner contract.
                     # No recovery can downgrade or synthesize dependencies.
-                    if selected in (TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS):
+                    if selected in (TAXONOMY_MULTI_FORMAT,TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS,*PARSER_ASSET_FORMATS):
                         authoring = _context_metadata(self.domain, self.task["id"], self._authoring)
                         env = {"view": {"domain": self.owner}, "authoring": authoring}
                         _require_provider_format(self.provider.config, _research_format(env))

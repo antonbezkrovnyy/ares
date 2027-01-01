@@ -39,7 +39,8 @@ LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
 TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
 TAXONOMY_MODULE_FORMAT = "ares.taxonomy.module/1.0.0"
 TAXONOMY_CLASS_FORMAT = "ares.taxonomy.class/1.0.0"
-RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS)
+PARSER_ASSET_FORMATS = ("ares.parser.component/1.0.0", "ares.parser/1.1.0")
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS,*PARSER_ASSET_FORMATS)
 
 
 class ProposalError(ValueError):
@@ -117,7 +118,8 @@ def checked_rule_format(domain, rule_format=None):
     selected = legacy if rule_format is None else rule_format
     _require(type(selected) is str and
              (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, TAXONOMY_CLASS_FORMAT))
-              or (domain=="normalization" and selected in ASSET_FORMATS)),
+              or (domain=="normalization" and selected in ASSET_FORMATS)
+              or (domain=="parser" and selected in PARSER_ASSET_FORMATS)),
              "schema.unsupported")
     return selected
 
@@ -194,7 +196,7 @@ _TAXONOMY_CLASS_SCHEMA = _object(
 
 def response_schema(domain, *, rule_format=None):
     selected = checked_rule_format(domain, rule_format)
-    _require(selected not in ASSET_FORMATS, "schema.unsupported")
+    _require(selected not in (*ASSET_FORMATS,*PARSER_ASSET_FORMATS), "schema.unsupported")
     rule_schema = (_TAXONOMY_CLASS_SCHEMA if selected == TAXONOMY_CLASS_FORMAT else
                    _TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
                    _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain])
@@ -311,7 +313,7 @@ def _map(rows):
 def _materialize(context, result):
     domain = context["domain"]
     selected = authoring_format(context)
-    _require(selected not in ASSET_FORMATS and "asset_contract" not in context,"schema.unsupported")
+    _require(selected not in (*ASSET_FORMATS,*PARSER_ASSET_FORMATS) and "asset_contract" not in context,"schema.unsupported")
     if selected == TAXONOMY_MULTI_FORMAT:
         allowed_refs = checked_module_refs(context.get("module_refs"))
         _require("semantic_slots" not in context, "schema.unsupported")
