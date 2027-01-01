@@ -1,0 +1,80 @@
+diff --git a/src/ares_core/research_gateway.py b/src/ares_core/research_gateway.py
+index 3eff3f1..72bbdf2 100644
+--- a/src/ares_core/research_gateway.py
++++ b/src/ares_core/research_gateway.py
+@@ -551,6 +551,10 @@ class ResearchProviderConfig(ProviderConfig):
+         checked_supported_rule_formats(self.supported_rule_formats)
+ 
+ 
++class ResearchTransportUnknown(TransportUnknown, EngineError):
++    """K05 outward EngineError compatibility without coupling F04 to F03."""
++
++
+ class OpenAIResearchProvider(OpenAIProposalProvider):
+     """One allowlisted operator-configured HTTP route, never an automatic or default send.
+ 
+@@ -641,8 +645,8 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
+                 return ProviderResult(self.store._save_result(request, a), tin, tout, cost)
+             except Exception:
+                 raise TransportUnknown(provenance("result_store","local_result_failed")) from None
+-        except TransportUnknown:
+-            raise
++        except TransportUnknown as exc:
++            raise ResearchTransportUnknown(exc.observation) from None
+         except Exception:
+             raise EngineError("effect.unknown") from None
+ 
+diff --git a/src/ares_core/study_route.py b/src/ares_core/study_route.py
+index 56effb1..59a701e 100644
+--- a/src/ares_core/study_route.py
++++ b/src/ares_core/study_route.py
+@@ -23,8 +23,8 @@ from .experiment_admission import (AdmissionError, CaseClock, CONTEXT_RESULT_LIM
+ from .gateway import Limits, ModelGateway, RoutePolicy
+ from .llm_provider import ProviderConfig
+ from .orchestration import LocalWorkflow
+-from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig
+-from .transport_provenance import TransportUnknown, provenance
++from .research_gateway import OpenAIResearchProvider, ResearchBridge, ResearchProviderConfig, ResearchTransportUnknown
++from .transport_provenance import provenance
+ from .research_trace import validate_recipient
+ from .study_trace import MAX_STUDY_TURNS, STUDY_V1_TASK_MODELS, STUDY_V1_TASK_TOOLS
+ 
+@@ -172,7 +172,7 @@ class _StudyHTTPProvider(OpenAIResearchProvider):
+         if remaining <= 0:
+             # Observed deadline before entering the inherited socket transport.
+             # This is local transport evidence for UNKNOWN, not a release.
+-            raise TransportUnknown(provenance("pre_socket","deadline_elapsed")) from None
++            raise ResearchTransportUnknown(provenance("pre_socket","deadline_elapsed")) from None
+ 
+         def handoff():
+             if before_send is not None:
+diff --git a/src/ares_core/transport_provenance.py b/src/ares_core/transport_provenance.py
+index dbb2136..28aa00e 100644
+--- a/src/ares_core/transport_provenance.py
++++ b/src/ares_core/transport_provenance.py
+@@ -6,7 +6,6 @@ URLs, endpoint/model values, exception text, credentials or provider errors.
+ """
+ from __future__ import annotations
+ 
+-from .engine_types import EngineError
+ 
+ _IO = frozenset({"socket_timeout","deadline_interrupt_observed","io_error","connection_closed","transport_error"})
+ _STAGE = {
+@@ -71,14 +70,15 @@ def checked_public_provenance(value):
+     return None
+ 
+ 
+-class TransportUnknown(EngineError):
++class TransportUnknown(Exception):
+     """Trusted adapter's bounded observation; still an UNKNOWN accounting effect."""
+     def __init__(self, observation):
+         checked=checked_provenance(observation)
+         if checked is None:
+             raise ValueError("transport.invalid_provenance")
+         self.observation=checked
+-        super().__init__("effect.unknown")
++        self.code="effect.unknown"
++        super().__init__(self.code)
+ 
+ 
+ def checked_usage(reply, model, *, check_total):
