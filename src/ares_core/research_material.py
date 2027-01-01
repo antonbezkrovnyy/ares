@@ -262,6 +262,11 @@ class ResearchMaterial:
             # Never repeat generated rule text, invalid output or arbitrary model prose in a transcript.
             item = {"call_id": r["call"], "step_id": r["step"],
                     **{k: copy.deepcopy(a[k]) for k in ("action", "tool_id", "args", "slot", "target", "reason") if k in a}}
+            if a["action"]=="propose_requirement":
+                resolution=load_json(r["resolved"])
+                if type(resolution) is dict and "neighbor_rejected" in resolution:
+                    require(resolution=={"neighbor_rejected":"neighbor.proposal_rejected"},"integrity.failed")
+                    item["local_rejection"]="neighbor.proposal_rejected"
             if a["action"] == "report_feedback":
                 from .research_feedback import FEEDBACK_REJECTIONS
                 resolution = load_json(r["resolved"])

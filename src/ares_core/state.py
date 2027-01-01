@@ -411,7 +411,8 @@ class StateSession:
             return
         if kind == 'requirement':
             domain = (payload['requester_domain'] if action == 'requirement.request' else
-                      self._one(conn,kind,id_)['target_domain'])
+                      self._one(conn,kind,id_)['requester_domain' if action == 'requirement.cancel_requested'
+                                                else 'target_domain'])
         elif action == 'task.enqueue':
             domain = payload['owner_domain']
         elif kind in {'task','checkpoint','step','effect'}:
@@ -1126,6 +1127,26 @@ class StateSession:
                                roles=('domain','worker','operator'),fn=apply,
                                event=('requirement.resolved' if to_state == 'SATISFIED' else
                                       'requirement.blocked' if to_state == 'BLOCKED' else 'requirement.updated'))[0]
+
+    def cancel_requested_requirement(self, requirement_id: str, *, expected_revision: int,
+                                     operation_id: str) -> Json:
+        """Requester withdrawal before acceptance only; does not cancel the target task."""
+        self.require_domain(self.get_requirement(requirement_id)['requester_domain'])
+        if 'worker' in self._roles and not self._roles.intersection({'owner','operator'}):
+            raise StateError('executor.stale_epoch')
+        def apply(conn):
+            row = self._one(conn,'requirement',requirement_id)
+            self.require_domain(row['requester_domain'])
+            _check_rev(row,expected_revision)
+            if row['state'] != 'REQUESTED':
+                raise StateError('state.transition')
+            conn.execute('DELETE FROM f02_edges WHERE scope=? AND requirement_id=?',
+                         (self.scope_key,requirement_id))
+            row.update(state='CANCELLED',reason_code='requirement.requester_withdrawn')
+            return self._put(conn,'requirement',requirement_id,row,expected_revision)
+        return self._operation('requirement.cancel_requested','requirement',requirement_id,
+                               operation_id=operation_id,message_id=None,expected=expected_revision,
+                               payload={},roles=('domain','operator'),fn=apply,event='requirement.updated')[0]
 
     def list_outbox(self, *, pending_only: bool = False) -> list[Json]:
         self.authorize('outbox.read')

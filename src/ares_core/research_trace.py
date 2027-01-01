@@ -74,13 +74,13 @@ _PHASES = {
 _TOOLS = {
     "parser": {"search", "get", "read", "probe", "run", "evaluate", "draft", "repair", "feedback",
                "capabilities", "workspace", "inspect_format", "inspect_component", "case_status", "explain"},
-    "normalization": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap",
+    "normalization": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap", "propose_requirement", "withdraw_requirement",
                       "catalog_find", "catalog_get", "operation_preview", "case_status", "explain"},
-    "taxonomy": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap",
+    "taxonomy": {"search", "catalog", "inspect", "read_hit", "draft", "repair", "preview", "test", "stage", "gap", "propose_requirement", "withdraw_requirement",
                  "catalog_find", "catalog_get", "case_status", "explain"},
 }
 _FEEDBACK_TOOLS = {"feedback", "gap", "report_feedback", "list_open_feedback", "get_feedback"}
-_ACTIONS = {"tool", "propose", "finish", "defer", "invalid", "stop", "report_feedback"}
+_ACTIONS = {"tool", "propose", "finish", "defer", "invalid", "stop", "report_feedback", "propose_requirement"}
 _TASK_STATES = {"NEW", "READY", "RUNNING", "VALIDATING", "VALIDATED", "SUCCEEDED", "FAILED",
                 "REJECTED", "CANCELLED", "BLOCKED", "WAIT_DEPENDENCY", "WAIT_INPUT",
                 "WAIT_RESOURCE", "WAIT_RETRY"}
@@ -149,7 +149,7 @@ _RESULT_NUMBERS = {"count", "fields", "captures", "matched", "bytes", "residual_
 _RESULT_FLAGS = {"scan_complete", "published", "passed", "positive", "negative", "boundary", "compatible",
                  "complete", "found", "drafted", "repaired", "staged", "requested", "recorded", "reported",
                  "blocking", "created", "supported", "flat_only", "discriminator_required", "ordered_fields", "quoted_values",
-                 "optional_fields", "present", "required", "retry_unchanged", "reusable_component_authoring",
+                 "optional_fields", "present", "required", "retry_unchanged", "reusable_component_authoring", "proposed", "cancelled",
                  "pipeline_execution", "external_reference_search", "semantic_rank_available", "available", "training_fit"}
 _MISMATCHES = {"outcome", "different_rule", "captures", "residual", "schema", "dependency",
                "positive", "negative", "boundary"}
@@ -214,7 +214,7 @@ def _reason(value, domain=None, *, scalable=False):
     if value is None:
         return None
     reasons = _REASONS if scalable else _REASONS - _SCALABLE_REASONS
-    return _choice(value, reasons | _REJECTIONS.get(domain, set()) | _LOCAL_FEEDBACK_REJECTIONS) or "unknown"
+    return _choice(value, reasons | _REJECTIONS.get(domain, set()) | _LOCAL_FEEDBACK_REJECTIONS | {"neighbor.proposal_rejected"}) or "unknown"
 
 
 def _put(out, key, value):
@@ -290,6 +290,10 @@ def _turn(name, row, sequence, *, scalable=False):
             and out.get("receipt")=="not_applicable" and not any(k in out for k in
                 ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
         _put(out,"local_rejection",_choice(row.get("local_rejection"),_LOCAL_FEEDBACK_REJECTIONS))
+    if (out.get("state")=="settled" and out.get("decision",{}).get("action")=="propose_requirement"
+            and name in ("normalization","taxonomy") and out.get("receipt")=="not_applicable"
+            and not any(k in out for k in ("operation_id","invocation_id","tool_digest","args_digest","result_digest","effect_digest"))):
+        _put(out,"local_rejection",_choice(row.get("local_rejection"),{"neighbor.proposal_rejected"}))
     for key in ("reserved_input_tokens", "reserved_output_tokens", "actual_input_tokens", "actual_output_tokens", "provider_ms"):
         _put(out, key, _number(row.get(key)))
     for key in ("actual_cost", "estimated_max_cost"):
@@ -320,7 +324,7 @@ def analyze(name, turns, state=None):
             if action.get("target", "draft") != "draft":
                 missing_finish = list(basis)
             continue
-        if tool in _FEEDBACK_TOOLS or kind in {"report_feedback", "defer"}:
+        if tool in _FEEDBACK_TOOLS or tool in {"propose_requirement","withdraw_requirement"} or kind in {"report_feedback", "defer"}:
             feedback.append({"sequence": seq, "context": {**args, **data},
                              "disposition": row.get("receipt", "not_applicable"), **({"reason":action["reason"]} if "reason" in action else {}),
                              **({"local_rejection":row["local_rejection"]} if "local_rejection" in row else {})})
@@ -762,6 +766,10 @@ class ResearchTrace:
                                 resolved["feedback_rejected"] in _LOCAL_FEEDBACK_REJECTIONS):
                             row["receipt"]="not_applicable"
                             row["local_rejection"]=resolved["feedback_rejected"]
+                    if not effect and a.get("action")=="propose_requirement" and m["resolved"] is not None:
+                        if load_json(m["resolved"])=={"neighbor_rejected":"neighbor.proposal_rejected"}:
+                            row["receipt"]="not_applicable"
+                            row["local_rejection"]="neighbor.proposal_rejected"
                     if effect:
                         desc = tools.get(a.get("tool_id"))
                         rec = owner.get_effect(effect["operation_id"])
