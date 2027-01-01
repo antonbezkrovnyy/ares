@@ -742,6 +742,55 @@ class RuntimeFlow:
                            "received_at_epoch": received, "bundle_id": load_json(a["pin"])["bundle_id"]})
         return canonical_json(events)
 
+    def projection_snapshot(self,scope,source,*,max_events,observation_ids=None,exact_refs=None):
+        """Owner-local complete typed event snapshot; no RAW access or TTL sweep."""
+        sb,source=canonical_json(validate_scope(scope)),_source(source)
+        if type(max_events) is not int or not 1<=max_events<=self.policy.max_batch:
+            raise FlowError("projection_selection_limit")
+        if observation_ids is not None and exact_refs is not None:
+            raise FlowError("projection_selection_conflict")
+        with self._tx():
+            if exact_refs is None:
+                if observation_ids is not None:
+                    if type(observation_ids) not in (list,tuple) or not 1<=len(observation_ids)<=max_events:
+                        raise FlowError("projection_selection_limit")
+                    for oid in observation_ids:validate_id(oid)
+                    if len(set(observation_ids))!=len(observation_ids):raise FlowError("projection_selection_conflict")
+                    current=[]
+                    for oid in sorted(observation_ids):
+                        row=self.db.execute("""SELECT max(a.revision) FROM obs o JOIN attempts a ON o.id=a.observation
+                            WHERE o.scope=? AND o.source=? AND o.id=? AND a.outcome='complete'""",(sb,source,oid)).fetchone()
+                        if row[0] is None:raise FlowError("projection_interpretation_unavailable")
+                        current.append((oid,row[0]))
+                else:
+                    current=list(self.db.execute("""SELECT o.id,max(a.revision) FROM obs o JOIN attempts a ON o.id=a.observation
+                       WHERE o.scope=? AND o.source=? AND a.outcome='complete' GROUP BY o.id ORDER BY o.id LIMIT ?""",
+                       (sb,source,max_events+1)))
+            else:
+                if type(exact_refs) not in (list,tuple) or not 1<=len(exact_refs)<=max_events:
+                    raise FlowError("projection_selection_limit")
+                current=[]
+                for pair in exact_refs:
+                    if type(pair) not in (list,tuple) or len(pair)!=2 or type(pair[1]) is not int or pair[1]<1:
+                        raise FlowError("projection_selection_conflict")
+                    current.append((validate_id(pair[0]),pair[1]))
+            if not 1<=len(current)<=max_events:raise FlowError("projection_selection_limit")
+            if len({r[0] for r in current})!=len(current):raise FlowError("projection_selection_conflict")
+            result=[]
+            for oid,rev in sorted(current,key=lambda r:r[0]):
+                row=self.db.execute("""SELECT o.received,a.event,a.pin,a.diagnostics,a.matches FROM obs o JOIN attempts a
+                     ON o.id=a.observation WHERE o.scope=? AND o.source=? AND o.id=? AND a.revision=? AND a.outcome='complete'""",
+                     (sb,source,oid,rev)).fetchone()
+                if row is None or row["event"] is None:raise FlowError("projection_interpretation_unavailable")
+                pin=load_json(row["pin"]);event=load_json(row["event"])
+                _validate_result({"outcome":"complete","event":event,"diagnostics":load_json(row["diagnostics"]),
+                                  "matched_parsers":load_json(row["matches"])},pin,load_json(sb),source,oid,self.policy.max_event_bytes)
+                prior=self.db.execute("""SELECT max(revision) FROM attempts WHERE observation=? AND revision<?
+                                          AND outcome='complete'""",(oid,rev)).fetchone()[0]
+                result.append({"pin":pin,"event":{**event,"interpretation_revision":rev,"previous_interpretation_revision":prior,
+                              "received_at_epoch":row["received"],"bundle_id":pin["bundle_id"]}})
+            return result
+
     def prepare_output(self, scope, source, operation_id, observation_ids=None):
         """Freeze current complete refs. Explicit selection must all be complete."""
         sb, source = canonical_json(validate_scope(scope)), _source(source)
