@@ -69,6 +69,7 @@ def _stage_projection(rules, ex):
             lineage = value["lineage"]
             fields[name] = {**{k:value[k] for k in ("value", "type", "unit")},
                             **{k:lineage[k] for k in ("capture", "path", "operation")}}
+            if "chain" in lineage:fields[name]["chain"]=lineage["chain"]
     return {"outcome": normal["outcome"], "diagnostics": normal["diagnostics"],
             "parser": parsed["parser"], "normalization": normal.get("normalization"),
             "fields": fields}
@@ -149,7 +150,7 @@ def _vendor_boundary(policy):
     }
 
 
-def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, stage_controls):
+def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, stage_controls, *, _chain_authority=None):
     """Build a deterministic semantic artifact, never pretend to author native syntax.
 
     The trusted owner must have separately authorized *all* exact source
@@ -173,7 +174,12 @@ def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, sta
         admitted = evidence["manifest"]
         rules = RuleSet.from_dict(registry.rules(pin))
         data = rules.to_dict()
-        _require(all(n["format"]=="ares.normalization/1.0.0" for n in data["normalizers"]), "handoff.chain_unverified")
+        chain_proof=None
+        if any(n["format"]!="ares.normalization/1.0.0" for n in data["normalizers"]):
+            _require(policy.target_vendor=="mp_siem" and _chain_authority is not None,"handoff.chain_unverified")
+            from .mp_xp_chain import require_chain
+            chain_proof=require_chain(_chain_authority,rules,pin=pin,stage_controls_digest=policy.stage_controls_digest)
+        else:_require(_chain_authority is None,"handoff.chain_unverified")
         examples = evidence["examples"]
         _require(rules.digest == admitted["rules_digest"] == policy.rules_digest
                  and content_digest(examples) == admitted["examples_digest"] == policy.examples_digest
@@ -192,6 +198,12 @@ def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, sta
                        "type":TYPES[f["operation"]],"unit":f["unit"],"required":f["required"],
                        "mapping": f["mapping"]} for f in n["fields"]]
         } for n in data["normalizers"]]
+        if chain_proof is not None:
+            # Only the explicitly authorized chain path includes ordered
+            # steps; never pass a terminal-only semantic contract to a target.
+            for profile,n in zip(semantic,data["normalizers"]):
+                profile["chain_policy"]=n["chain_policy"];profile["primitive_catalog"]=n["primitive_catalog"]
+                for field,nf in zip(profile["fields"],n["fields"]):field["steps"]=nf["steps"]
         documents = {
             "source_normalization_rules":{"parsers":data["parsers"],"normalizers":data["normalizers"]},
             "semantic_contract":{"profiles":semantic,"field_namespace":"ares_normalized_fields_not_vendor_taxonomy",
@@ -205,6 +217,7 @@ def build_siem_handoff(registry: BundleRegistry, pin, policy: HandoffPolicy, sta
                                 "scope_of_validation":"local ARES synthetic controls, not native vendor validation"},
             "vendor_boundary":_vendor_boundary(policy)
         }
+        if chain_proof is not None:documents["normalization_chain_proof"]=chain_proof
         manifest = {
             "format":FORMAT,"source_id":policy.source_id,"admitted_bundle_id":pin["bundle_id"],
             "admitted_rules_digest":rules.digest,"admitted_examples_digest":policy.examples_digest,

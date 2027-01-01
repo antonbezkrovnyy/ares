@@ -96,3 +96,8 @@ Reference mirrored MP 28.0 pages in MVP++ main
 [datetime](https://help.ptsecurity.com/ru-RU/projects/siem/28.0/help/347019403),
 [rcc](https://help.ptsecurity.com/ru-RU/projects/siem/28.0/help/1621343499),
 [normalizer-cli](https://help.ptsecurity.com/ru-RU/projects/siem/28.0/help/678122507).
+
+See [typed chains and explicit native class selection](MP_XP_TYPED_CHAIN.md)
+for the separately authorized chain/1.1 and expanded MP target vocabulary.
+Generic unbound chains remain blocked; exact K01 closure, independent frozen
+controls and official SDK replay are not interchangeable evidence.

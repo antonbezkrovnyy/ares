@@ -23,9 +23,14 @@ from .domains.rules import TYPES
 from .f07_pilot import RustRuntime,runtime_binary
 from .rules_export import _publish
 from .siem_handoff import HandoffPolicy,build_siem_handoff,_snapshot
+from .normalization_chain import CHAIN_RULE_FORMAT
+from .mp_xp_chain import chain_authority,require_chain,normalize_chain_ast,terminal_domain,identity_chain
+from .mp_xp_taxonomy import ENUMS as DOCUMENTED_ENUMS,CATEGORY_TRIPLES,STRINGS as DOCUMENTED_STRINGS,NUMERIC_TYPES
+from .mp_xp_class_gate import selected_class,emit_class_gate,matches_frozen_class
 
 FORMAT="ares.mp-siem-xp-candidate/1.0.0"
 MAPPING_FORMAT="ares.mp-siem-xp-mapping/1.0.0"
+MAPPING_FORMAT_EXTENDED="ares.mp-siem-xp-mapping/1.1.0"
 CAPABILITY_FORMAT="ares.mp-siem-xp-capabilities/1.0.0"
 SDK_FORMAT="ares.mp-siem-xp-sdk-receipt/1.0.0"
 PRODUCT_VERSION="28.0"
@@ -33,21 +38,23 @@ _DIGEST=re.compile(r"[a-f0-9]{64}\Z")
 _VARIABLE=re.compile(r"\$[a-z][a-z0-9_]*\Z")
 _FIELD_LABEL=re.compile(r"[a-z0-9_]+\Z")
 _RULE_ID=re.compile(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+){4,}\Z")
-ENUMS={"action":frozenset(("access","allow","deny","read","connect","login","logout","info")),
+LEGACY_ENUMS={"action":frozenset(("access","allow","deny","read","connect","login","logout","info")),
        "object":frozenset(("account","connection","file","process","rule","system")),
        "status":frozenset(("success","failure","ongoing")),
        "subject":frozenset(("account","host","process","rule","service","system")),
        "event_src.category":frozenset(("Firewall","File service","Other")),
        "importance":frozenset(("info","low","medium","high","critical"))}
 MANDATORY=frozenset(("time","event_src.title","event_src.vendor","action","object","status","event_src.category","importance","id"))
-TARGET_TYPES={**{f:"string" for f in ENUMS},"time":"timestamp","event_src.title":"string","event_src.vendor":"string",
+LEGACY_TARGET_TYPES={**{f:"string" for f in LEGACY_ENUMS},"time":"timestamp","event_src.title":"string","event_src.vendor":"string",
               "id":"string","src.ip":"ipv4","dst.ip":"ipv4","event_src.ip":"ipv4","src.port":"port","dst.port":"port",
               **{f"datafield{i}":"string" for i in range(1,5)}}
+ENUMS=DOCUMENTED_ENUMS
+TARGET_TYPES={**LEGACY_TARGET_TYPES,**{f:"string" for f in DOCUMENTED_STRINGS},**{f"datafield{i}":"string" for i in range(1,21)},**NUMERIC_TYPES}
 
 def _cap(native,rust,xp,guards,blocked=False):
     return {"native":native,"rust":rust,"xp":xp,"guards":guards,"status":"blocked" if blocked else "candidate_unverified"}
-def capability_matrix():
-    return {"format":CAPABILITY_FORMAT,"target":"mp_siem","product_version":PRODUCT_VERSION,
+def capability_matrix(*,chain=False,extended=False):
+    return {"format":"ares.mp-siem-xp-capabilities/1.1.0" if chain or extended else CAPABILITY_FORMAT,"target":"mp_siem","product_version":PRODUCT_VERSION,
         "official_doc_root":"https://help.ptsecurity.com/ru-RU/projects/siem/28.0/help/",
         "rows":[
             _cap("literal-template","bounded printable ASCII/full consumption","TEXT REST, COND, length/substr/find_substr/replace/drop [511735563,735707915,343488267,345396747,345437707,1256747275,3607594123]","one exact source/parser; byte bound, first delimiter, suffix; REST whitespace unverified"),
@@ -62,7 +69,10 @@ def capability_matrix():
             _cap("utc-timestamp","strict explicit-zone seconds/calendar/UTC","datetime/epoch [347019403,345613067,345567499]","lexical/calendar/zone/range; verify endpoint behavior"),
             _cap("syslog-year-timestamp","explicit fixed offset English month","words and guarded ISO/epoch [6528210059,347019403,345613067,345567499]","four words/year/day/clock, no host clock"),
             _cap("target IPv4","canonical native IPv4 identity string","ipv4 [345140363]","exact capture provenance and null guard, installed target schema unverified"),
+            *([_cap("ordered typed chains/1.1.0","exact published profile + transform/dictionary closure","guarded sequenced operations using documented functions [344993547,343488267,1256747275,346622603]","ASCII literal source; before/after string byte bounds; every step, no failed intermediate fallback; owner pinned closure")] if chain else []),
             _cap("new primitives and external lookup","separate native asset operations","not implemented","no table-list approximation",True),
+            *([_cap("documented MP 28.0 mapping 1.1.0","owner explicit semantic target projection","typed fields and enum/category tables [737430539,1084849419,1084831115,2203906443,1084763531]","exact documented Enum values; explicit complete category tuple; byte/count units; no inferred status/category or enrichment"),
+                _cap("explicit native class filter","all competing classes, core roles and typed module applicability","guarded equality/presence/drop [342620939,346622603,3607594123]","literal ASCII parser only; explicit selected rule; optional false skip, unknown reject; timestamp applicability equals blocked; no automatic MP category inference")] if extended else []),
             _cap("target mapping","owner explicit mapping","mandatory fields [737430539,1084849419,1084831115]","all mandatory fields, enum/type, no guessed status"),
             _cap("regex/match","not normalization","regex/match [346478347,348205195]","vendor correlation/enrichment only; never emitted",True)]}
 
@@ -236,6 +246,7 @@ def _timestamp(b,value,field):
     epoch=b.temp(call("datetime_to_epoch",stamp));b.guard(ne(epoch,lit(None)));b.guard(allof(ge(epoch,lit(-62135596800)),le(epoch,lit(253402300799))))
     utc=b.temp(call("epoch_to_datetime",epoch));b.guard(ne(utc,lit(None)));return utc
 def _normalize(b,n,captures):
+    if n["format"]==CHAIN_RULE_FORMAT:return normalize_chain_ast(b,n,captures)
     normalized={}
     for f in n["fields"]:
         result=b.temp(lit(None));v=captures[f["capture"]];op=f["operation"];begin=len(b.rows);b.guard(nonempty(v))
@@ -250,14 +261,17 @@ def _normalize(b,n,captures):
         normalized[f["name"]]=result
     return normalized
 
-def _target_value(field,v):
-    typ=TARGET_TYPES[field]
+def _target_value(field,v,*,extended=True):
+    types=TARGET_TYPES if extended else LEGACY_TARGET_TYPES;enums=ENUMS if extended else LEGACY_ENUMS
+    if field not in types:return False
+    typ=types[field]
     if typ=="string":
-        ok=type(v) is str and bool(v) and (field not in ENUMS or v in ENUMS[field])
+        ok=type(v) is str and bool(v) and (field not in enums or v in enums[field])
         if field in ("event_src.vendor","event_src.title"):ok=ok and bool(_FIELD_LABEL.fullmatch(v))
         if field=="id":ok=ok and bool(_RULE_ID.fullmatch(v))
         return ok
     if typ=="port":return type(v) is int and 0<=v<=65535
+    if typ in ("bytes","count"):return type(v) is int and 0<=v<=MAX_INT
     if typ=="ipv4":
         try:return type(v) is str and str(ipaddress.IPv4Address(v))==v
         except ValueError:return False
@@ -266,33 +280,40 @@ def _target_value(field,v):
         except ValueError:pass
     return False
 def _checked_mapping(p,n,mapping):
-    _require(type(mapping) is dict and set(mapping)=={"format","product_version","source_id","parser","normalization","fields"}
-        and mapping["format"]==MAPPING_FORMAT and mapping["product_version"]==PRODUCT_VERSION
+    _require(type(mapping) is dict and set(mapping)==({"format","product_version","source_id","parser","normalization","fields"}|({"class_filter"} if mapping.get("format")==MAPPING_FORMAT_EXTENDED and "class_filter" in mapping else set()))
+        and mapping["format"] in (MAPPING_FORMAT,MAPPING_FORMAT_EXTENDED) and mapping["product_version"]==PRODUCT_VERSION
         and mapping["source_id"]==p["source"] and mapping["parser"]==ref(p) and mapping["normalization"]==ref(n),"xp.mapping_pin")
-    fields=mapping["fields"];_require(type(fields) is list and 0<len(fields)<=len(TARGET_TYPES),"xp.mapping")
+    extended=mapping["format"]==MAPPING_FORMAT_EXTENDED;target_types=TARGET_TYPES if extended else LEGACY_TARGET_TYPES;enums=ENUMS if extended else LEGACY_ENUMS
+    fields=mapping["fields"];_require(type(fields) is list and 0<len(fields)<=len(target_types),"xp.mapping")
     names=[];nf={f["name"]:f for f in n["fields"]};nc={c["name"]:c["key"] for c in p["captures"]}
     modes={part["key"]:part["mode"] for part in p["template"]["parts"]}
     for row in fields:
-        _require(type(row) is dict and row.get("target") in TARGET_TYPES and type(row.get("required")) is bool,"xp.mapping")
+        _require(type(row) is dict and row.get("target") in target_types and type(row.get("required")) is bool,"xp.mapping")
         t=row["target"];names.append(t);_require(t not in MANDATORY or row["required"],"xp.mandatory")
         kind=row.get("kind");base={"target","required","kind"}
         if kind=="constant":
-            _require(set(row)==base|{"value"} and TARGET_TYPES[t]=="string" and not t.startswith("datafield") and _target_value(t,row["value"]),"xp.mapping_constant");lit(row["value"])
+            _require(set(row)==base|{"value"} and target_types[t]=="string" and not t.startswith("datafield") and _target_value(t,row["value"],extended=extended),"xp.mapping_constant");lit(row["value"])
         else:
             _require(kind in ("normalized","lookup") and row.get("field") in nf,"xp.mapping_field")
-            f=nf[row["field"]];op=f["operation"];typ=TYPES.get(op);target=TARGET_TYPES[t]
+            f=nf[row["field"]];op=f["operation"];typ=TYPES.get(op);target=target_types[t];domain=terminal_domain(f)
             if kind=="lookup":
                 pairs=row.get("mapping")
-                _require(set(row)==base|{"field","mapping"} and op=="enum" and target=="string" and type(pairs) is dict
-                    and set(pairs)==set(f["mapping"].values()) and all(_target_value(t,v) for v in pairs.values()),"xp.mapping_lookup")
+                _require(set(row)==base|{"field","mapping"} and domain is not None and bool(domain) and target=="string" and type(pairs) is dict
+                    and set(pairs)==domain and all(_target_value(t,v,extended=extended) for v in pairs.values()),"xp.mapping_lookup")
                 for k,v in pairs.items():lit(k);lit(v)
             else:
-                _require(set(row)==base|{"field"} and ((target=="timestamp" and typ=="timestamp") or (target=="port" and op=="uint-port")
-                    or (target=="ipv4" and op=="nonempty-string" and modes[nc[f["capture"]]]=="ipv4") or (target=="string" and typ=="string")),"xp.mapping_type")
+                _require(set(row)==base|{"field"} and ((target=="timestamp" and typ=="timestamp") or (target=="port" and op=="uint-port") or (target=="bytes" and op=="uint-bytes" and f["unit"]=="bytes") or (target=="count" and op=="uint-count" and f["unit"] is None)
+                    or (target=="ipv4" and identity_chain(f) and modes[nc[f["capture"]]]=="ipv4") or (target=="string" and typ=="string")),"xp.mapping_type")
                 _require(t not in ("event_src.title","event_src.vendor","id"),"xp.mapping_identity")
-                if t in ENUMS:_require(op=="enum" and all(_target_value(t,v) for v in f["mapping"].values()),"xp.mapping_enum")
+                if t in enums:_require(domain is not None and bool(domain) and all(_target_value(t,v,extended=extended) for v in domain),"xp.mapping_enum")
         if t=="time":_require(kind=="normalized","xp.mapping_time")
-    _require(names==sorted(set(names)) and MANDATORY<=set(names),"xp.mandatory");return fields
+    _require(names==sorted(set(names)) and MANDATORY<=set(names),"xp.mandatory")
+    category=("category.generic","category.high","category.low")
+    if any(t in names for t in category):
+        selected={r["target"]:r for r in fields if r["target"] in category}
+        _require(set(selected)==set(category) and all(r["kind"]=="constant" and r["required"] for r in selected.values()) and
+                 tuple(selected[t]["value"] for t in category) in CATEGORY_TRIPLES,"xp.mapping_category_tuple")
+    return fields
 def _map(b,fields,normalized):
     pending=[]
     for row in fields:
@@ -310,18 +331,23 @@ def _map(b,fields,normalized):
     for t,res,required in pending:
         if required:b.set(t,res)
         else:b.when(ne(res,lit(None)),[Stmt("assign",t,res)])
-def _compile(rules,mapping):
+def _compile(rules,mapping,*,chain_authority=None):
     d=rules.to_dict();_require(len(d["parsers"])==len(d["normalizers"])==1,"xp.parser_ambiguity")
     p=d["parsers"][0];n=d["normalizers"][0]
-    _require(p.get("codec")=="literal-template" and p.get("format")=="ares.parser/1.0.0" and n.get("format")=="ares.normalization/1.0.0","xp.unsupported_codec_or_format")
+    _require(p.get("codec")=="literal-template" and p.get("format")=="ares.parser/1.0.0" and n.get("format") in ("ares.normalization/1.0.0",CHAIN_RULE_FORMAT),"xp.unsupported_codec_or_format")
+    if n["format"]==CHAIN_RULE_FORMAT:require_chain(chain_authority,rules,mapping_digest=content_digest(mapping))
+    else:_require(chain_authority is None,"xp.chain_approval")
     _require(n["parser"]==ref(p) and p["capture_schema"]==n["capture_schema"],"xp.mapping_pin")
-    fields=_checked_mapping(p,n,mapping);b=Builder();captures=_parse(b,p);normalized=_normalize(b,n,captures);_map(b,fields,normalized)
+    fields=_checked_mapping(p,n,mapping);b=Builder();captures=_parse(b,p);normalized=_normalize(b,n,captures)
+    selected=selected_class(rules,mapping)
+    if selected is not None:emit_class_gate(b,rules,normalized,selected)
+    _map(b,fields,normalized)
     prefix=p["template"]["parts"][0]["literal"];raw=var("$ares_raw");cond=ne(raw,lit(None))
     if prefix:cond=allof(cond,eq(find(raw,prefix),lit(0)))
     return cond,tuple(b.rows)
-def compile_xp(rules,mapping):
+def compile_xp(rules,mapping,*,chain_authority=None):
     try:
-        _require(type(rules) is RuleSet,"xp.rules");cond,rows=_compile(rules,_snapshot(mapping))
+        _require(type(rules) is RuleSet,"xp.rules");cond,rows=_compile(rules,_snapshot(mapping),chain_authority=chain_authority)
         return "\n".join(["TEXT = '{$ares_raw=REST}'","COND = "+_render(cond),*_statements(rows)])+"\n"
     except BundleError:raise
     except (TypeError,KeyError,ValueError,AttributeError,RecursionError):raise BundleError("xp.invalid") from None
@@ -339,14 +365,18 @@ def _mapped_projection(stage,fields):
             if row["required"]:return None
         else:out[field]=v
     return out
-def _target_controls(stage_rows,controls,fields):
+def _target_controls(stage_rows,controls,fields,*,rules=None,examples=None,selected=None):
     _require(type(controls) is list and len(controls)==len(stage_rows),"xp.controls");checked=[]
-    for stage,row in zip(stage_rows,controls):
+    for index,(stage,row) in enumerate(zip(stage_rows,controls)):
         _require(type(row) is dict and set(row)=={"id","raw_sha256","expected"} and row["id"]==stage["id"] and row["raw_sha256"]==stage["raw_sha256"],"xp.control_binding")
         x=row["expected"]
         _require(x is None or (type(x) is dict and MANDATORY<=set(x)<={f["target"] for f in fields}
             and all(_target_value(k,v) for k,v in x.items())),"xp.controls")
-        _require(canonical_json(x)==canonical_json(_mapped_projection(stage["expected"],fields)),"xp.target_control_mismatch")
+        actual=_mapped_projection(stage["expected"],fields)
+        if selected is not None:
+            _require(examples[index]["id"]==row["id"],"xp.class_filter_control")
+            if not matches_frozen_class(rules,examples[index],selected):actual=None
+        _require(canonical_json(x)==canonical_json(actual),"xp.target_control_mismatch")
         checked.append({"id":row["id"],"raw_sha256":row["raw_sha256"],"raw":stage["raw"],"stage_category":stage["category"],"expected":x})
     _require(any(x["expected"] is None for x in checked) and any(x["expected"] is not None for x in checked),"xp.target_coverage");return checked
 @dataclass(frozen=True)
@@ -354,16 +384,24 @@ class XPPolicy:
     handoff:HandoffPolicy
     mapping_digest:str
     target_controls_digest:str
-def build_candidate(registry,pin,policy,stage_controls,mapping,target_controls):
+    chain_approval_digest:str|None=None
+def build_candidate(registry,pin,policy,stage_controls,mapping,target_controls,*,knowledge_reader=None,chain_approval=None):
     _require(type(registry) is BundleRegistry and registry.mode=="read_export" and type(policy) is XPPolicy
         and type(policy.handoff) is HandoffPolicy and policy.handoff.target_vendor=="mp_siem"
         and policy.handoff.requested_product_version==PRODUCT_VERSION,"xp.policy")
     mapping=_snapshot(mapping);target_controls=_snapshot(target_controls)
     _require(content_digest(mapping)==policy.mapping_digest and content_digest(target_controls)==policy.target_controls_digest,"xp.policy")
-    handoff=build_siem_handoff(registry,pin,policy.handoff,stage_controls);rules=RuleSet.from_dict(registry.rules(pin))
+    rules=RuleSet.from_dict(registry.rules(pin));authority=None;data=rules.to_dict()
+    if any(n["format"]==CHAIN_RULE_FORMAT for n in data["normalizers"]):
+        _require(knowledge_reader is not None and chain_approval is not None and policy.chain_approval_digest is not None,"xp.chain_authority_required")
+        authority=chain_authority(knowledge_reader,rules,pin,chain_approval,approved_digest=policy.chain_approval_digest,
+            mapping_digest=policy.mapping_digest,stage_controls_digest=policy.handoff.stage_controls_digest,target_controls_digest=policy.target_controls_digest)
+    else:_require(knowledge_reader is None and chain_approval is None and policy.chain_approval_digest is None,"xp.chain_approval")
+    handoff=build_siem_handoff(registry,pin,policy.handoff,stage_controls,_chain_authority=authority)
     _require(rules.digest==handoff["manifest"]["admitted_rules_digest"],"xp.policy")
-    formula=compile_xp(rules,mapping);d=rules.to_dict()
-    controls=_target_controls(handoff["stage_controls"],target_controls,_checked_mapping(d["parsers"][0],d["normalizers"][0],mapping));matrix=capability_matrix()
+    formula=compile_xp(rules,mapping,chain_authority=authority);d=rules.to_dict()
+    selected=selected_class(rules,mapping)
+    controls=_target_controls(handoff["stage_controls"],target_controls,_checked_mapping(d["parsers"][0],d["normalizers"][0],mapping),rules=rules,examples=registry.evidence(pin)["examples"] if selected is not None else None,selected=selected);matrix=capability_matrix(chain=authority is not None,extended=mapping["format"]==MAPPING_FORMAT_EXTENDED)
     m={"format":FORMAT,"target_vendor":"mp_siem","product_version":PRODUCT_VERSION,"source_id":policy.handoff.source_id,
        "native_handoff_id":handoff["manifest"]["handoff_id"],"bundle_id":handoff["manifest"]["admitted_bundle_id"],"rules_digest":rules.digest,
        "examples_digest":policy.handoff.examples_digest,"stage_controls_digest":policy.handoff.stage_controls_digest,
@@ -372,10 +410,12 @@ def build_candidate(registry,pin,policy,stage_controls,mapping,target_controls):
        "status":"candidate_unverified","sdk_verified":False,"product_imported":False,"product_behavior_verified":False,"community_delivery":False,
        "deployment_prerequisites":["exact source routing and isolated graph","owner-approved installed taxonomy/schema/macros/appendix and SDK versions",
           "official compile plus exact frozen replay on all cases","isolated product import and behavior verification"]}
+    if selected is not None:m["native_class_filter"]=mapping["class_filter"]
+    if authority is not None:m["chain_proof"]=require_chain(authority,rules,pin=pin,mapping_digest=policy.mapping_digest,stage_controls_digest=policy.handoff.stage_controls_digest,target_controls_digest=policy.target_controls_digest)
     m["candidate_id"]=content_digest(m)
     return {"manifest":m,"formula":formula,"mapping":mapping,"sdk_replay_cases":controls,"capability_matrix":matrix,"local_validation":handoff["local_validation"]}
-def export_candidate(registry,pin,policy,stage_controls,mapping,target_controls,directory):
-    c=build_candidate(registry,pin,policy,stage_controls,mapping,target_controls);directory=Path(directory)
+def export_candidate(registry,pin,policy,stage_controls,mapping,target_controls,directory,*,knowledge_reader=None,chain_approval=None):
+    c=build_candidate(registry,pin,policy,stage_controls,mapping,target_controls,knowledge_reader=knowledge_reader,chain_approval=chain_approval);directory=Path(directory)
     try:
         directory.mkdir(mode=0o700,parents=True,exist_ok=True);info=directory.lstat()
         _require(stat.S_ISDIR(info.st_mode) and (os.name!="posix" or (info.st_uid==os.getuid() and not info.st_mode&0o077)),"xp.destination")
@@ -424,7 +464,7 @@ def run_demo(directory,*,runtime=None):
         path=Path(tmp)/"bundles.db";reg=BundleRegistry(path,RustRuntime(binary).gate);suite=reg.freeze_examples(scope,mapping["source_id"],examples)
         pin=reg.admit(scope,mapping["source_id"],rules,suite);owner=HandoffPolicy(scope,mapping["source_id"],rules.digest,suite,sd,"mp_siem",PRODUCT_VERSION,True)
         return export_candidate(BundleRegistry(path,None,mode="read_export"),pin,XPPolicy(owner,md,td),stage,mapping,target,directory)
-def run_approved_request(registry_path,request_path,request_sha256,directory,*,synthetic_authorized):
+def run_approved_request(registry_path,request_path,request_sha256,directory,*,synthetic_authorized,knowledge_reader=None):
     _require(synthetic_authorized is True and type(request_sha256) is str and _DIGEST.fullmatch(request_sha256),"xp.request_authority")
     try:
         fd=os.open(request_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -432,26 +472,48 @@ def run_approved_request(registry_path,request_path,request_sha256,directory,*,s
             i=os.fstat(f.fileno());_require(stat.S_ISREG(i.st_mode) and i.st_nlink==1 and (os.name!="posix" or (i.st_uid==os.getuid() and not i.st_mode&0o077)),"xp.request_private")
             _require(0<i.st_size<=8*1024*1024,"xp.request_size");raw=f.read(8*1024*1024+1)
         _require(len(raw)==i.st_size and digest_bytes(raw)==request_sha256,"xp.request_digest");r=load_json(raw.decode())
-        _require(type(r) is dict and set(r)=={"format","pin","rules_digest","examples_digest","stage_controls","mapping","target_controls"}
-            and r["format"]=="ares.mp-siem-xp-request/1.0.0","xp.request")
+        keys={"format","pin","rules_digest","examples_digest","stage_controls","mapping","target_controls"}
+        _require(type(r) is dict and ((r.get("format")=="ares.mp-siem-xp-request/1.0.0" and set(r)==keys and knowledge_reader is None) or
+            (r.get("format")=="ares.mp-siem-xp-request/1.1.0" and set(r)==keys|{"chain_approval"} and knowledge_reader is not None)),"xp.request")
         pin=r["pin"];stage=r["stage_controls"];mapping=r["mapping"];target=r["target_controls"];db=Path(registry_path)
         ri=db.parent.lstat();di=db.lstat()
         _require(stat.S_ISDIR(ri.st_mode) and stat.S_ISREG(di.st_mode) and di.st_nlink==1 and (os.name!="posix" or (ri.st_uid==di.st_uid==os.getuid() and not ri.st_mode&0o077)),"xp.registry_private")
         owner=HandoffPolicy(pin["scope"],pin["source_id"],r["rules_digest"],r["examples_digest"],content_digest(stage),"mp_siem",PRODUCT_VERSION,True)
-        return export_candidate(BundleRegistry(db,None,mode="read_export"),pin,XPPolicy(owner,content_digest(mapping),content_digest(target)),stage,mapping,target,directory)
+        approval=r.get("chain_approval")
+        return export_candidate(BundleRegistry(db,None,mode="read_export"),pin,XPPolicy(owner,content_digest(mapping),content_digest(target),content_digest(approval) if approval is not None else None),stage,mapping,target,directory,knowledge_reader=knowledge_reader,chain_approval=approval)
     except BundleError:raise
     except Exception:raise BundleError("xp.request_invalid") from None
+def run_stand_chain_request(root,request_path,request_sha256,directory,*,synthetic_authorized,runtime=None):
+    """Owner's existing private stand lock + existing K01 reader; no publish/activate/replay."""
+    _require(synthetic_authorized is True,"xp.request_authority")
+    from .runtime_stand import RuntimeStand,_private_dir,_owned_file
+    from .stand_research import StandResearch
+    try:
+        with RuntimeStand.open(root,runtime_binary=runtime) as stand:
+            # Never create an empty research registry to make an export appear
+            # authorized. Existing owner knowledge is required.
+            research=_private_dir(stand.root/"research")
+            os.close(_owned_file(research/"knowledge.db",writable=False))
+            with StandResearch(stand) as svc:
+                return run_approved_request(stand.root/"bundles.db",request_path,request_sha256,directory,
+                    synthetic_authorized=True,knowledge_reader=svc.reader)
+    except BundleError:raise
+    except Exception:raise BundleError("xp.stand_chain_request") from None
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);mode=p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--demo",action="store_true");mode.add_argument("--request",type=Path);p.add_argument("--registry",type=Path)
+    mode.add_argument("--demo",action="store_true");mode.add_argument("--registry",type=Path);mode.add_argument("--stand-root",type=Path);p.add_argument("--request",type=Path)
     p.add_argument("--request-sha256");p.add_argument("--approve-synthetic-export",action="store_true");p.add_argument("--output-dir",required=True,type=Path);p.add_argument("--runtime",type=Path)
     a=p.parse_args(argv)
     try:
         if a.demo:
-            _require(a.registry is None and a.request_sha256 is None and not a.approve_synthetic_export,"xp.request")
+            _require(a.request is None and a.request_sha256 is None and not a.approve_synthetic_export,"xp.request")
             r=run_demo(a.output_dir,runtime=a.runtime)
+        elif a.stand_root is not None:
+            _require(a.request is not None,"xp.request")
+            r=run_stand_chain_request(a.stand_root,a.request,a.request_sha256,a.output_dir,synthetic_authorized=a.approve_synthetic_export,runtime=a.runtime)
         else:
-            _require(a.registry is not None and a.runtime is None,"xp.request")
+            _require(a.registry is not None and a.runtime is None and a.request is not None,"xp.request")
             r=run_approved_request(a.registry,a.request,a.request_sha256,a.output_dir,synthetic_authorized=a.approve_synthetic_export)
         print(canonical_json(r).decode());return 0
     except BundleError as e:print(json.dumps({"status":"blocked","reason":str(e)}));return 1
