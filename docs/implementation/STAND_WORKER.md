@@ -118,8 +118,10 @@ before invoking the actual StandResearch run. StandResearch records one-shot
 durable intent before any possible provider request. Failed or uncertain calls
 remain real F02/F04 states. An expired claim returns to queue only if no durable
 run intent, exact F02 task never started an attempt, no ledger calls and no
-pending effects. Otherwise observe and fence needs_reconcile; never
-automatically resubmit, reset budget, create another task, or fallback.
+pending effects. A separately initiated owner run with a different route digest or external
+authorization cannot satisfy the queued worker approval; its actual case
+progress remains visible, but the job needs reconciliation. Otherwise
+observe and fence needs_reconcile; never automatically resubmit, reset budget, create another task, or fallback.
 A terminal candidate awaits owner publication; known non-successful task needs
 review; invalid/expired approval refuses. Idempotent approval readback neither
 creates a second job nor extends its lease.

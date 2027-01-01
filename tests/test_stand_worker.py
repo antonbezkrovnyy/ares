@@ -1,5 +1,6 @@
 """Actual native stand + persisted worker and local HTTP scripted peer only."""
 from copy import deepcopy
+import asyncio
 from dataclasses import asdict
 import hashlib
 import json
@@ -157,6 +158,23 @@ class StandWorkerTests(TestCase):
                 db.execute("UPDATE fixture_uploads SET manifest=?",(b"{}",))
             self.cli("run","--cycles","1","--enable-loopback-provider","--max-approved-jobs","1")
             self.assertEqual(self.queued()["state"],"blocked");self.assertEqual(server.calls,[])
+
+    def test_manual_run_on_different_route_is_not_approved_worker_run(self):
+        with peer() as approved,peer() as manual:
+            cid=self.fixture(approved)
+            original=deepcopy(self.approval)
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+                actual=asyncio.run(svc.run(cid,route(manual),authorize_route=True))
+                self.assertEqual(actual["task_state"],"SUCCEEDED")
+                self.assertNotEqual(actual["run"]["route_digest"],original["route_digest"])
+            self.assertEqual(len(manual.calls),4);self.assertEqual(approved.calls,[])
+            self.cli("run","--cycles","1","--enable-loopback-provider","--max-approved-jobs","1")
+            observed=self.queued();self.assertEqual(observed["state"],"needs_reconcile")
+            self.assertEqual(observed["reason"],"recorded_run_route_mismatch")
+            self.assertFalse(observed["recorded_run_matches_approval"])
+            self.assertEqual(observed["approval_digest"],original["approval_digest"])
+            self.assertEqual(observed["current_case"]["task_state"],"SUCCEEDED")
+            self.assertEqual(approved.calls,[]);self.assertEqual(len(manual.calls),4)
 
     def test_unknown_transport_never_reissues_after_restart(self):
         with peer("unknown") as server:

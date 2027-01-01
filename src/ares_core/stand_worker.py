@@ -362,6 +362,8 @@ def _case_facts(svc,j):
     run=status["run"]
     uncertain=any(s not in ("settled","released") for s in states) or bool(pending)
     facts={"task_state":task["state"],"task_epoch":task["current_epoch"],"run_state":run["state"] if run else None,
+           "recorded_run_matches_approval":None if run is None else
+               run.get("route_digest")==a["route_digest"] and run.get("external_model_authorized") is False,
            "ledger_calls":len(states),"settled_calls":states.count("settled"),"released_calls":states.count("released"),
            "unsettled_calls":sum(s not in ("settled","released") for s in states),
            "pending_effect_count":len(pending),"uncertain_effects":uncertain}
@@ -369,7 +371,9 @@ def _case_facts(svc,j):
 
 
 def _terminal_disposition(facts,now):
-    if facts["run_state"]!="returned" or facts["uncertain_effects"]:
+    if facts["recorded_run_matches_approval"] is not True:
+        state,reason="needs_reconcile","recorded_run_route_mismatch"
+    elif facts["run_state"]!="returned" or facts["uncertain_effects"]:
         state,reason="needs_reconcile","run_or_effect_not_confirmed"
     elif facts["task_state"]=="SUCCEEDED":
         state,reason="awaiting_owner_publication","candidate_requires_independent_owner_gate"
@@ -550,7 +554,7 @@ def worker_projection(db,identity,*,limit=25):
         j=_row(row[0],row[1]);_need(j["identity"]==identity,"journal_integrity")
         a=j["approval"];result=j["result"] or {}
         reasons={"case_readback_unavailable","run_or_effect_not_confirmed","candidate_requires_independent_owner_gate",
-                 "task_not_succeeded","approval_deadline","proven_no_run_intent","attempt_or_effect_unresolved",
+                 "task_not_succeeded","approval_deadline","proven_no_run_intent","attempt_or_effect_unresolved","recorded_run_route_mismatch",
                  "case_state_changed","preflight_denied","run_preflight_denied","stop_before_run"}
         rows.append({"case_id":j["case_id"],"task_id":a["task_id"],"state":j["state"],"revision":j["revision"],
                      "approval_digest":a["approval_digest"],"approval_expires_at_epoch":a["approval_expires_at_epoch"],
@@ -560,6 +564,7 @@ def worker_projection(db,identity,*,limit=25):
                      "task_state":result.get("task_state") if result.get("task_state") in TASK_STATES else None,
                      "run_state":result.get("run_state") if result.get("run_state") in ("started","returned") else None,
                      "ledger_calls":result.get("ledger_calls"),"unsettled_calls":result.get("unsettled_calls"),
+                     "recorded_run_matches_approval":result.get("recorded_run_matches_approval"),
                      "current_case":_case_projection(db,key,j)})
     run=db.execute("""SELECT body,digest FROM stand_worker_runs WHERE scope=? AND source=? AND operator_id=?
                     ORDER BY rowid DESC LIMIT 1""",key).fetchone()
