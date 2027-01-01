@@ -1,0 +1,1343 @@
+[
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 2048
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "document-read",
+    "observation_id": "00000000-0000-4000-8000-0000000000c8",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 0
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "zero-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000c9",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=0",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 9007199254740991
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "max-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000ca",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=9007199254740991",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "trailing",
+    "observation_id": "00000000-0000-4000-8000-0000000000cb",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=2048 extra",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "missing-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000cc",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.invalid"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "not-integer",
+    "observation_id": "00000000-0000-4000-8000-0000000000cd",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=abc",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "negative-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000ce",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=-1",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "overflow",
+    "observation_id": "00000000-0000-4000-8000-0000000000cf",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=9007199254740992",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.empty"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "empty",
+    "observation_id": "00000000-0000-4000-8000-0000000000d0",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.event_time.timestamp_context_or_format"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "no-zone",
+    "observation_id": "00000000-0000-4000-8000-0000000000d1",
+    "raw": "2026-03-10T10:15:00 user=demo-7 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.actor.missing",
+        "taxonomy.missing_capability"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "missing-actor",
+    "observation_id": "00000000-0000-4000-8000-0000000000d2",
+    "raw": "2026-03-10T13:15:00+03:00 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "unknown-class",
+    "observation_id": "00000000-0000-4000-8000-0000000000d3",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=list object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-a",
+        "subject": "account-a"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "module/audit.optional/value": {
+          "capture": "payload",
+          "module_definition": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/payload"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-a"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-a"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "note-a"
+          },
+          "id": "audit.optional",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-a-1",
+    "observation_id": "00000000-0000-4000-8000-0000000003e9",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "boundary-resource-a",
+        "subject": "boundary-account-a"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "module/audit.optional/value": {
+          "capture": "payload",
+          "module_definition": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/payload"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "boundary-account-a"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "boundary-resource-a"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "note-a"
+          },
+          "id": "audit.optional",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-a-2",
+    "observation_id": "00000000-0000-4000-8000-0000000003ea",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"boundary-account-a\",\"actor_kind\":\"account\",\"resource\":\"boundary-resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-a",
+        "subject": "account-a"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-a"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-a"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-a-3",
+    "observation_id": "00000000-0000-4000-8000-0000000003eb",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"no\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-a",
+        "subject": "account-a"
+      },
+      "diagnostics": [
+        "normalization.a_flag.missing",
+        "normalization.a_gate.missing"
+      ],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-a"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-a"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-a-4",
+    "observation_id": "00000000-0000-4000-8000-0000000003ec",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "mm-a-5",
+    "observation_id": "00000000-0000-4000-8000-0000000003ed",
+    "raw": "{\"kind\":\"alien\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.a_time.timestamp_context_or_format"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "mm-a-6",
+    "observation_id": "00000000-0000-4000-8000-0000000003ee",
+    "raw": "{\"kind\":\"record\",\"time\":\"unknown\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.module_required_not_applicable"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-a-7",
+    "observation_id": "00000000-0000-4000-8000-0000000003ef",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"service\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.a_flag.missing",
+        "taxonomy.module_applicability_unknown"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-a-8",
+    "observation_id": "00000000-0000-4000-8000-0000000003f0",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.a_payload.missing",
+        "taxonomy.module_missing_capability"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-a-9",
+    "observation_id": "00000000-0000-4000-8000-0000000003f1",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-a-10",
+    "observation_id": "00000000-0000-4000-8000-0000000003f2",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"list\",\"actor\":\"account-a\",\"actor_kind\":\"account\",\"resource\":\"resource-a\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-a\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.a"
+  },
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-b",
+        "subject": "account-b"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "module/audit.optional/value": {
+          "capture": "payload",
+          "module_definition": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/payload"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-b"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-b"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "note-b"
+          },
+          "id": "audit.optional",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-b-1",
+    "observation_id": "00000000-0000-4000-8000-0000000007d1",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "boundary-resource-b",
+        "subject": "boundary-account-b"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "module/audit.optional/value": {
+          "capture": "payload",
+          "module_definition": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/payload"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "boundary-account-b"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "boundary-resource-b"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "note-b"
+          },
+          "id": "audit.optional",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-b-2",
+    "observation_id": "00000000-0000-4000-8000-0000000007d2",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"boundary-account-b\",\"actor_kind\":\"account\",\"resource\":\"boundary-resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-b",
+        "subject": "account-b"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-b"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-b"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-b-3",
+    "observation_id": "00000000-0000-4000-8000-0000000007d3",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"no\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "record.read",
+        "event_time": "2026-01-01T10:00:00Z",
+        "object": "resource-b",
+        "subject": "account-b"
+      },
+      "diagnostics": [
+        "normalization.b_flag.missing",
+        "normalization.b_gate.missing"
+      ],
+      "lineage": {
+        "core.action": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.class": {
+          "capture": "action",
+          "operation": "enum",
+          "path": "/action"
+        },
+        "core.event_time": {
+          "capture": "time",
+          "operation": "utc-timestamp",
+          "path": "/time"
+        },
+        "core.object": {
+          "capture": "resource",
+          "operation": "nonempty-string",
+          "path": "/resource"
+        },
+        "core.subject": {
+          "capture": "actor",
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.actor/value": {
+          "capture": "actor",
+          "module_definition": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/actor"
+        },
+        "module/audit.object/value": {
+          "capture": "resource",
+          "module_definition": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "operation": "nonempty-string",
+          "path": "/resource"
+        }
+      },
+      "modules": [
+        {
+          "definition_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "account-b"
+          },
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        {
+          "definition_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "fields": {
+            "value": "resource-b"
+          },
+          "id": "audit.object",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "mm-b-4",
+    "observation_id": "00000000-0000-4000-8000-0000000007d4",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "mm-b-5",
+    "observation_id": "00000000-0000-4000-8000-0000000007d5",
+    "raw": "{\"kind\":\"alien\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.b_time.timestamp_context_or_format"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "mm-b-6",
+    "observation_id": "00000000-0000-4000-8000-0000000007d6",
+    "raw": "{\"kind\":\"record\",\"time\":\"unknown\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.module_required_not_applicable"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-b-7",
+    "observation_id": "00000000-0000-4000-8000-0000000007d7",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"service\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.b_flag.missing",
+        "taxonomy.module_applicability_unknown"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-b-8",
+    "observation_id": "00000000-0000-4000-8000-0000000007d8",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.b_payload.missing",
+        "taxonomy.module_missing_capability"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-b-9",
+    "observation_id": "00000000-0000-4000-8000-0000000007d9",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"read\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "mm-b-10",
+    "observation_id": "00000000-0000-4000-8000-0000000007da",
+    "raw": "{\"kind\":\"record\",\"time\":\"2026-01-01T10:00:00Z\",\"action\":\"list\",\"actor\":\"account-b\",\"actor_kind\":\"account\",\"resource\":\"resource-b\",\"flag\":\"yes\",\"gate\":\"ready\",\"payload\":\"note-b\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.mm.b"
+  }
+]

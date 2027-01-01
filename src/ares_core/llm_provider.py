@@ -24,7 +24,7 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 
 from .contracts import canonical_json, content_digest, validate_contract
-from .domains.rules import (DomainError, RuleSet, normalization_shape, parser_shape,
+from .domains.rules import (DomainError, RuleSet, MAX_FIELDS, normalization_shape, parser_shape,
                             ref, taxonomy_shape, token, version)
 from .domains.validation import validate_rules
 from .gateway import ContextAccess, ModelRequest, ProviderResult
@@ -33,6 +33,9 @@ from .llm_brief import brief_for
 MAX_WIRE = 128 * 1024
 CATEGORY = "synthetic"
 DOMAINS = ("parser", "normalization", "taxonomy")
+LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
+TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT)
 
 
 class ProposalError(ValueError):
@@ -103,12 +106,62 @@ _SCHEMAS = {
 }
 
 
-def response_schema(domain):
-    _require(domain in DOMAINS)
+def checked_rule_format(domain, rule_format=None):
+    """Legacy default is preserved; only the owner can explicitly pin a new format."""
+    _require(domain in DOMAINS, "schema.unsupported")
+    legacy = f"ares.{domain}/1.0.0"
+    selected = legacy if rule_format is None else rule_format
+    _require(type(selected) is str and
+             (selected == legacy or (domain == "taxonomy" and selected == TAXONOMY_MULTI_FORMAT)),
+             "schema.unsupported")
+    return selected
+
+
+def authoring_format(context):
+    _require(type(context) is dict, "schema.unsupported")
+    if "rule_format" in context:
+        _require(type(context["rule_format"]) is str, "schema.unsupported")
+    return checked_rule_format(context.get("domain"), context.get("rule_format"))
+
+
+def checked_module_refs(refs):
+    """Native exact references only; no rule/module definitions or catalog bodies."""
+    _require(type(refs) is list and 0 < len(refs) <= MAX_FIELDS, "schema.unsupported")
+    for item in refs:
+        _require(type(item) is dict and set(item) == {"id", "version", "digest"} and
+                 token(item["id"]) and version(item["version"]) and type(item["digest"]) is str
+                 and re.fullmatch(r"[0-9a-f]{64}", item["digest"]) is not None, "schema.unsupported")
+    ids = [item["id"] for item in refs]
+    _require(ids == sorted(set(ids)), "schema.unsupported")
+    return copy.deepcopy(refs)
+
+
+def checked_supported_rule_formats(formats):
+    _require(type(formats) is tuple and 0 < len(formats) <= len(RULE_FORMATS)
+             and all(type(f) is str and f in RULE_FORMATS for f in formats)
+             and len(set(formats)) == len(formats), "schema.unsupported")
+    return formats
+
+
+def _bounded(items):
+    return {"type": "array", "items": items, "minItems": 1, "maxItems": MAX_FIELDS}
+
+
+_TAXONOMY_MULTI_SCHEMA = _object(
+    class_id=_STRING, class_version=_STRING,
+    condition=_object(field=_STRING, equals=_STRING),
+    core=_object(event_time=_STRING, action=_STRING, subject=_STRING, object=_STRING),
+    modules=_bounded(_object(module_ref=_object(id=_STRING, version=_STRING, digest=_STRING),
+                             required=_BOOL, bindings=_bounded(_object(slot=_STRING, field=_STRING)))))
+
+
+def response_schema(domain, *, rule_format=None):
+    selected = checked_rule_format(domain, rule_format)
+    rule_schema = _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain]
     # Nested union, NOT a root anyOf (unsupported in strict structured output).
     unknown = _object(kind=_enum("unknown"), reason=_enum("insufficient_information", "unsupported_format"))
     return _object(decision={"anyOf": [unknown, _object(kind=_enum("candidate"),
-                                                       rule=copy.deepcopy(_SCHEMAS[domain]))]})
+                                                       rule=copy.deepcopy(rule_schema))]})
 
 
 _INSTRUCTIONS = (
@@ -166,6 +219,22 @@ _DOMAIN_INSTRUCTIONS = {
 }
 
 
+_TAXONOMY_MULTI_INSTRUCTIONS = (
+    "Taxonomy mapping uses the exact owner-pinned ares.taxonomy/1.1.0 format. Discover and read the authorized "
+    "class and existing independent module definitions/attachments in the owner catalog before proposing. "
+    "Each module entry contains module_ref (exact discovered native id, version, digest), required "
+    "(the owner-approved attachment flag, not a discretionary choice), and bindings of exact definition slot "
+    "to existing normalized source field. Use every owner-approved class attachment exactly once, sorted by "
+    "module_ref.id; each binding list is sorted by slot with unique slots. Optional modules are runtime "
+    "applicability, not permission to omit an attachment. Never invent a module id, version, digest, definition, "
+    "slot, class or source field. Preserve exact types and units. No inline module definition, class mutation, "
+    "new dependency publication or generated identifier is offered in this mapping route. If an independent "
+    "module or binding is unavailable, report the concrete observed gap or defer; don't synthesize one. "
+    "Condition and core contain identifiers of compatible existing upstream normalized fields, not event values. "
+    "Owner preview, independent frozen controls and later separate publication/activation decide validity."
+)
+
+
 def _map(rows):
     _require(len(rows) <= 32 and len({r["key"] for r in rows}) == len(rows))
     return {r["key"]: r["value"] for r in rows}
@@ -173,13 +242,18 @@ def _map(rows):
 
 def _materialize(context, result):
     domain = context["domain"]
-    if not Draft202012Validator(response_schema(domain)).is_valid(result):
+    selected = authoring_format(context)
+    if selected == TAXONOMY_MULTI_FORMAT:
+        allowed_refs = checked_module_refs(context.get("module_refs"))
+    else:
+        _require("module_refs" not in context, "schema.unsupported")
+    if not Draft202012Validator(response_schema(domain, rule_format=selected)).is_valid(result):
         raise ProposalError("proposal.schema_invalid")
     decision = result["decision"]
     if decision["kind"] == "unknown":
         return decision
     rule = copy.deepcopy(decision["rule"])
-    rule.update(format=f"ares.{domain}/1.0.0", id=context["rule_id"], version=context["version"])
+    rule.update(format=selected, id=context["rule_id"], version=context["version"])
     upstream = context["upstream"]
     if domain == "parser":
         rule.update(source=context["source"], capture_schema=context["capture_schema"])
@@ -193,6 +267,16 @@ def _materialize(context, result):
         _require(all(f["capture"] in {c["name"] for c in upstream["captures"]} for f in rule["fields"]))
     else:
         rule["normalization"] = ref(upstream)
+        if selected == TAXONOMY_MULTI_FORMAT:
+            # All owner-authorized exact attachments, no guessed refs, omission,
+            # duplicate or alias. K04 separately verifies attachment flags,
+            # module slot types, semantics, and full source binding applicability.
+            _require([m["module_ref"] for m in rule["modules"]] == allowed_refs, "proposal.module_ref_denied")
+            known_fields = {f["name"] for f in upstream["fields"]}
+            _require(rule["condition"]["field"] in known_fields and
+                     set(rule["core"].values()) <= known_fields and
+                     all(b["field"] in known_fields for m in rule["modules"] for b in m["bindings"]),
+                     "proposal.module_binding_denied")
         taxonomy_shape(rule)
     return {"kind": "candidate", "rule": rule}
 
@@ -361,6 +445,10 @@ class OpenAIProposalProvider:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _payload(self, context, max_output):
+        # The one-shot F07 provider remains the exact legacy contract;
+        # only the explicitly admitted K05 research route supports 1.1.
+        _require(authoring_format(context) in LEGACY_RULE_FORMATS and "module_refs" not in context,
+                 "schema.unsupported")
         return {
             "model": self.config.model,
             "messages": [

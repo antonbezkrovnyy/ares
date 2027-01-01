@@ -20,6 +20,8 @@ from typing import Callable
 from uuid import uuid4
 
 from .contracts import canonical_json, load_json, validate_id, validate_scope
+from .contracts_schema import MAX_INT
+from .domains.rules import token, version
 
 _FAILURES = {"unknown_format", "ambiguous_parser", "parser_error", "normalization_error",
              "taxonomy_error", "missing_capability", "invalid", "incomplete", "runtime_failure"}
@@ -194,34 +196,73 @@ def _validate_result(result, pin, scope, source, observation_id, max_bytes):
     for name in ("schema_version", "class_version", "capture_schema"):
         if not isinstance(event[name], str) or not event[name]:
             raise FlowError("invalid_event_version")
+    if event["schema_version"] not in {"1.0.0","1.1.0"}:
+        raise FlowError("invalid_event_version")
+    multi=event["schema_version"]=="1.1.0"
     core = event["core"]
     if not isinstance(core, dict) or set(core) != {"class", "event_time", "action", "subject", "object"} or not all(
         isinstance(v, str) and v for v in core.values()
     ):
         raise FlowError("invalid_event_core")
     modules, lineage = event["modules"], event["lineage"]
-    if not isinstance(modules, list) or not modules or not isinstance(lineage, dict):
+    # Versioned union discriminated per event, never by installation mode.
+    # Legacy one-module output retains its old path convention. A mixed
+    # bundle can emit both shapes; v1.1 permits zero applied optional modules.
+    if (not isinstance(modules,list) or not isinstance(lineage,dict) or
+            (not multi and len(modules)!=1) or (multi and len(modules)>32)):
         raise FlowError("invalid_event_modules")
     paths = {"core." + k for k in core}
+    module_paths, module_ids = {}, []
     for module in modules:
-        if not isinstance(module, dict) or set(module) != {"id", "version", "fields"} or not all(
-            isinstance(module[k], str) and module[k] for k in ("id", "version")
-        ) or not isinstance(module["fields"], dict):
+        required={"id","version","fields"} | ({"definition_ref"} if multi else set())
+        if not isinstance(module,dict) or set(module)!=required or not all(
+                isinstance(module[k],str) and module[k] for k in ("id","version")
+        ) or not isinstance(module["fields"],dict):
             raise FlowError("invalid_event_module")
-        paths.update("module." + k for k in module["fields"])
-        if any(v is None or type(v) not in {str, int, bool} for v in module["fields"].values()):
-            raise FlowError("invalid_event_module_field")
+        if multi:
+            if not token(module["id"]) or not version(module["version"]) or not module["fields"]:
+                raise FlowError("invalid_event_module")
+            definition=module["definition_ref"]
+            _validate_ref(definition)
+            if (definition["id"],definition["version"])!=(module["id"],module["version"]):
+                raise FlowError("invalid_event_module_ref")
+            module_ids.append(module["id"])
+            for field,value in module["fields"].items():
+                # Slash is outside the native token alphabet. Dots in either
+                # name cannot collapse the pair; repeated fields across modules
+                # have distinct qualified provenance paths.
+                if not token(field):
+                    raise FlowError("invalid_event_module_field")
+                if not (type(value) is int and 0<=value<=MAX_INT or type(value) is str and bool(value)):
+                    raise FlowError("invalid_event_module_field")
+                path="module/"+module["id"]+"/"+field
+                if path in module_paths:
+                    raise FlowError("invalid_event_lineage")
+                module_paths[path]=definition
+        else:
+            paths.update("module." + k for k in module["fields"])
+            if any(v is None or type(v) not in {str,int,bool} for v in module["fields"].values()):
+                raise FlowError("invalid_event_module_field")
+    if multi:
+        if module_ids!=sorted(set(module_ids)) or len(module_paths)>32:
+            raise FlowError("invalid_event_modules")
+        paths.update(module_paths)
     if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", core["event_time"]) is None:
         raise FlowError("invalid_event_time")
     datetime.fromisoformat(core["event_time"])
     if set(lineage) != paths:
         raise FlowError("invalid_event_lineage")
-    for path in lineage.values():
-        if not isinstance(path, dict) or set(path) != {"parser", "capture", "path", "normalization", "operation", "taxonomy"}:
+    for key,path in lineage.items():
+        expected={"parser","capture","path","normalization","operation","taxonomy"}
+        if key in module_paths:
+            expected.add("module_definition")
+        if not isinstance(path,dict) or set(path)!=expected:
             raise FlowError("invalid_event_lineage")
-        if any(path[name] != event[name] for name in ("parser", "normalization", "taxonomy")):
+        if any(path[name]!=event[name] for name in ("parser","normalization","taxonomy")):
             raise FlowError("invalid_event_lineage")
-        if not all(isinstance(path[k], str) and path[k] for k in ("capture", "path", "operation")):
+        if key in module_paths and path["module_definition"]!=module_paths[key]:
+            raise FlowError("invalid_event_module_ref")
+        if not all(isinstance(path[k],str) and path[k] for k in ("capture","path","operation")):
             raise FlowError("invalid_event_lineage")
     if len(canonical_json(event)) > max_bytes:
         raise FlowError("event_size_limit")

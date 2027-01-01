@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import ContractError, canonical_json, content_digest, load_json
-from .domains.rules import DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique
-from .domains.validation import VALIDATOR_VERSION, validate_rules
+from .domains.rules import (DomainError, Json, RuleSet, TYPES, parser_shape, ref, require, shape, unique,
+                            TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, MODULE_OUTPUT_SCHEMA)
+from .domains.validation import VALIDATOR_VERSION, MULTI_VALIDATOR_VERSION, validate_rules, validator_version
 
 VERSION = "1.0.0"
 MANIFEST_FORMAT = "ares.ir.manifest/1.0.0"
@@ -18,7 +19,7 @@ MAX_BUNDLE_BYTES = 256 * 1024
 DOMAINS = {"parsers": "parser", "normalizers": "normalization", "taxonomies": "taxonomy"}
 LIMITS = {"max_input_bytes": 4096, "max_rules_per_domain": 32, "max_fields": 32}
 EXTENSIONS = {domain: VERSION for domain in DOMAINS.values()}
-TEMPLATE_EXTENSION = NORMALIZATION_EXTENSION = "1.1.0"
+TEMPLATE_EXTENSION = NORMALIZATION_EXTENSION = TAXONOMY_EXTENSION = "1.1.0"
 PARSER_PREVIEW = "ares.ir.parser-preview/1.0.0"
 EXTENDED_NORMALIZATION = frozenset({"uint-port", "uint-count", "syslog-year-timestamp"})
 
@@ -31,7 +32,7 @@ def _extensions(artifact: Json) -> Json:
     return {**EXTENSIONS, "parser": _parser_extension(artifact["parsers"]),
             "normalization": NORMALIZATION_EXTENSION if any(
                 f["operation"] in EXTENDED_NORMALIZATION for n in artifact["normalizers"] for f in n["fields"]
-            ) else VERSION}
+            ) else VERSION, "taxonomy": TAXONOMY_EXTENSION if "module_definitions" in artifact else VERSION}
 
 
 def _lower_rule(rule: Json) -> Json:
@@ -84,14 +85,20 @@ def _lower(rules: RuleSet) -> Json:
                 for field in ir["fields"]:
                     field["type"] = TYPES[field["operation"]]
             result[key].append(ir)
+    original = rules.to_dict()
+    if "module_definitions" in original:
+        result["module_definitions"] = [_lower_rule(m) for m in original["module_definitions"]]
     return result
 
 
 def _raise_source(artifact: Json) -> RuleSet:
     """Reverse the closed v1 structural lowering solely to verify pins/semantics."""
-    shape(artifact, "parsers normalizers taxonomies")
+    require(type(artifact) is dict, "ir.artifact")
+    multi = "module_definitions" in artifact
+    shape(artifact, "parsers normalizers taxonomies" + (" module_definitions" if multi else ""))
     source = {}
-    for key, domain in DOMAINS.items():
+    groups = {**DOMAINS, **({"module_definitions": "taxonomy.module"} if multi else {})}
+    for key, domain in groups.items():
         require(type(artifact[key]) is list and 0 < len(artifact[key]) <= LIMITS["max_rules_per_domain"], "ir.bounds")
         source[key] = []
         for ir in artifact[key]:
@@ -101,7 +108,9 @@ def _raise_source(artifact: Json) -> RuleSet:
             require(_digest(identity["digest"]), "ir.rule_digest")
             require(not ({"format", "id", "version"} & ir.keys()), "ir.rule")
             rule = copy.deepcopy({k: v for k, v in ir.items() if k != "ref"})
-            rule.update(format=f"ares.{domain}/{VERSION}", id=identity["id"], version=identity["version"])
+            fmt = (TAXONOMY_MULTI_FORMAT if domain == "taxonomy" and "modules" in ir else
+                   TAXONOMY_MODULE_FORMAT if domain == "taxonomy.module" else f"ares.{domain}/{VERSION}")
+            rule.update(format=fmt, id=identity["id"], version=identity["version"])
             if domain in ("parser", "normalization"):
                 require(rule["capture_schema"] == VERSION, "ir.capture_schema")
             if domain == "normalization":
@@ -125,15 +134,16 @@ def validate_bundle(bundle: Json) -> Json:
         shape(m, "format bundle_id compiler_version ir_version runtime_version input_schema output_schema rules_digest "
                  "examples_digest validation_digest validator_version artifact_digest limits extensions previous_bundle_id")
         require(m["format"] == MANIFEST_FORMAT and all(m[k] == VERSION for k in (
-            "compiler_version", "ir_version", "runtime_version", "input_schema", "output_schema")), "ir.version")
-        require(m["validator_version"] == VALIDATOR_VERSION, "ir.version")
+            "compiler_version", "ir_version", "runtime_version", "input_schema")), "ir.version")
         require(canonical_json(m["limits"]) == canonical_json(LIMITS), "ir.limits")
         require(all(_digest(m[k]) for k in ("bundle_id", "rules_digest", "examples_digest", "validation_digest", "artifact_digest"))
                 and _predecessor(m["previous_bundle_id"]), "ir.digest")
         require(content_digest({k: v for k, v in m.items() if k != "bundle_id"}) == m["bundle_id"], "ir.bundle_digest")
         require(content_digest(bundle["artifact"]) == m["artifact_digest"], "ir.artifact_digest")
         rules = _raise_source(bundle["artifact"])
-        require(m["extensions"] == _extensions(bundle["artifact"]), "ir.version")
+        exts = _extensions(bundle["artifact"])
+        require(m["extensions"] == exts and m["validator_version"] == validator_version(rules)
+                and m["output_schema"] == (MODULE_OUTPUT_SCHEMA if exts["taxonomy"] == TAXONOMY_EXTENSION else VERSION), "ir.version")
         require(rules.digest == m["rules_digest"], "ir.rules_digest")
         require(canonical_json(_lower(rules)) == canonical_json(bundle["artifact"]), "ir.artifact")
         return copy.deepcopy(bundle)
@@ -176,9 +186,10 @@ def compile_bundle(rules: RuleSet, examples: list[Json], *, previous_bundle_id: 
         require(report["passed"], "ir.validation_failed")
         manifest = {
             "format": MANIFEST_FORMAT, "compiler_version": VERSION, "ir_version": VERSION,
-            "runtime_version": VERSION, "input_schema": VERSION, "output_schema": VERSION,
+            "runtime_version": VERSION, "input_schema": VERSION,
+            "output_schema": MODULE_OUTPUT_SCHEMA if "module_definitions" in artifact else VERSION,
             "rules_digest": rules.digest, "examples_digest": report["examples_digest"],
-            "validation_digest": content_digest(report), "validator_version": VALIDATOR_VERSION,
+            "validation_digest": content_digest(report), "validator_version": validator_version(rules),
             "artifact_digest": content_digest(artifact), "limits": copy.deepcopy(LIMITS),
             "extensions": _extensions(artifact), "previous_bundle_id": previous_bundle_id,
         }

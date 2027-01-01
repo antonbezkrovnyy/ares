@@ -8,7 +8,8 @@ from typing import Any
 
 from ..contracts import ContractError, load_json, validate_contract
 from ..contracts_schema import MAX_INT
-from .rules import DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, capture_path, ref, require, token, valid_utc_offset
+from .rules import (DomainError, Json, MAX_INPUT_BYTES, RuleSet, TYPES, capture_path, ref, require, token,
+                    valid_utc_offset, TAXONOMY_MULTI_FORMAT, MODULE_OUTPUT_SCHEMA, typed_module_value)
 from .literal_template import decode_literal_template
 
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\Z")
@@ -183,6 +184,81 @@ def normalize(rules: RuleSet, parsed: Json) -> Json:
             "normalization": ref(n), "values": values}
 
 
+def module_applicability(definition: Json, binding: Json, values: Json, diagnostics: list[str]) -> str:
+    """Conjunction on proven typed normalized slots. False dominates unknown.
+
+    Missing is false for presence only when the exact upstream missing diagnostic
+    proves it; absence/invalidity otherwise cannot establish a negative fact.
+    """
+    slots = {s["name"]: s for s in definition["slots"]}
+    bound = {b["slot"]: b["field"] for b in binding["bindings"]}
+    unknown = False
+    for predicate in definition["applicability"]["all_of"]:
+        slot = slots[predicate["slot"]]
+        name = bound[predicate["slot"]]
+        row = values.get(name)
+        if row is None:
+            if predicate["op"] == "present" and "normalization." + name + ".missing" in diagnostics:
+                return "not_applicable"
+            unknown = True
+            continue
+        if (row.get("type") != slot["type"] or row.get("unit") != slot["unit"]
+                or not typed_module_value(slot["type"], row.get("value"))):
+            unknown = True
+            continue
+        if predicate["op"] == "equals" and (type(row["value"]) is not type(predicate["value"]) or row["value"] != predicate["value"]):
+            return "not_applicable"
+    return "unknown" if unknown else "applicable"
+
+
+def module_lineage_key(module_id: str, field: str) -> str:
+    # F05 token alphabet excludes slash, so dots in either token cannot collide.
+    return "module/" + module_id + "/" + field
+
+
+def _classify_modules(t: Json, definitions: list[Json], normalized: Json) -> Json:
+    vals = normalized["values"]
+    out = []
+    lineage = {"core." + k: copy.deepcopy(vals[v]["lineage"]) for k, v in t["core"].items()}
+    lineage["core.class"] = copy.deepcopy(vals[t["condition"]["field"]]["lineage"])
+    for binding in t["modules"]:
+        definition = next(m for m in definitions if ref(m) == binding["module_ref"])
+        application = module_applicability(definition, binding, vals, normalized.get("diagnostics", []))
+        if application == "unknown":
+            return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.module_applicability_unknown"]}
+        if application == "not_applicable":
+            if binding["required"]:
+                return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.module_required_not_applicable"]}
+            continue
+        bound = {b["slot"]: b["field"] for b in binding["bindings"]}
+        slots = {slot["name"]: slot for slot in definition["slots"]}
+        fields = {}
+        for f in definition["fields"]:
+            name = bound[f["slot"]]
+            row = vals.get(name)
+            if row is None:
+                if f["required"]:
+                    return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.module_missing_capability"]}
+                continue
+            slot = slots[f["slot"]]
+            if (row.get("type") != slot["type"] or row.get("unit") != slot["unit"]
+                    or not typed_module_value(slot["type"], row.get("value"))):
+                # A present but invalid value cannot become an emitted typed field.
+                return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.module_missing_capability"]}
+            fields[f["name"]] = row["value"]
+            lineage[module_lineage_key(definition["id"], f["name"])] = {
+                **copy.deepcopy(row["lineage"]), "module_definition": ref(definition)}
+        if not fields:
+            return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.module_empty"]}
+        out.append({"id": definition["id"], "version": definition["version"],
+                    "definition_ref": ref(definition), "fields": fields})
+    for path in lineage.values():
+        path["taxonomy"] = ref(t)
+    core = {"class": t["class_id"], **{k: vals[v]["value"] for k, v in t["core"].items()}}
+    return {"outcome": "classified", "diagnostics": [], "core": core, "modules": out,
+            "class_version": t["class_version"], "taxonomy": ref(t), "lineage": lineage}
+
+
 def classify(rules: RuleSet, normalized: Json) -> Json:
     if normalized["outcome"] != "normalized":
         return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.unconfirmed_normalization"]}
@@ -192,6 +268,10 @@ def classify(rules: RuleSet, normalized: Json) -> Json:
     if len(ts) != 1:
         return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.no_class" if not ts else "taxonomy.multiple_classes"]}
     t = ts[0]
+    if t["format"] == TAXONOMY_MULTI_FORMAT:
+        if any(f not in vals for f in t["core"].values()):
+            return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.missing_capability"]}
+        return _classify_modules(t, rules.to_dict()["module_definitions"], normalized)
     required = list(t["core"].values()) + [f["field"] for f in t["module"]["fields"] if f["required"]]
     if any(f not in vals for f in required):
         return {"outcome": "taxonomy_error", "diagnostics": ["taxonomy.missing_capability"]}
@@ -224,8 +304,9 @@ def evaluate(rules: RuleSet, raw: str, scope: Json, source: str, observation_id:
     t = classify(rules, n)
     if t["outcome"] != "classified":
         return _result(t["outcome"], matched=matched, diagnostics=n["diagnostics"] + t["diagnostics"])
+    new = "modules" in t
     event = {"scope": copy.deepcopy(scope), "source": source, "observation_id": observation_id,
-             "schema_version": "1.0.0", "rules_digest": rules.digest, "parser": p["parser"],
+             "schema_version": MODULE_OUTPUT_SCHEMA if new else "1.0.0", "rules_digest": rules.digest, "parser": p["parser"],
              "capture_schema": p["capture_schema"], "normalization": n["normalization"], "taxonomy": t["taxonomy"],
-             "core": t["core"], "class_version": t["class_version"], "modules": [t["module"]], "lineage": t["lineage"]}
+             "core": t["core"], "class_version": t["class_version"], "modules": t["modules"] if new else [t["module"]], "lineage": t["lineage"]}
     return _result("complete", matched=matched, diagnostics=n["diagnostics"], event=event)

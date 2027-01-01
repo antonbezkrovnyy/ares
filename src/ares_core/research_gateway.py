@@ -19,8 +19,10 @@ from .contracts import canonical_json, content_digest, load_json, validate_contr
 from .domains.rules import (normalization_shape, parser_shape, taxonomy_shape, token, version)
 from .engine_types import Access, Decision, EngineError, EngineWait, ToolCall, checked_ref, require
 from .gateway import ContextAccess, ModelRequest, ProviderResult
-from .llm_provider import (OpenAIProposalProvider, ProviderConfig, _DOMAIN_INSTRUCTIONS,
-                           _materialize, response_schema)
+from .llm_provider import (OpenAIProposalProvider, ProviderConfig, ProposalError, _DOMAIN_INSTRUCTIONS,
+                           _TAXONOMY_MULTI_INSTRUCTIONS, LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT,
+                           authoring_format, checked_rule_format, checked_module_refs,
+                           checked_supported_rule_formats, _materialize, response_schema)
 from .orchestration import GatewayDecisionAdapter
 from .research_material import CATEGORY, MAX_RESULT_BYTES, OWNERS, ResearchMaterial
 from .experiment_admission import ADMISSION_TTL_LIMIT, RESEARCH_OUTPUT_LIMIT
@@ -134,9 +136,33 @@ def _can_propose(name, env):
             and any(t["name"] == name and t["effect"] == "draft_mutation" for t in env["view"]["tools"]))
 
 
+def _research_format(env):
+    domain = env["view"]["domain"]
+    authoring = env.get("authoring")
+    try:
+        selected = checked_rule_format(domain) if authoring is None else authoring_format(authoring)
+        require(authoring is None or authoring.get("domain") == domain, "schema.unsupported")
+        if selected == TAXONOMY_MULTI_FORMAT:
+            checked_module_refs(authoring.get("module_refs"))
+        elif authoring is not None:
+            require("module_refs" not in authoring, "schema.unsupported")
+        return selected
+    except (ProposalError, TypeError, KeyError):
+        raise EngineError("schema.unsupported") from None
+
+
+def _require_provider_format(config, selected):
+    try:
+        supported = checked_supported_rule_formats(getattr(config, "supported_rule_formats", LEGACY_RULE_FORMATS))
+    except ProposalError:
+        raise EngineError("schema.unsupported") from None
+    require(selected in supported, "schema.unsupported")
+
+
 def research_response_schema(env):
     """Provider-facing root object; opaque refs, identities and high-risk actions cannot be supplied."""
     domain = env["view"]["domain"]
+    selected = _research_format(env)
     variants = []
     for t in env["view"]["tools"]:
         args = _strict_args(t["input"])
@@ -152,7 +178,7 @@ def research_response_schema(env):
             # Offering a second plain tool variant invites an unbound mutation.
             # Direct F03 trusted callers still retain the ordinary bound tools.
             if _can_propose(t["name"], env):
-                rule = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
+                rule = response_schema(domain, rule_format=selected)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
                 variants.append(_object(action=_literal("propose"), **common, rule=rule))
         else:
             variants.append(_object(action=_literal("tool"), **common))
@@ -166,12 +192,40 @@ def research_response_schema(env):
 
 def _context_metadata(owner, task_id, supplied):
     method = getattr(owner, "proposal_context", None)
-    raw = supplied if supplied is not None else method(task_id) if callable(method) else None
-    if raw is None:
-        return None
+    actual = method(task_id) if callable(method) else None
+    raw = supplied if supplied is not None else actual
     name = owner.descriptor.domain_id
+    advertised = getattr(owner, "rule_format", None)
+    try:
+        declared = checked_rule_format(name, advertised)
+    except ProposalError:
+        raise EngineError("schema.unsupported") from None
+    if raw is None:
+        require(declared != TAXONOMY_MULTI_FORMAT, "schema.unsupported")
+        return None
     require(type(raw) is dict and token(raw.get("rule_id")) and version(raw.get("version")) and
             raw.get("domain", name) == name, "schema.invalid")
+    # Missing format is legacy only. The owner format pin, not a constructor
+    # override nor the model, decides the wire version.
+    try:
+        selected = authoring_format({**raw, "domain": name})
+        actual_format = authoring_format({**actual, "domain": name}) if type(actual) is dict else None
+    except ProposalError:
+        raise EngineError("schema.unsupported") from None
+    if advertised is not None:
+        require(selected == declared, "schema.unsupported")
+    if actual_format is not None:
+        require(selected == actual_format, "schema.unsupported")
+    if selected == TAXONOMY_MULTI_FORMAT:
+        require(type(actual) is dict and actual == raw and
+                set(raw) == {"domain", "rule_id", "version", "upstream", "rule_format", "module_refs"},
+                "schema.unsupported")
+        try:
+            module_refs = checked_module_refs(raw["module_refs"])
+        except ProposalError:
+            raise EngineError("schema.unsupported") from None
+    else:
+        require("module_refs" not in raw, "schema.unsupported")
     # Explicit allowlist: no unknown profile keys or hidden sample corpus can enter this port.
     data = dict(domain=name, rule_id=raw["rule_id"], version=raw["version"],
                 upstream=copy.deepcopy(raw.get("upstream")))
@@ -181,13 +235,21 @@ def _context_metadata(owner, task_id, supplied):
         data.update(source=raw["source"], capture_schema=raw["capture_schema"])
     else:
         (parser_shape if name == "normalization" else normalization_shape)(data["upstream"])
+    if selected == TAXONOMY_MULTI_FORMAT:
+        data.update(rule_format=selected, module_refs=module_refs)
     return data
 
 
 def _script_rule(native, env):
     domain = env["view"]["domain"]
     _SHAPE[domain](native)
-    schema = response_schema(domain)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
+    selected = checked_rule_format(domain, native.get("format"))
+    if env.get("authoring") is not None:
+        require(selected == _research_format(env), "policy.denied")
+        if selected == TAXONOMY_MULTI_FORMAT:
+            require([m["module_ref"] for m in native["modules"]] ==
+                    checked_module_refs(env["authoring"]["module_refs"]), "policy.denied")
+    schema = response_schema(domain, rule_format=selected)["properties"]["decision"]["anyOf"][1]["properties"]["rule"]
     if domain == "parser":
         schema = next(arm for arm in schema["anyOf"] if native["codec"] in arm["properties"]["codec"]["enum"])
     wire = {k: copy.deepcopy(native[k]) for k in schema["properties"]}
@@ -239,6 +301,7 @@ class _ScriptRoute:
     payer: str = "ares"
     currency: str = "USD"
     timeout_seconds: int = 20
+    supported_rule_formats: tuple[str, ...] = LEGACY_RULE_FORMATS
 
     @staticmethod
     def cost(_inputs, _outputs):
@@ -251,8 +314,9 @@ class ResearchScriptProvider:
     The callback can submit native F05 or provider-wire rule shape; both are validated
     and local identity pins enforced. It has the same F04 dispatch and owner boundaries.
     """
-    def __init__(self, store, decide):
-        self.store, self.decide, self.config = store, decide, _ScriptRoute()
+    def __init__(self, store, decide, *, supported_rule_formats=LEGACY_RULE_FORMATS):
+        self.store, self.decide = store, decide
+        self.config = _ScriptRoute(supported_rule_formats=checked_supported_rule_formats(supported_rule_formats))
 
     @staticmethod
     def estimated_input(env, _max_output):
@@ -263,6 +327,7 @@ class ResearchScriptProvider:
         require((request.requested_model, request.route_kind, request.payer) == (c.model, c.route_kind, c.payer)
                 and request.estimated_max_cost == c.cost(0, 0), "policy.denied")
         env = self.store.context(request)
+        _require_provider_format(self.config, _research_format(env))
         require(self.estimated_input(env, 0) <= request.estimated_input_tokens and
                 1 <= request.estimated_output_tokens <= 8192, "resource.quota_exhausted")
         return env
@@ -280,6 +345,7 @@ class ResearchScriptProvider:
         return ProviderResult(self.store._save_result(request, a), 0, 0, self.config.cost(0, 0))
 
 
+@dataclass(frozen=True)
 class ResearchProviderConfig(ProviderConfig):
     """K05 configuration, with timeout explicitly constrained by ExperimentAdmission.
 
@@ -287,6 +353,11 @@ class ResearchProviderConfig(ProviderConfig):
     The provider's service limit is configured separately; this is not its SLA.
     """
     timeout_ceiling = ADMISSION_TTL_LIMIT - 300
+    supported_rule_formats: tuple[str, ...] = LEGACY_RULE_FORMATS
+
+    def __post_init__(self):
+        super().__post_init__()
+        checked_supported_rule_formats(self.supported_rule_formats)
 
 
 class OpenAIResearchProvider(OpenAIProposalProvider):
@@ -304,12 +375,19 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
 
     def _payload(self, context, max_output):
         view = context["view"]
+        selected = _research_format(context)
+        _require_provider_format(self.config, selected)
+        multi = selected == TAXONOMY_MULTI_FORMAT
+        require((not multi and "rule_format" not in view) or
+                (multi and view.get("rule_format") == selected), "schema.unsupported")
+        instruction = _TAXONOMY_MULTI_INSTRUCTIONS if multi else _DOMAIN_INSTRUCTIONS[view["domain"]]
         return {
             "model": self.config.model, "n": 1, "store": False, "max_completion_tokens": max_output,
-            "messages": [{"role": "system", "content": _SYSTEM + "\n" + _DOMAIN_INSTRUCTIONS[view["domain"]]},
+            "messages": [{"role": "system", "content": _SYSTEM + "\n" + instruction},
                          {"role": "user", "content": canonical_json(view).decode("utf-8")}],
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "ares_research_" + view["domain"], "strict": True, "schema": research_response_schema(context)}},
+                "name": "ares_research_" + view["domain"] + ("_v11" if multi else ""),
+                "strict": True, "schema": research_response_schema(context)}},
         }
 
     def __call__(self, request):
@@ -465,13 +543,17 @@ class ResearchBridge(GatewayDecisionAdapter):
         protected_version = entry["result_ref"]["version"]
         self._model_policy([protected_version])
         # Only the authorable fields it originally proposed (no owner IDs or hidden upstream).
-        wire = _script_rule(prior["rule"], {"view": {"domain": self.owner}})
+        authoring = _context_metadata(self.domain, self.task["id"], self._authoring)
+        wire = _script_rule(prior["rule"], {"view": {"domain": self.owner}, "authoring": authoring})
         return wire, protected_version
 
     def _live_material(self, request, env):
         self._active(request.task_ref["id"], request.attempt_id, request.epoch)
         self.store.grant(request.task_ref, request.route_policy_ref, self.owner)
         self._model_policy(env["authorized_refs"])
+        current = _context_metadata(self.domain, self.task["id"], self._authoring)
+        require(current == env["authoring"], "artifact.stale_validation")
+        _require_provider_format(self.provider.config, _research_format(env))
         for record in env["view"]["tools"]:
             t = self.tools[record["name"]]
             self._grant_action("tool." + t.effect_class, [t.definition_ref], t)
@@ -501,6 +583,9 @@ class ResearchBridge(GatewayDecisionAdapter):
                 and pending["origin_attempt_id"] == ctx.attempt_id and
                 content_digest(_json(asdict(ctx))) == pending["context_digest"], "integrity.failed")
         grant = self.store.grant(self.task, self.route, self.owner)
+        authoring = _context_metadata(self.domain, self.task["id"], self._authoring)
+        selected = _research_format({"view": {"domain": self.owner}, "authoring": authoring})
+        _require_provider_format(self.provider.config, selected)  # BEFORE F04 intent, allocation or POST
         tools, allowed, refs = [], set(), [*ctx.input_refs, ctx.instruction_ref, *ctx.evidence_refs]
         for row in ctx.tool_catalog:
             name = row["tool_id"]
@@ -542,8 +627,12 @@ class ResearchBridge(GatewayDecisionAdapter):
         env = {"view": {"protocol": "ares.react/1", "research_id": grant["research_id"],
                         "domain": self.owner, "task_id": self.task["id"], "tools": tools,
                         "history": history, "issue_code": ctx.issue_code},
-               "authoring": _context_metadata(self.domain, self.task["id"], self._authoring),
+               "authoring": authoring,
                "authorized_refs": refs, "receipts": receipts, "hypotheses": hypotheses}
+        if selected == TAXONOMY_MULTI_FORMAT:
+            # Version only; exact approved refs remain private until actual
+            # authorized catalog observations expose them to the researcher.
+            env["view"]["rule_format"] = selected
         progress = self._owner_progress()
         if progress is not None:
             env["view"]["owner_progress"] = progress
@@ -577,6 +666,16 @@ class ResearchBridge(GatewayDecisionAdapter):
                 require(t.effect_class == "draft_mutation" and t.tool_id in
                         {self.owner + ".draft", self.owner + ".repair"}, "policy.denied")
                 try:
+                    # For the multi-module format, even a settled proposal must
+                    # still use the exact currently owner-approved mapping pins.
+                    # No recovery can downgrade or synthesize dependencies.
+                    if a["rule"].get("format") == TAXONOMY_MULTI_FORMAT:
+                        authoring = _context_metadata(self.domain, self.task["id"], self._authoring)
+                        env = {"view": {"domain": self.owner}, "authoring": authoring}
+                        _require_provider_format(self.provider.config, _research_format(env))
+                        wire = _script_rule(a["rule"], env)
+                        require(_materialize(authoring, {"decision": {"kind": "candidate", "rule": wire}})["rule"]
+                                == a["rule"], "artifact.stale_validation")
                     self.domain.bind_proposal(self.task["id"], ctx.step_id, a["args"]["slot"], copy.deepcopy(a["rule"]))
                 except ValueError:
                     # A local owner may reject an otherwise well-shaped proposal (e.g. slot

@@ -53,6 +53,38 @@ FORMAT_SPEC = {
 }
 
 
+# Old admitted exports are byte-for-byte unchanged. Only an actual v1.1
+# snapshot with independent definitions selects the extended owner guide.
+FORMAT_SPEC_MULTI = {
+    **FORMAT_SPEC,
+    "id":"ares.f05.rules-format-guide/1.1.0",
+    "common":"Each rule/definition has format, id and version; IDs are unique tokens, versions semantic. "
+             "Exact native refs are {id,version,digest}; digest covers the whole canonical source body. "
+             "Snapshot contains parsers, normalizers, taxonomies and module_definitions when any taxonomy "
+             "uses format 1.1.0. Definitions are independent semantic artifacts, not source bindings. "
+             "No latest substitution. K01 release-manifest refs are separate from these native refs.",
+    "parser":FORMAT_SPEC["parser"]+" literal-template: bounded exact ordered literal/capture parts and suffix; "
+             "typed lexical modes token,uint,ipv4,hex,words, full consumption, all declared captures required.",
+    "normalization":FORMAT_SPEC["normalization"]+" uint-port is canonical unsigned 0..65535, "
+                    "uint-count canonical unsigned 0..9007199254740991, both unit null. "
+                    "syslog-year-timestamp requires explicit owner fixed numeric offset mapping and local English-month "
+                    "wall-clock capture; never infer source timezone.",
+    "taxonomy":FORMAT_SPEC["taxonomy"]+" Version 1.1.0 replaces inline module with ordered modules attachments "
+               "{module_ref,required,bindings:[{slot,field}]}. module_ref is exact native definition; "
+               "each semantic slot is mapped to one compatible typed normalized field. Definition "
+               "ares.taxonomy.module/1.0.0 has id/version/description, slots, fields, and applicability.all_of "
+               "present/equals predicates. False optional applicability omits module; unknown applicability, "
+               "false required applicability, missing required field or empty applied module fails closed. "
+               "Each applied module row has id/version/definition_ref/fields; qualified lineage "
+               "module/<id>/<field> includes exact module_definition ref. Legacy mapping still emits v1.0 shape "
+               "even within a v1.1 bundle; v1.1 can have zero applied optional modules.",
+    "examples":FORMAT_SPEC["examples"]+" Every complete v1.1 expected projection includes semantic lineage "
+               "(capture,path,operation,module_definition for module paths); module definition refs and "
+               "qualified field paths must match. Preserve all prior legacy controls exactly; include positive "
+               "and successful boundary emissions for every referenced module."
+}
+
+
 @dataclass(frozen=True)
 class ExportPolicy:
     scope: dict
@@ -115,8 +147,11 @@ def export_rules(registry: BundleRegistry, pin: dict, policy: ExportPolicy, dire
     releases = {name: [ref(r) for r in rows] for name, rows in rules.items()}
     dependencies = [{"rule": ref(n), "depends_on": n["parser"]} for n in rules["normalizers"]]
     dependencies += [{"rule": ref(t), "depends_on": t["normalization"]} for t in rules["taxonomies"]]
+    dependencies += [{"rule":ref(t),"depends_on":a["module_ref"]}
+                     for t in rules["taxonomies"] if t["format"]=="ares.taxonomy/1.1.0"
+                     for a in t["modules"]]
     documents = {"source_rules": rules, "control_examples": examples,
-                 "format_guide": FORMAT_SPEC,
+                 "format_guide": FORMAT_SPEC_MULTI if "module_definitions" in rules else FORMAT_SPEC,
                  "validation_summary": {"passed": evidence["gate"]["passed"],
                                         "validator_version": m["validator_version"],
                                         "runtime_version": m["runtime_version"],

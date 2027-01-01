@@ -142,6 +142,69 @@ def _native_id(value):
     return value
 
 
+def _verify_event_artifact(result, bundle):
+    """Check emitted module provenance against the exact admitted IR.
+
+    Applicability is decided only by the pinned trusted Rust evaluator. This
+    checks membership, required attachments, field bindings and exact refs,
+    never guesses whether an optional module should apply.
+    """
+    if result.get("outcome")!="complete":
+        return
+    event=result["event"]
+    artifact=bundle["artifact"]
+    matches=[t for t in artifact["taxonomies"] if t["ref"]==event["taxonomy"]]
+    _need(len(matches)==1,"stand.event_taxonomy_pin")
+    t=matches[0]
+    multi="modules" in t
+    _need(event["schema_version"]==("1.1.0" if multi else "1.0.0"),"stand.event_schema_pin")
+    if not multi:
+        # Legacy mixed-bundle event still has precisely its old mapping module.
+        modules=event["modules"]
+        _need(type(modules) is list and len(modules)==1 and
+              (modules[0]["id"],modules[0]["version"])==(t["module"]["id"],t["module"]["version"]),
+              "stand.event_module_pin")
+        return
+    from .domains.rules import typed_module_value, capture_path
+    definitions={_json_ref(m["ref"]):m for m in artifact["module_definitions"]}
+    bindings={_json_ref(a["module_ref"]):a for a in t["modules"]}
+    _need(len(bindings)==len(t["modules"]) and set(bindings)<=definitions.keys(),"stand.event_module_pin")
+    modules=event["modules"]
+    _need(type(modules) is list,"stand.event_module_pin")
+    actual=[_json_ref(m["definition_ref"]) for m in modules]
+    _need(len(actual)==len(set(actual)) and set(actual)<=bindings.keys() and
+          all(not a["required"] or key in actual for key,a in bindings.items()),"stand.event_module_pin")
+    normalizers=[n for n in artifact["normalizers"] if n["ref"]==event["normalization"]]
+    parsers=[p for p in artifact["parsers"] if p["ref"]==event["parser"]]
+    _need(len(normalizers)==len(parsers)==1 and t["normalization"]==event["normalization"] and
+          normalizers[0]["parser"]==event["parser"],"stand.event_module_pin")
+    normalizer=normalizers[0]; parser=parsers[0]
+    norm_fields={f["name"]:f for f in normalizer["fields"]}
+    captures={f["name"]:f for f in parser["captures"]}
+    for module,key in zip(modules,actual):
+        definition=definitions[key]; attachment=bindings[key]
+        _need((module["id"],module["version"])==(definition["ref"]["id"],definition["ref"]["version"]),
+              "stand.event_module_pin")
+        fields=module["fields"]
+        _need(type(fields) is dict and bool(fields),"stand.event_module_pin")
+        specs={f["name"]:f for f in definition["fields"]}
+        slots={s["name"]:s for s in definition["slots"]}
+        by_slot={b["slot"]:b["field"] for b in attachment["bindings"]}
+        _need(set(fields)<=specs.keys() and all(not f["required"] or f["name"] in fields for f in specs.values()),
+              "stand.event_module_pin")
+        for name,value in fields.items():
+            slot=specs[name]["slot"]; f=norm_fields[by_slot[slot]]; capture=captures[f["capture"]]
+            path=event["lineage"]["module/"+module["id"]+"/"+name]
+            _need(typed_module_value(slots[slot]["type"],value) and
+                  path["module_definition"]==definition["ref"] and path["capture"]==f["capture"] and
+                  path["operation"]==f["operation"] and path["path"]==capture_path(parser["codec"],capture["key"]),
+                  "stand.event_module_pin")
+
+
+def _json_ref(value):
+    return canonical_json(value).decode()
+
+
 class RuntimeStand:
     """An operator holds a local private root/lock for the duration of each command."""
     @classmethod
@@ -228,8 +291,11 @@ class RuntimeStand:
 
     def _evaluate(self,pin,raw,scope,source,observation_id):
         _need(scope==self.scope and source==self.source,"stand.scope")
-        return self.runtime.evaluate(self.bundles.artifact(pin),[
+        artifact=self.bundles.artifact(pin)
+        result=self.runtime.evaluate(artifact,[
             {"scope":scope,"source":source,"observation_id":observation_id,"raw":raw}])[0]
+        _verify_event_artifact(result,artifact)
+        return result
 
     def active_pin(self):
         try:

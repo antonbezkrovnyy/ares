@@ -1,6 +1,168 @@
 {
   "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
   "$defs": {
+    "module_definition": {
+      "additionalProperties": false,
+      "properties": {
+        "applicability": {
+          "additionalProperties": false,
+          "properties": {
+            "all_of": {
+              "items": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "op": {
+                        "const": "present"
+                      },
+                      "slot": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "slot",
+                      "op"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "op": {
+                        "const": "equals"
+                      },
+                      "slot": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "slot",
+                      "op",
+                      "value"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "maxItems": 32,
+              "type": "array"
+            }
+          },
+          "required": [
+            "all_of"
+          ],
+          "type": "object"
+        },
+        "description": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "slot": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "slot",
+              "required",
+              "description"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "format": {
+          "const": "ares.taxonomy.module/1.0.0"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "string",
+                  "integer",
+                  "timestamp"
+                ]
+              },
+              "unit": {
+                "enum": [
+                  null,
+                  "bytes"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "type",
+              "unit"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "version": {
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "id",
+        "version",
+        "description",
+        "slots",
+        "fields",
+        "applicability"
+      ],
+      "type": "object"
+    },
     "normalization": {
       "additionalProperties": false,
       "properties": {
@@ -346,116 +508,133 @@
       "type": "object"
     },
     "taxonomy": {
-      "additionalProperties": false,
-      "properties": {
-        "class_id": {
-          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-          "type": "string"
-        },
-        "class_version": {
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "type": "string"
-        },
-        "condition": {
+      "oneOf": [
+        {
           "additionalProperties": false,
           "properties": {
-            "equals": {
+            "class_id": {
               "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
               "type": "string"
             },
-            "field": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "field",
-            "equals"
-          ],
-          "type": "object"
-        },
-        "core": {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+            "class_version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
               "type": "string"
             },
-            "event_time": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
-            },
-            "object": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
-            },
-            "subject": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "event_time",
-            "action",
-            "subject",
-            "object"
-          ],
-          "type": "object"
-        },
-        "format": {
-          "const": "ares.taxonomy/1.0.0"
-        },
-        "id": {
-          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-          "type": "string"
-        },
-        "module": {
-          "additionalProperties": false,
-          "properties": {
-            "fields": {
-              "items": {
-                "additionalProperties": false,
-                "properties": {
-                  "field": {
-                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                    "type": "string"
-                  },
-                  "name": {
-                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                    "type": "string"
-                  },
-                  "required": {
-                    "type": "boolean"
-                  },
-                  "type": {
-                    "enum": [
-                      "string",
-                      "integer"
-                    ]
-                  },
-                  "unit": {
-                    "enum": [
-                      null,
-                      "bytes"
-                    ]
-                  }
+            "condition": {
+              "additionalProperties": false,
+              "properties": {
+                "equals": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
                 },
-                "required": [
-                  "name",
-                  "field",
-                  "type",
-                  "unit",
-                  "required"
-                ],
-                "type": "object"
+                "field": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
               },
-              "maxItems": 32,
-              "minItems": 1,
-              "type": "array"
+              "required": [
+                "field",
+                "equals"
+              ],
+              "type": "object"
+            },
+            "core": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "event_time": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "object": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "subject": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event_time",
+                "action",
+                "subject",
+                "object"
+              ],
+              "type": "object"
+            },
+            "format": {
+              "const": "ares.taxonomy/1.0.0"
             },
             "id": {
               "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
               "type": "string"
+            },
+            "module": {
+              "additionalProperties": false,
+              "properties": {
+                "fields": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "name": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "enum": [
+                          "string",
+                          "integer"
+                        ]
+                      },
+                      "unit": {
+                        "enum": [
+                          null,
+                          "bytes"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "field",
+                      "type",
+                      "unit",
+                      "required"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "id": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "version": {
+                  "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "version",
+                "fields"
+              ],
+              "type": "object"
+            },
+            "normalization": {
+              "$ref": "#/$defs/rule_ref"
             },
             "version": {
               "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
@@ -463,67 +642,243 @@
             }
           },
           "required": [
+            "format",
             "id",
             "version",
-            "fields"
+            "normalization",
+            "class_id",
+            "class_version",
+            "condition",
+            "core",
+            "module"
           ],
           "type": "object"
         },
-        "normalization": {
-          "$ref": "#/$defs/rule_ref"
-        },
-        "version": {
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "type": "string"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "class_id": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "class_version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "condition": {
+              "additionalProperties": false,
+              "properties": {
+                "equals": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "field": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "equals"
+              ],
+              "type": "object"
+            },
+            "core": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "event_time": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "object": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "subject": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event_time",
+                "action",
+                "subject",
+                "object"
+              ],
+              "type": "object"
+            },
+            "format": {
+              "const": "ares.taxonomy/1.1.0"
+            },
+            "id": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "modules": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "bindings": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "field": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        },
+                        "slot": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "slot",
+                        "field"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "module_ref": {
+                    "$ref": "#/$defs/rule_ref"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "module_ref",
+                  "required",
+                  "bindings"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "normalization": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "format",
+            "id",
+            "version",
+            "normalization",
+            "class_id",
+            "class_version",
+            "condition",
+            "core",
+            "modules"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "format",
-        "id",
-        "version",
-        "normalization",
-        "class_id",
-        "class_version",
-        "condition",
-        "core",
-        "module"
-      ],
-      "type": "object"
+      ]
     }
   },
   "$id": "urn:ares:f05:rules:1.0.0",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "properties": {
-    "normalizers": {
-      "items": {
-        "$ref": "#/$defs/normalization"
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "normalizers": {
+          "items": {
+            "$ref": "#/$defs/normalization"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "parsers": {
+          "items": {
+            "$ref": "#/$defs/parser"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "taxonomies": {
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/taxonomy"
+              },
+              {
+                "properties": {
+                  "format": {
+                    "const": "ares.taxonomy/1.0.0"
+                  }
+                }
+              }
+            ]
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
       },
-      "maxItems": 32,
-      "minItems": 1,
-      "type": "array"
+      "required": [
+        "parsers",
+        "normalizers",
+        "taxonomies"
+      ],
+      "type": "object"
     },
-    "parsers": {
-      "items": {
-        "$ref": "#/$defs/parser"
+    {
+      "additionalProperties": false,
+      "properties": {
+        "module_definitions": {
+          "items": {
+            "$ref": "#/$defs/module_definition"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "normalizers": {
+          "items": {
+            "$ref": "#/$defs/normalization"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "parsers": {
+          "items": {
+            "$ref": "#/$defs/parser"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "taxonomies": {
+          "items": {
+            "$ref": "#/$defs/taxonomy"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
       },
-      "maxItems": 32,
-      "minItems": 1,
-      "type": "array"
-    },
-    "taxonomies": {
-      "items": {
-        "$ref": "#/$defs/taxonomy"
-      },
-      "maxItems": 32,
-      "minItems": 1,
-      "type": "array"
+      "required": [
+        "parsers",
+        "normalizers",
+        "taxonomies",
+        "module_definitions"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "parsers",
-    "normalizers",
-    "taxonomies"
-  ],
-  "type": "object"
+  ]
 }

@@ -19,6 +19,10 @@ const MAX_FILE: u64 = 8 * 1024 * 1024;
 const VERSION: &str = "1.0.0";
 const TEMPLATE_EXTENSION: &str = "1.1.0";
 const NORMALIZATION_EXTENSION: &str = "1.1.0";
+const TAXONOMY_EXTENSION: &str = "1.1.0";
+const MODULE_OUTPUT_SCHEMA: &str = "1.1.0";
+const TAXONOMY_MULTI_FORMAT: &str = "ares.taxonomy/1.1.0";
+const MODULE_FORMAT: &str = "ares.taxonomy.module/1.0.0";
 const PARSER_PREVIEW: &str = "ares.ir.parser-preview/1.0.0";
 type Res<T> = Result<T, &'static str>;
 type Obj = BTreeMap<String, V>;
@@ -329,6 +333,33 @@ struct Module {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SemanticSlot { name: String, #[serde(rename = "type")] typ: String, unit: Option<String> }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefinitionField { name: String, slot: String, required: bool, description: String }
+#[derive(Debug, Deserialize)]
+#[serde(tag="op", rename_all="kebab-case", deny_unknown_fields)]
+enum ModulePredicate { Present{slot:String}, Equals{slot:String,value:V} }
+impl ModulePredicate {
+    fn slot(&self)->&str { match self { Self::Present{slot}|Self::Equals{slot,..}=>slot } }
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Applicability { all_of: Vec<ModulePredicate> }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleDefinition {
+    #[serde(rename="ref")] r: Ref,
+    description: String, slots: Vec<SemanticSlot>, fields: Vec<DefinitionField>, applicability: Applicability,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotBinding { slot:String, field:String }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleBinding { module_ref: Ref, required: bool, bindings: Vec<SlotBinding> }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Tax {
     #[serde(rename = "ref")]
     r: Ref,
@@ -337,7 +368,8 @@ struct Tax {
     class_version: String,
     condition: Condition,
     core: Core,
-    module: Module,
+    module: Option<Module>,
+    modules: Option<Vec<ModuleBinding>>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -345,6 +377,7 @@ struct Artifact {
     parsers: Vec<Parser>,
     normalizers: Vec<Norm>,
     taxonomies: Vec<Tax>,
+    module_definitions: Option<Vec<ModuleDefinition>>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -389,8 +422,6 @@ impl Bundle {
                     &m.ir_version,
                     &m.runtime_version,
                     &m.input_schema,
-                    &m.output_schema,
-                    &m.validator_version,
                 ]
                 .iter()
                 .all(|x| x.as_str() == VERSION),
@@ -419,21 +450,28 @@ impl Bundle {
             "bundle.digest",
         )?;
         let a: Artifact = decode(v["artifact"].clone())?;
+        let multi = a.taxonomies.iter().any(|t|t.modules.is_some());
+        check(multi == a.module_definitions.is_some() && multi == v["artifact"].get("module_definitions").is_some(), "module.definitions_presence")?;
         check(m.extensions == json!({"parser": parser_extension(&a.parsers),
             "normalization": if a.normalizers.iter().any(|n| n.fields.iter().any(|f| matches!(f.operation, Op::UintPort | Op::UintCount | Op::SyslogYearTimestamp))) { NORMALIZATION_EXTENSION } else { VERSION },
-            "taxonomy": VERSION}), "manifest.compatibility")?;
+            "taxonomy": if multi { TAXONOMY_EXTENSION } else { VERSION }}), "manifest.compatibility")?;
+        check(m.output_schema == if multi { MODULE_OUTPUT_SCHEMA } else { VERSION }, "manifest.output_schema")?;
+        check(m.validator_version == if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
         let mut rs = v["artifact"].clone();
-        for (arr, domain) in [
-            ("parsers", "parser"),
-            ("normalizers", "normalization"),
-            ("taxonomies", "taxonomy"),
-        ] {
+        let mut groups=vec![("parsers","parser"),("normalizers","normalization"),("taxonomies","taxonomy")];
+        if multi {groups.push(("module_definitions","taxonomy.module"));}
+        for (arr, domain) in groups {
             for r in rs[arr].as_array_mut().unwrap() {
                 let r = r.as_object_mut().unwrap();
                 if domain == "parser" { check_template_presence(r)?; }
                 let rr: Ref = decode(r.remove("ref").ok_or("rule.ref")?)?;
                 check(rr.valid(), "rule.ref")?;
-                r.insert("format".into(), json!(format!("ares.{domain}/1.0.0")));
+                let src_format = if domain=="taxonomy" {
+                    let legacy=r.get("module"); let current=r.get("modules");
+                    check(matches!((legacy,current),(Some(V::Object(_)),None)|(None,Some(V::Array(_)))),"taxonomy.module_shape")?;
+                    if current.is_some() {TAXONOMY_MULTI_FORMAT.to_owned()} else {"ares.taxonomy/1.0.0".to_owned()}
+                } else if domain=="taxonomy.module" { MODULE_FORMAT.to_owned() } else { format!("ares.{domain}/1.0.0") };
+                r.insert("format".into(), json!(src_format));
                 r.insert("id".into(), json!(rr.id));
                 r.insert("version".into(), json!(rr.version));
                 if domain == "normalization" {
@@ -444,9 +482,12 @@ impl Bundle {
                     }
                 }
                 if domain == "taxonomy" {
-                    for f in r.get("module").unwrap()["fields"].as_array().unwrap() {
-                        check(f.get("unit").is_some(), "rule.unit")?;
+                    if let Some(module)=r.get("module") {
+                        for f in module["fields"].as_array().unwrap() { check(f.get("unit").is_some(), "rule.unit")?; }
                     }
+                }
+                if domain=="taxonomy.module" {
+                    for slot in r.get("slots").unwrap().as_array().unwrap() {check(slot.get("unit").is_some(),"module.unit")?;}
                 }
                 check(digest(&json!(r)) == rr.digest, "rule.digest")?;
             }
@@ -514,9 +555,48 @@ fn validate_parser(p: &Parser) -> Res<()> {
             }, "parser.codec")?;
     Ok(())
 }
+fn sorted_unique<'a>(xs: impl Iterator<Item=&'a str>) -> bool {
+    let mut last:Option<&str>=None;
+    for x in xs { if last.is_some_and(|p|p>=x) {return false;} last=Some(x); }
+    true
+}
+fn description(s:&str)->bool {
+    !s.trim().is_empty() && s.chars().count()<=512 && s.chars().all(|c| c>=' ' && c!='\u{7f}')
+}
+fn slot_type(typ:&str,unit:Option<&str>)->bool {
+    match typ {"integer"=>unit.is_none()||unit==Some("bytes"),"string"|"timestamp"=>unit.is_none(),_=>false}
+}
+fn typed_module_value(typ:&str,value:&V)->bool {
+    match typ {
+        "integer"=>value.as_u64().is_some_and(|v|v<=MAX_INT),
+        "string"=>value.as_str().is_some_and(|s|!s.is_empty()),
+        "timestamp"=>value.as_str().is_some_and(|s|s.len()==20 && s.ends_with('Z') && STAMP.is_match(s)
+            && &s[0..4]!="0000" && &s[17..19]!="60" && DateTime::parse_from_rfc3339(s).is_ok()),
+        _=>false,
+    }
+}
+fn validate_module_definition(d:&ModuleDefinition)->Res<()> {
+    check(d.r.valid()&&description(&d.description)&&size(d.slots.len())&&size(d.fields.len())
+        && d.applicability.all_of.len()<=32 && sorted_unique(d.slots.iter().map(|s|s.name.as_str()))
+        && sorted_unique(d.fields.iter().map(|f|f.name.as_str()))
+        && sorted_unique(d.applicability.all_of.iter().map(|p|p.slot())),"module.shape")?;
+    check(d.slots.iter().all(|s|TOKEN.is_match(&s.name)&&slot_type(&s.typ,s.unit.as_deref())),"module.slot")?;
+    check(d.fields.iter().all(|f|TOKEN.is_match(&f.name)&&description(&f.description)&&d.slots.iter().any(|s|s.name==f.slot)),"module.field")?;
+    for pred in &d.applicability.all_of {
+        let slot=d.slots.iter().find(|s|s.name==pred.slot()).ok_or("module.predicate")?;
+        if let ModulePredicate::Equals{value,..}=pred {check(typed_module_value(&slot.typ,value),"module.predicate_type")?;}
+    }
+    Ok(())
+}
 impl Artifact {
     fn validate(&self) -> Res<()> {
         let (ps, ns, ts) = (&self.parsers, &self.normalizers, &self.taxonomies);
+        let defs=self.module_definitions.as_deref().unwrap_or(&[]);
+        let multi=ts.iter().any(|t|t.modules.is_some());
+        check(multi==self.module_definitions.is_some() && (!multi || size(defs.len())),"module.definitions_presence")?;
+        check(sorted_unique(defs.iter().map(|d|d.r.id.as_str())),"module.canonical_order")?;
+        for d in defs {validate_module_definition(d)?;}
+        let mut used_modules=BTreeSet::new();
         check(
             size(ps.len()) && size(ns.len()) && size(ts.len()),
             "rule.limit",
@@ -526,7 +606,8 @@ impl Artifact {
                 ps.iter()
                     .map(|p| p.r.id.as_str())
                     .chain(ns.iter().map(|n| n.r.id.as_str()))
-                    .chain(ts.iter().map(|t| t.r.id.as_str())),
+                    .chain(ts.iter().map(|t| t.r.id.as_str()))
+                    .chain(defs.iter().map(|d|d.r.id.as_str())),
             ),
             "rule.duplicate_id",
         )?;
@@ -583,12 +664,8 @@ impl Artifact {
                 .find(|n| n.r == t.normalization)
                 .ok_or("dependency.normalization")?;
             check(
-                TOKEN.is_match(&t.class_id)
-                    && VER.is_match(&t.class_version)
-                    && TOKEN.is_match(&t.module.id)
-                    && VER.is_match(&t.module.version)
-                    && size(t.module.fields.len())
-                    && unique(t.module.fields.iter().map(|f| f.name.as_str())),
+                TOKEN.is_match(&t.class_id) && VER.is_match(&t.class_version)
+                    && (t.module.is_some()!=t.modules.is_some()),
                 "taxonomy.shape",
             )?;
             let field = |s: &str| {
@@ -613,17 +690,29 @@ impl Artifact {
                 c.operation == Op::Enum && c.mapping.values().any(|v| v == &t.condition.equals),
                 "dependency.condition",
             )?;
-            for f in &t.module.fields {
-                let nf = field(&f.field)?;
-                check(
-                    TOKEN.is_match(&f.name)
-                        && matches!(f.typ.as_str(), "integer" | "string")
-                        && f.typ == nf.typ
-                        && f.unit == nf.unit,
-                    "dependency.type",
-                )?;
+            if let Some(module)=&t.module {
+                check(TOKEN.is_match(&module.id)&&VER.is_match(&module.version)&&size(module.fields.len())
+                    && unique(module.fields.iter().map(|f|f.name.as_str())),"taxonomy.shape")?;
+                for f in &module.fields {
+                    let nf=field(&f.field)?;
+                    check(TOKEN.is_match(&f.name)&&matches!(f.typ.as_str(),"integer"|"string")&&f.typ==nf.typ&&f.unit==nf.unit,"dependency.type")?;
+                }
+            } else if let Some(bindings)=&t.modules {
+                check(size(bindings.len())&&sorted_unique(bindings.iter().map(|b|b.module_ref.id.as_str())),"module.canonical_order")?;
+                let mut total_fields=0;
+                for b in bindings {
+                    let d=defs.iter().find(|m|m.r==b.module_ref).ok_or("dependency.module_definition")?;
+                    used_modules.insert(d.r.id.as_str()); total_fields+=d.fields.len();
+                    check(b.bindings.len()==d.slots.len()&&sorted_unique(b.bindings.iter().map(|x|x.slot.as_str())),"dependency.module_slots")?;
+                    for (slot,bind) in d.slots.iter().zip(&b.bindings) {
+                        let nf=field(&bind.field)?;
+                        check(slot.name==bind.slot && nf.typ==slot.typ&&nf.unit==slot.unit,"dependency.module_type")?;
+                    }
+                }
+                check(total_fields<=32,"module.field_limit")?;
             }
         }
+        check(used_modules==defs.iter().map(|d|d.r.id.as_str()).collect::<BTreeSet<_>>(),"dependency.module_unused")?;
         Ok(())
     }
 }
@@ -907,6 +996,71 @@ fn parser_preview(ps:&[Parser], x:&Input)->Res<V> {
         }
     })
 }
+#[derive(PartialEq,Eq)]
+enum Application { Applicable, NotApplicable, Unknown }
+fn application(d:&ModuleDefinition,b:&ModuleBinding,vals:&BTreeMap<&str,V>,diagnostics:&[String])->Application {
+    let mut unknown=false;
+    for p in &d.applicability.all_of {
+        let slot=d.slots.iter().find(|s|s.name==p.slot()).unwrap();
+        let field=&b.bindings.iter().find(|s|s.slot==p.slot()).unwrap().field;
+        let Some(v)=vals.get(field.as_str()) else {
+            if matches!(p,ModulePredicate::Present{..})&&diagnostics.contains(&format!("normalization.{field}.missing")) {return Application::NotApplicable;}
+            unknown=true; continue;
+        };
+        if !typed_module_value(&slot.typ,v) {unknown=true;continue;}
+        if let ModulePredicate::Equals{value,..}=p {if value!=v {return Application::NotApplicable;}}
+    }
+    if unknown {Application::Unknown} else {Application::Applicable}
+}
+fn module_path(id:&str,field:&str)->String {format!("module/{id}/{field}")}
+fn module_rows(t:&Tax,defs:&[ModuleDefinition],vals:&BTreeMap<&str,V>,lineage:&mut Map<String,V>,
+    l:impl Fn(&str)->V, diagnostics:&[String])->Res<Vec<V>> {
+    let mut rows=vec![];
+    for b in t.modules.as_ref().unwrap() {
+        let d=defs.iter().find(|m|m.r==b.module_ref).unwrap();
+        match application(d,b,vals,diagnostics) {
+            Application::Unknown=>return Err("taxonomy.module_applicability_unknown"),
+            Application::NotApplicable=>{if b.required {return Err("taxonomy.module_required_not_applicable");}continue;},
+            Application::Applicable=>{},
+        }
+        let mut fields=Map::new();
+        for f in &d.fields {
+            let slot=d.slots.iter().find(|s|s.name==f.slot).unwrap();
+            let field=&b.bindings.iter().find(|s|s.slot==f.slot).unwrap().field;
+            let Some(v)=vals.get(field.as_str()) else {if f.required {return Err("taxonomy.module_missing_capability");}continue;};
+            if !typed_module_value(&slot.typ,v) {return Err("taxonomy.module_missing_capability");}
+            fields.insert(f.name.clone(),v.clone());
+            let mut origin=l(field); origin["module_definition"]=json!(d.r);
+            lineage.insert(module_path(&d.r.id,&f.name),origin);
+        }
+        if fields.is_empty() {return Err("taxonomy.module_empty");}
+        rows.push(json!({"id":d.r.id,"version":d.r.version,"definition_ref":d.r,"fields":fields}));
+    }
+    Ok(rows)
+}
+fn semantic_lineage(event:&V)->Res<V> {
+    let mut paths:BTreeMap<String,Option<&V>>=BTreeMap::new();
+    for key in event["core"].as_object().ok_or("examples.lineage")?.keys() {paths.insert(format!("core.{key}"),None);}
+    for row in event["modules"].as_array().ok_or("examples.lineage")? {
+        let id=row["id"].as_str().ok_or("examples.lineage")?;
+        for f in row["fields"].as_object().ok_or("examples.lineage")?.keys() {
+            check(paths.insert(module_path(id,f),Some(&row["definition_ref"])).is_none(),"examples.lineage")?;
+        }
+    }
+    let lineage=event["lineage"].as_object().ok_or("examples.lineage")?;
+    check(lineage.len()==paths.len(),"examples.lineage")?;
+    let mut result=Map::new();
+    for (key,definition_ref) in paths {
+        let row=lineage.get(&key).ok_or("examples.lineage")?;
+        let mut keys=vec!["parser","capture","path","normalization","operation","taxonomy"];
+        if definition_ref.is_some(){keys.push("module_definition");}
+        check(shape(row,&keys)&&["parser","normalization","taxonomy"].iter().all(|k|row[*k]==event[*k]),"examples.lineage")?;
+        let mut projected=json!({"capture":row["capture"],"path":row["path"],"operation":row["operation"]});
+        if let Some(r)=definition_ref {check(row["module_definition"]==*r,"examples.lineage")?;projected["module_definition"]=r.clone();}
+        result.insert(key,projected);
+    }
+    Ok(json!(result))
+}
 impl Bundle {
     fn evaluate(&self,x:&Input)->Res<V> {
         let (p,caps,matched)=match parse_input(&self.a.parsers,x)? {Ok(m)=>m,Err(v)=>return Ok(v)};
@@ -959,10 +1113,7 @@ impl Bundle {
         } else {
             let t = ts[0];
             if t.core.pairs().iter().any(|(_, f)| !vals.contains_key(f))
-                || t.module
-                    .fields
-                    .iter()
-                    .any(|f| f.required && !vals.contains_key(f.field.as_str()))
+                || t.module.as_ref().is_some_and(|module|module.fields.iter().any(|f|f.required&&!vals.contains_key(f.field.as_str())))
             {
                 Some("taxonomy.missing_capability")
             } else {
@@ -976,7 +1127,6 @@ impl Bundle {
         let t = ts[0];
         let mut core = Map::new();
         let mut lineage = Map::new();
-        let mut modfields = Map::new();
         let l = |f: &str| {
             let mut v = line[f].clone();
             v["taxonomy"] = json!(t.r);
@@ -988,13 +1138,17 @@ impl Bundle {
             core.insert(k.into(), vals[f].clone());
             lineage.insert(format!("core.{k}"), l(f));
         }
-        for f in &t.module.fields {
-            if let Some(v) = vals.get(f.field.as_str()) {
-                modfields.insert(f.name.clone(), v.clone());
-                lineage.insert(format!("module.{}", f.name), l(&f.field));
+        let (schema_version,modules)=if let Some(module)=&t.module {
+            let mut modfields=Map::new();
+            for f in &module.fields {if let Some(v)=vals.get(f.field.as_str()) {modfields.insert(f.name.clone(),v.clone());lineage.insert(format!("module.{}",f.name),l(&f.field));}}
+            (VERSION,vec![json!({"id":module.id,"version":module.version,"fields":modfields})])
+        } else {
+            match module_rows(t,self.a.module_definitions.as_deref().unwrap(),&vals,&mut lineage,l,&diagnostics) {
+                Ok(rows)=>(MODULE_OUTPUT_SCHEMA,rows),
+                Err(reason)=>{diagnostics.push(reason.into());return Ok(result("taxonomy_error",&matched,&diagnostics,V::Null));}
             }
-        }
-        let event = json!({"scope":x.scope,"source":x.source,"observation_id":x.observation_id,"schema_version":self.m.output_schema,"rules_digest":self.m.rules_digest,"bundle_id":self.m.bundle_id,"parser":p.r,"capture_schema":p.capture_schema,"normalization":n.r,"taxonomy":t.r,"core":core,"class_version":t.class_version,"modules":[{"id":t.module.id,"version":t.module.version,"fields":modfields}],"lineage":lineage});
+        };
+        let event = json!({"scope":x.scope,"source":x.source,"observation_id":x.observation_id,"schema_version":schema_version,"rules_digest":self.m.rules_digest,"bundle_id":self.m.bundle_id,"parser":p.r,"capture_schema":p.capture_schema,"normalization":n.r,"taxonomy":t.r,"core":core,"class_version":t.class_version,"modules":modules,"lineage":lineage});
         Ok(result("complete", &matched, &diagnostics, event))
     }
     fn gate(&self, examples: V) -> Res<V> {
@@ -1014,6 +1168,8 @@ impl Bundle {
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
         let mut checks = vec![];
+        let mut module_coverage:BTreeMap<(String,String),BTreeSet<&str>>=BTreeMap::new();
+        for t in &self.a.taxonomies { if let Some(bindings)=&t.modules {for b in bindings {module_coverage.insert((t.r.id.clone(),b.module_ref.id.clone()),BTreeSet::new());}} }
         for ex in a {
             check(
                 shape(
@@ -1043,7 +1199,8 @@ impl Bundle {
             let complete = exp["outcome"] == "complete";
             check(
                 if complete {
-                    shape(exp, &["outcome", "diagnostics", "core", "modules"])
+                    if exp.get("lineage").is_some(){shape(exp,&["outcome","diagnostics","core","modules","lineage"])}
+                    else {shape(exp, &["outcome", "diagnostics", "core", "modules"])}
                 } else {
                     shape(exp, &["outcome", "diagnostics"])
                 },
@@ -1061,11 +1218,21 @@ impl Bundle {
             if r["outcome"] == "complete" {
                 actual["core"] = r["event"]["core"].clone();
                 actual["modules"] = r["event"]["modules"].clone();
+                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA {
+                    actual["lineage"]=semantic_lineage(&r["event"])?;
+                    if actual==*exp {
+                        let tax=r["event"]["taxonomy"]["id"].as_str().unwrap();
+                        for m in r["event"]["modules"].as_array().unwrap() {
+                            let id=m["id"].as_str().unwrap();
+                            module_coverage.get_mut(&(tax.to_owned(),id.to_owned())).ok_or("examples.module_coverage")?.insert(cat);
+                        }
+                    }
+                }
             }
             checks.push(json!({"id":id,"category":cat,"expected":exp,"actual":actual,"passed":actual==*exp}));
         }
         Ok(
-            json!({"format":"ares.ir.gate/1.0.0","bundle_id":self.m.bundle_id,"artifact_digest":self.m.artifact_digest,"examples_digest":self.m.examples_digest,"runtime_version":VERSION,"passed":categories.len()==3&&checks.iter().all(|c|c["passed"]==true),"checks":checks}),
+            json!({"format":"ares.ir.gate/1.0.0","bundle_id":self.m.bundle_id,"artifact_digest":self.m.artifact_digest,"examples_digest":self.m.examples_digest,"runtime_version":VERSION,"passed":categories.len()==3&&checks.iter().all(|c|c["passed"]==true)&&module_coverage.values().all(|c|c.contains("positive")&&c.contains("boundary")),"checks":checks}),
         )
     }
 }
@@ -1216,6 +1383,58 @@ mod tests {
         let mut x=input(&ex[0]); x.raw.push('\n'); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"unknown_format");
         let mut x=input(&ex[0]); x.raw=x.raw.replace("0xAbC","0x"); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"unknown_format");
         let mut x=input(&ex[0]); x.raw="a".repeat(MAX_INPUT+1); assert_eq!(parser_preview(&valid,&x).unwrap()["outcome"],"parser_error");
+    }
+    const MULTI_BUNDLE:&str=include_str!("../../schemas/f07/fixtures/multimodule-bundle.json");
+    const MULTI_EXAMPLES:&str=include_str!("../../schemas/f05/fixtures/multimodule-examples.json");
+    #[test]
+    fn independent_module_definitions_mixed_legacy_and_new_gate() {
+        let bundle=Bundle::load(fixture(MULTI_BUNDLE)).unwrap();
+        assert_eq!(bundle.m.output_schema,MODULE_OUTPUT_SCHEMA);
+        assert_eq!(bundle.m.extensions["taxonomy"],TAXONOMY_EXTENSION);
+        assert_eq!(bundle.a.module_definitions.as_ref().unwrap().len(),3);
+        let examples=fixture(MULTI_EXAMPLES);
+        let gate=bundle.gate(examples.clone()).unwrap(); assert_eq!(gate["passed"],true,"{gate}");
+        let mut first=V::Null;let mut second=V::Null;
+        for ex in examples.as_array().unwrap() {
+            let event=bundle.evaluate(&input(ex)).unwrap();
+            if ex["id"]=="document-read" {
+                assert_eq!(event["event"]["schema_version"],VERSION);
+                assert_eq!(event["event"]["modules"],ex["expected"]["modules"]);
+                assert!(event["event"]["lineage"].get("module.size").is_some());
+            }
+            if ex["id"]=="mm-a-1" {first=event.clone();}
+            if ex["id"]=="mm-b-1" {second=event.clone();}
+            if ex["id"]=="mm-a-4" {assert_eq!(event["outcome"],"complete");assert_eq!(event["event"]["modules"].as_array().unwrap().len(),2);}
+            if ex["id"]=="mm-a-8" {assert_eq!(event["outcome"],"taxonomy_error");assert!(event["diagnostics"].as_array().unwrap().contains(&json!("taxonomy.module_applicability_unknown")));}
+        }
+        for r in [&first,&second] {
+            let event=&r["event"];
+            assert_eq!(event["schema_version"],MODULE_OUTPUT_SCHEMA);
+            assert_ne!(event["modules"][0]["fields"]["value"],event["modules"][1]["fields"]["value"]);
+            assert_eq!(event["lineage"]["module/audit.actor/value"]["module_definition"],event["modules"][0]["definition_ref"]);
+            assert_eq!(event["lineage"]["module/audit.object/value"]["module_definition"],event["modules"][1]["definition_ref"]);
+        }
+        assert_eq!(first["event"]["modules"][0]["definition_ref"],second["event"]["modules"][0]["definition_ref"]);
+        assert_ne!(first["event"]["normalization"],second["event"]["normalization"]);
+        assert_ne!(module_path("a.b","c"),module_path("a","b.c"));
+    }
+    #[test]
+    fn multi_module_semantics_and_heldout_tamper_fails_closed() {
+        assert!(typed_module_value("integer",&json!(1)));assert!(!typed_module_value("integer",&json!(true)));
+        let valid=fixture(MULTI_BUNDLE);
+        let mut forged=valid.clone();forged["artifact"]["module_definitions"][0]["description"]=json!("forged");seal_artifact(&mut forged);
+        assert!(Bundle::load(forged).is_err());
+        let mut def=valid["artifact"]["module_definitions"][0].clone();
+        def["slots"][1]["type"]=json!("integer");def["applicability"]["all_of"][0]["value"]=json!(true);
+        let bad:ModuleDefinition=decode(def).unwrap();assert_eq!(validate_module_definition(&bad),Err("module.predicate_type"));
+        let mut examples=fixture(MULTI_EXAMPLES);
+        let row=examples.as_array_mut().unwrap().iter_mut().find(|e|e["id"]=="mm-a-1").unwrap();
+        row["expected"]["lineage"]["module/audit.actor/value"]["capture"]=json!("resource");
+        let mut altered=valid.clone();altered["manifest"]["examples_digest"]=json!(digest(&examples));seal_manifest(&mut altered);
+        assert_eq!(Bundle::load(altered).unwrap().gate(examples).unwrap()["passed"],false);
+        let mut examples=fixture(MULTI_EXAMPLES);examples.as_array_mut().unwrap().retain(|e|e["id"]!="mm-a-2");
+        let mut altered=valid;altered["manifest"]["examples_digest"]=json!(digest(&examples));seal_manifest(&mut altered);
+        assert_eq!(Bundle::load(altered).unwrap().gate(examples).unwrap()["passed"],false);
     }
     #[test]
     fn f01_canonical_vectors() {

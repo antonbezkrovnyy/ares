@@ -1,0 +1,737 @@
+{
+  "artifact": {
+    "module_definitions": [
+      {
+        "applicability": {
+          "all_of": [
+            {
+              "op": "equals",
+              "slot": "kind",
+              "value": "account"
+            }
+          ]
+        },
+        "description": "Independent synthetic semantic group audit.actor",
+        "fields": [
+          {
+            "description": "Semantic output value",
+            "name": "value",
+            "required": true,
+            "slot": "identity"
+          }
+        ],
+        "ref": {
+          "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+          "id": "audit.actor",
+          "version": "1.0.0"
+        },
+        "slots": [
+          {
+            "name": "identity",
+            "type": "string",
+            "unit": null
+          },
+          {
+            "name": "kind",
+            "type": "string",
+            "unit": null
+          }
+        ]
+      },
+      {
+        "applicability": {
+          "all_of": []
+        },
+        "description": "Independent synthetic semantic group audit.object",
+        "fields": [
+          {
+            "description": "Semantic output value",
+            "name": "value",
+            "required": true,
+            "slot": "identity"
+          }
+        ],
+        "ref": {
+          "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+          "id": "audit.object",
+          "version": "1.0.0"
+        },
+        "slots": [
+          {
+            "name": "identity",
+            "type": "string",
+            "unit": null
+          }
+        ]
+      },
+      {
+        "applicability": {
+          "all_of": [
+            {
+              "op": "equals",
+              "slot": "flag",
+              "value": "yes"
+            },
+            {
+              "op": "present",
+              "slot": "gate"
+            }
+          ]
+        },
+        "description": "Independent synthetic semantic group audit.optional",
+        "fields": [
+          {
+            "description": "Semantic output value",
+            "name": "value",
+            "required": true,
+            "slot": "payload"
+          }
+        ],
+        "ref": {
+          "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+          "id": "audit.optional",
+          "version": "1.0.0"
+        },
+        "slots": [
+          {
+            "name": "flag",
+            "type": "string",
+            "unit": null
+          },
+          {
+            "name": "gate",
+            "type": "string",
+            "unit": null
+          },
+          {
+            "name": "payload",
+            "type": "string",
+            "unit": null
+          }
+        ]
+      }
+    ],
+    "normalizers": [
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "timestamp",
+            "mapping": {},
+            "name": "event_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "user",
+            "mapping": {},
+            "name": "actor",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "op",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "object",
+            "mapping": {},
+            "name": "document",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "bytes",
+            "mapping": {},
+            "name": "size_bytes",
+            "operation": "uint-bytes",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "parser": {
+          "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+          "id": "synthetic.document.parser.kv",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+          "id": "synthetic.document.normalization.kv",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "time",
+            "mapping": {},
+            "name": "a_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "action",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "a_action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "actor",
+            "mapping": {},
+            "name": "a_actor",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "actor_kind",
+            "mapping": {},
+            "name": "a_actor_kind",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "resource",
+            "mapping": {},
+            "name": "a_resource",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "flag",
+            "mapping": {},
+            "name": "a_flag",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "gate",
+            "mapping": {},
+            "name": "a_gate",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "payload",
+            "mapping": {},
+            "name": "a_payload",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          }
+        ],
+        "parser": {
+          "digest": "c28a1654ccaaa9f98b739bfc7086c9d4ddcaa20d038db05932abff710c0da3a5",
+          "id": "mm.a.parser",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "4289803c5f1b7c9c0548cc622ca49f0eea02aa5fee26c6bb10ed95c8261ae888",
+          "id": "mm.a.norm",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "time",
+            "mapping": {},
+            "name": "b_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "action",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "b_action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "actor",
+            "mapping": {},
+            "name": "b_actor",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "actor_kind",
+            "mapping": {},
+            "name": "b_actor_kind",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "resource",
+            "mapping": {},
+            "name": "b_resource",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "flag",
+            "mapping": {},
+            "name": "b_flag",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "gate",
+            "mapping": {},
+            "name": "b_gate",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "payload",
+            "mapping": {},
+            "name": "b_payload",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          }
+        ],
+        "parser": {
+          "digest": "1636dae6289afabad618fe206f162f7c89e17160b21bc7de122111bc94335029",
+          "id": "mm.b.parser",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "c811dd4bcb84051cbf3fb0cc092ba19e3764485f4627d1383dcaa9b3984dff77",
+          "id": "mm.b.norm",
+          "version": "1.0.0"
+        }
+      }
+    ],
+    "parsers": [
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "timestamp",
+            "name": "timestamp",
+            "required": true
+          },
+          {
+            "key": "user",
+            "name": "user",
+            "required": false
+          },
+          {
+            "key": "op",
+            "name": "op",
+            "required": true
+          },
+          {
+            "key": "object",
+            "name": "object",
+            "required": true
+          },
+          {
+            "key": "bytes",
+            "name": "bytes",
+            "required": true
+          }
+        ],
+        "codec": "ordered-kv",
+        "discriminators": {},
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+          "id": "synthetic.document.parser.kv",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.audit"
+      },
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "time",
+            "name": "time",
+            "required": true
+          },
+          {
+            "key": "action",
+            "name": "action",
+            "required": true
+          },
+          {
+            "key": "actor",
+            "name": "actor",
+            "required": true
+          },
+          {
+            "key": "actor_kind",
+            "name": "actor_kind",
+            "required": false
+          },
+          {
+            "key": "resource",
+            "name": "resource",
+            "required": true
+          },
+          {
+            "key": "flag",
+            "name": "flag",
+            "required": false
+          },
+          {
+            "key": "gate",
+            "name": "gate",
+            "required": false
+          },
+          {
+            "key": "payload",
+            "name": "payload",
+            "required": false
+          }
+        ],
+        "codec": "json-object",
+        "discriminators": {
+          "kind": "record"
+        },
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "c28a1654ccaaa9f98b739bfc7086c9d4ddcaa20d038db05932abff710c0da3a5",
+          "id": "mm.a.parser",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.mm.a"
+      },
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "time",
+            "name": "time",
+            "required": true
+          },
+          {
+            "key": "action",
+            "name": "action",
+            "required": true
+          },
+          {
+            "key": "actor",
+            "name": "actor",
+            "required": true
+          },
+          {
+            "key": "actor_kind",
+            "name": "actor_kind",
+            "required": false
+          },
+          {
+            "key": "resource",
+            "name": "resource",
+            "required": true
+          },
+          {
+            "key": "flag",
+            "name": "flag",
+            "required": false
+          },
+          {
+            "key": "gate",
+            "name": "gate",
+            "required": false
+          },
+          {
+            "key": "payload",
+            "name": "payload",
+            "required": false
+          }
+        ],
+        "codec": "json-object",
+        "discriminators": {
+          "kind": "record"
+        },
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "1636dae6289afabad618fe206f162f7c89e17160b21bc7de122111bc94335029",
+          "id": "mm.b.parser",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.mm.b"
+      }
+    ],
+    "taxonomies": [
+      {
+        "class_id": "document.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "action"
+        },
+        "core": {
+          "action": "action",
+          "event_time": "event_time",
+          "object": "document",
+          "subject": "actor"
+        },
+        "module": {
+          "fields": [
+            {
+              "field": "size_bytes",
+              "name": "size",
+              "required": true,
+              "type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "id": "document",
+          "version": "1.0.0"
+        },
+        "normalization": {
+          "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+          "id": "synthetic.document.normalization.kv",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "24bd25a2f507a617937647a6266eb28ebf24f2fa5dc2f128246fb5e023dfd521",
+          "id": "synthetic.document.taxonomy.kv",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "class_id": "record.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "a_action"
+        },
+        "core": {
+          "action": "a_action",
+          "event_time": "a_time",
+          "object": "a_resource",
+          "subject": "a_actor"
+        },
+        "modules": [
+          {
+            "bindings": [
+              {
+                "field": "a_actor",
+                "slot": "identity"
+              },
+              {
+                "field": "a_actor_kind",
+                "slot": "kind"
+              }
+            ],
+            "module_ref": {
+              "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+              "id": "audit.actor",
+              "version": "1.0.0"
+            },
+            "required": true
+          },
+          {
+            "bindings": [
+              {
+                "field": "a_resource",
+                "slot": "identity"
+              }
+            ],
+            "module_ref": {
+              "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+              "id": "audit.object",
+              "version": "1.0.0"
+            },
+            "required": true
+          },
+          {
+            "bindings": [
+              {
+                "field": "a_flag",
+                "slot": "flag"
+              },
+              {
+                "field": "a_gate",
+                "slot": "gate"
+              },
+              {
+                "field": "a_payload",
+                "slot": "payload"
+              }
+            ],
+            "module_ref": {
+              "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+              "id": "audit.optional",
+              "version": "1.0.0"
+            },
+            "required": false
+          }
+        ],
+        "normalization": {
+          "digest": "4289803c5f1b7c9c0548cc622ca49f0eea02aa5fee26c6bb10ed95c8261ae888",
+          "id": "mm.a.norm",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "5f2d7d7250505e7ee44c9d0fce36665b55f88e8c73362a6c6ad929cda0e7cd7b",
+          "id": "mm.a.tax",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "class_id": "record.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "b_action"
+        },
+        "core": {
+          "action": "b_action",
+          "event_time": "b_time",
+          "object": "b_resource",
+          "subject": "b_actor"
+        },
+        "modules": [
+          {
+            "bindings": [
+              {
+                "field": "b_actor",
+                "slot": "identity"
+              },
+              {
+                "field": "b_actor_kind",
+                "slot": "kind"
+              }
+            ],
+            "module_ref": {
+              "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+              "id": "audit.actor",
+              "version": "1.0.0"
+            },
+            "required": true
+          },
+          {
+            "bindings": [
+              {
+                "field": "b_resource",
+                "slot": "identity"
+              }
+            ],
+            "module_ref": {
+              "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+              "id": "audit.object",
+              "version": "1.0.0"
+            },
+            "required": true
+          },
+          {
+            "bindings": [
+              {
+                "field": "b_flag",
+                "slot": "flag"
+              },
+              {
+                "field": "b_gate",
+                "slot": "gate"
+              },
+              {
+                "field": "b_payload",
+                "slot": "payload"
+              }
+            ],
+            "module_ref": {
+              "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+              "id": "audit.optional",
+              "version": "1.0.0"
+            },
+            "required": false
+          }
+        ],
+        "normalization": {
+          "digest": "c811dd4bcb84051cbf3fb0cc092ba19e3764485f4627d1383dcaa9b3984dff77",
+          "id": "mm.b.norm",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "9d5b91a4b27b8a5bad59ceae5f698d49f3165462adf02f4d09767dcdc28ad815",
+          "id": "mm.b.tax",
+          "version": "1.0.0"
+        }
+      }
+    ]
+  },
+  "manifest": {
+    "artifact_digest": "79433f5bbb5ad5de5ca276f5b944e709c1b898647a287adcf27a6162e0ac72e9",
+    "bundle_id": "91cf0bf0140c6e46dca58e63288694c08b7c0938a49259e81ae788e1bb6446ad",
+    "compiler_version": "1.0.0",
+    "examples_digest": "4c467a8ebc52afa56f3237618ac32a4d918276ea1449f718241c317616b22392",
+    "extensions": {
+      "normalization": "1.0.0",
+      "parser": "1.0.0",
+      "taxonomy": "1.1.0"
+    },
+    "format": "ares.ir.manifest/1.0.0",
+    "input_schema": "1.0.0",
+    "ir_version": "1.0.0",
+    "limits": {
+      "max_fields": 32,
+      "max_input_bytes": 4096,
+      "max_rules_per_domain": 32
+    },
+    "output_schema": "1.1.0",
+    "previous_bundle_id": null,
+    "rules_digest": "a82991457b0e091638aca591ba860a69b280862e5aef3c649d6b7338bd516951",
+    "runtime_version": "1.0.0",
+    "validation_digest": "9e31374190b344eab1fc3c9bc46e8b6b2eb607808f1c38c2b3543e900bfacb08",
+    "validator_version": "1.1.0"
+  }
+}

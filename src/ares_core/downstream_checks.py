@@ -9,6 +9,9 @@ from .domains import classify, normalize
 from .domains.rules import (TYPES, DomainError, RuleSet, normalization_shape, normalization_field_shape, parser_shape,
                             ref, require, taxonomy_shape, token, version)
 
+from .downstream_module_catalog import (attachments, check_module_catalog, expected_module_projection,
+                                        is_module_catalog, is_v11, slot_spec, RULE_FORMAT)
+
 DOMAINS = {"normalization": "parser", "taxonomy": "normalization"}
 CLASSES = {"positive", "negative", "boundary"}
 ROLES = ("event_time", "action", "subject", "object")
@@ -44,8 +47,10 @@ def catalog_visible_fields(owner, cat):
     if owner == "normalization":
         names = {f["name"] for f in cat["capabilities"]["fields"]}
     elif owner == "taxonomy":
-        names = ({f["name"] for f in cat["module"]["fields"]} |
-                 set(cat["class"]["roles"].values()) |
+        fields = ({spec["field"] for a, d in attachments(cat)
+                   for spec in slot_spec(a, d).values()} if is_v11(cat) else
+                  {f["name"] for f in cat["module"]["fields"]})
+        names = (fields | set(cat["class"]["roles"].values()) |
                  {cat["class"]["condition"]["field"]})
     else:
         raise DomainError("catalog.owner")
@@ -103,7 +108,7 @@ def candidate_diagnostics(owner, rule, upstream, cat, *, visible_fields=()):
                 elif f["operation"] in {"enum", "syslog-year-timestamp"} and pinned != f["operation"]:
                     add("candidate.dictionary", name)
         elif owner == "taxonomy":
-            cls, mod = cat["class"], cat["module"]
+            cls = cat["class"]
             if rule["class_id"] != cls["id"] or rule["class_version"] != cls["version"]:
                 add("candidate.class")
             if rule["condition"] != cls["condition"]:
@@ -111,6 +116,11 @@ def candidate_diagnostics(owner, rule, upstream, cat, *, visible_fields=()):
             for role in ROLES:
                 if rule["core"].get(role) != cls["roles"][role]:
                     add("candidate.roles", cls["roles"][role])
+            if is_v11(cat):
+                if rule.get("format") != RULE_FORMAT or rule.get("modules") != cls["modules"]:
+                    add("candidate.module")
+                return findings[:MAX_CANDIDATE_DIAGNOSTICS]
+            mod = cat["module"]
             actual_module = rule["module"]
             if actual_module["id"] != mod["id"] or actual_module["version"] != mod["version"]:
                 add("candidate.module")
@@ -190,6 +200,10 @@ def control_mismatch_codes(owner, actual, expected):
                 for name in maps(a, b):
                     if differ(a[name], b[name]):
                         codes.add("control.class" if name == "class" else "control.canonical_value")
+                if "modules" in actual or "modules" in expected:
+                    compare(actual, expected, "modules", "control.module")
+                    compare(actual, expected, "lineage", "control.provenance")
+                    return sorted(codes or {"control.projection_mismatch"})
                 a, b = actual.get("module"), expected.get("module")
                 if type(a) is not dict or type(b) is not dict:
                     codes.add("control.module")
@@ -235,6 +249,8 @@ def _fields(fields, columns, *, owner_operations=False):
 
 def check_catalog(owner, docs):
     """Pinned, owner-specific S08/S09 contracts. A search hit is never a contract."""
+    if owner == "taxonomy" and is_module_catalog(docs):
+        return check_module_catalog(docs)
     require(len(docs) == 2 and len({x["content"]["family"] for x in docs}) == 2, "catalog.invalid")
     cat = {x["content"]["family"]: deepcopy(x["content"]) for x in docs}
     if owner == "normalization":
@@ -285,10 +301,14 @@ def gaps(owner, upstream, cat):
                 missing.append({"kind": "capture.missing", "field": f["capture"]})
     else:
         available = {f["name"]: f for f in upstream["fields"]}
-        cls, mod = cat["class"], cat["module"]
+        cls = cat["class"]
         needs = [(field, "timestamp" if role == "event_time" else "string", None)
                  for role, field in cls["roles"].items()]
-        needs.extend((f["field"], f["type"], f["unit"]) for f in mod["fields"])
+        if is_v11(cat):
+            needs.extend((slot["field"], slot["type"], slot["unit"])
+                         for a, d in attachments(cat) for slot in slot_spec(a, d).values())
+        else:
+            needs.extend((f["field"], f["type"], f["unit"]) for f in cat["module"]["fields"])
         for field, typ, unit in needs:
             f = available.get(field)
             reason = ("field.missing" if f is None else
@@ -348,10 +368,16 @@ def candidate_view(owner, rule, upstream, parser, cat):
             elif f["operation"] in {"enum", "syslog-year-timestamp"}:
                 require(pinned == f["operation"], "candidate.dictionary")
         return _Stage(parser, rule)
-    cls, mod = cat["class"], cat["module"]
+    cls = cat["class"]
     require(rule["class_id"] == cls["id"] and rule["class_version"] == cls["version"]
             and rule["condition"] == cls["condition"], "candidate.class")
     require(rule["core"] == cls["roles"], "candidate.roles")
+    if is_v11(cat):
+        require(rule["format"] == RULE_FORMAT and rule["modules"] == cls["modules"],
+                "candidate.module")
+        return RuleSet([parser], [upstream], [rule], module_definitions=cat["module_definitions"])
+    require(rule["format"] != RULE_FORMAT, "candidate.module")
+    mod = cat["module"]
     require(rule["module"] == {"id": mod["id"], "version": mod["version"],
                                "fields": mod["fields"]}, "candidate.module")
     return RuleSet([parser], [upstream], [rule])
@@ -444,6 +470,27 @@ def projection(owner, view, rule, upstream, parser, obs):
         require(out["taxonomy"] == ref(rule), "candidate.lineage")
         sources = {"core." + role: src for role, src in rule["core"].items()}
         sources["core.class"] = rule["condition"]["field"]
+        if rule["format"] == RULE_FORMAT:
+            # Build the independent module oracle from native pinned artifacts.
+            # The owner catalog and RuleSet gate have already verified exact
+            # source bindings; never derive expectations from interpreter output.
+            catalog = {"class": {"modules": rule["modules"]},
+                       "module_definitions": view.to_dict()["module_definitions"]}
+            modules, module_sources = expected_module_projection(catalog, obs)
+            require(out["modules"] == modules, "candidate.module_projection")
+            require(set(out["lineage"]) == set(sources) | set(module_sources), "candidate.lineage")
+            for key, field in sources.items():
+                require(out["lineage"][key] == dict(obs["values"][field]["lineage"], taxonomy=ref(rule)),
+                        "candidate.lineage")
+            for key, (field, pin) in module_sources.items():
+                require(out["lineage"][key] == dict(obs["values"][field]["lineage"],
+                                                   taxonomy=ref(rule), module_definition=pin),
+                        "candidate.lineage")
+            lineage = {key: {k: v[k] for k in ("capture", "path", "operation", "module_definition") if k in v}
+                       for key, v in out["lineage"].items()}
+            result.update(core=out["core"], modules=modules, class_version=out["class_version"],
+                          sources={k: v["capture"] for k, v in out["lineage"].items()}, lineage=lineage)
+            return result
         sources.update({"module." + f["name"]: f["field"] for f in rule["module"]["fields"]
                         if f["field"] in obs["values"]})
         require(set(out["lineage"]) == set(sources), "candidate.lineage")
@@ -455,7 +502,7 @@ def projection(owner, view, rule, upstream, parser, obs):
     return result
 
 
-def check_samples(owner, training, frozen, upstream_ref, upstream, parser):
+def check_samples(owner, training, frozen, upstream_ref, upstream, parser, *, catalog=None):
     require(len(canonical_json([training, frozen])) <= 2 * 1024 * 1024, "research.size")
     _many(training, 16)
     _many(frozen, 128)
@@ -479,6 +526,8 @@ def check_samples(owner, training, frozen, upstream_ref, upstream, parser):
             _shape(expected, "outcome", "diagnostics")
         elif owner == "normalization":
             _shape(expected, "outcome", "diagnostics", "fields")
+        elif catalog is not None and is_v11(catalog):
+            _shape(expected, "outcome", "diagnostics", "core", "modules", "class_version", "sources", "lineage")
         else:
             _shape(expected, "outcome", "diagnostics", "core", "module", "class_version", "sources")
         require((row["category"] != "positive" or complete)

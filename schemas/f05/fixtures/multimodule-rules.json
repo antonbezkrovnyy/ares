@@ -1,0 +1,665 @@
+{
+  "module_definitions": [
+    {
+      "applicability": {
+        "all_of": [
+          {
+            "op": "equals",
+            "slot": "kind",
+            "value": "account"
+          }
+        ]
+      },
+      "description": "Independent synthetic semantic group audit.actor",
+      "fields": [
+        {
+          "description": "Semantic output value",
+          "name": "value",
+          "required": true,
+          "slot": "identity"
+        }
+      ],
+      "format": "ares.taxonomy.module/1.0.0",
+      "id": "audit.actor",
+      "slots": [
+        {
+          "name": "identity",
+          "type": "string",
+          "unit": null
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "unit": null
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "applicability": {
+        "all_of": []
+      },
+      "description": "Independent synthetic semantic group audit.object",
+      "fields": [
+        {
+          "description": "Semantic output value",
+          "name": "value",
+          "required": true,
+          "slot": "identity"
+        }
+      ],
+      "format": "ares.taxonomy.module/1.0.0",
+      "id": "audit.object",
+      "slots": [
+        {
+          "name": "identity",
+          "type": "string",
+          "unit": null
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "applicability": {
+        "all_of": [
+          {
+            "op": "equals",
+            "slot": "flag",
+            "value": "yes"
+          },
+          {
+            "op": "present",
+            "slot": "gate"
+          }
+        ]
+      },
+      "description": "Independent synthetic semantic group audit.optional",
+      "fields": [
+        {
+          "description": "Semantic output value",
+          "name": "value",
+          "required": true,
+          "slot": "payload"
+        }
+      ],
+      "format": "ares.taxonomy.module/1.0.0",
+      "id": "audit.optional",
+      "slots": [
+        {
+          "name": "flag",
+          "type": "string",
+          "unit": null
+        },
+        {
+          "name": "gate",
+          "type": "string",
+          "unit": null
+        },
+        {
+          "name": "payload",
+          "type": "string",
+          "unit": null
+        }
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "normalizers": [
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "timestamp",
+          "mapping": {},
+          "name": "event_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "user",
+          "mapping": {},
+          "name": "actor",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "op",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "object",
+          "mapping": {},
+          "name": "document",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "bytes",
+          "mapping": {},
+          "name": "size_bytes",
+          "operation": "uint-bytes",
+          "required": true,
+          "unit": "bytes"
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "synthetic.document.normalization.kv",
+      "parser": {
+        "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+        "id": "synthetic.document.parser.kv",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "time",
+          "mapping": {},
+          "name": "a_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "action",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "a_action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "actor",
+          "mapping": {},
+          "name": "a_actor",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "actor_kind",
+          "mapping": {},
+          "name": "a_actor_kind",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "resource",
+          "mapping": {},
+          "name": "a_resource",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "flag",
+          "mapping": {},
+          "name": "a_flag",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "gate",
+          "mapping": {},
+          "name": "a_gate",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "payload",
+          "mapping": {},
+          "name": "a_payload",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "mm.a.norm",
+      "parser": {
+        "digest": "c28a1654ccaaa9f98b739bfc7086c9d4ddcaa20d038db05932abff710c0da3a5",
+        "id": "mm.a.parser",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "time",
+          "mapping": {},
+          "name": "b_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "action",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "b_action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "actor",
+          "mapping": {},
+          "name": "b_actor",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "actor_kind",
+          "mapping": {},
+          "name": "b_actor_kind",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "resource",
+          "mapping": {},
+          "name": "b_resource",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "flag",
+          "mapping": {},
+          "name": "b_flag",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "gate",
+          "mapping": {},
+          "name": "b_gate",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "payload",
+          "mapping": {},
+          "name": "b_payload",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "mm.b.norm",
+      "parser": {
+        "digest": "1636dae6289afabad618fe206f162f7c89e17160b21bc7de122111bc94335029",
+        "id": "mm.b.parser",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "parsers": [
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "timestamp",
+          "name": "timestamp",
+          "required": true
+        },
+        {
+          "key": "user",
+          "name": "user",
+          "required": false
+        },
+        {
+          "key": "op",
+          "name": "op",
+          "required": true
+        },
+        {
+          "key": "object",
+          "name": "object",
+          "required": true
+        },
+        {
+          "key": "bytes",
+          "name": "bytes",
+          "required": true
+        }
+      ],
+      "codec": "ordered-kv",
+      "discriminators": {},
+      "format": "ares.parser/1.0.0",
+      "id": "synthetic.document.parser.kv",
+      "max_bytes": 4096,
+      "source": "synthetic.audit",
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "time",
+          "name": "time",
+          "required": true
+        },
+        {
+          "key": "action",
+          "name": "action",
+          "required": true
+        },
+        {
+          "key": "actor",
+          "name": "actor",
+          "required": true
+        },
+        {
+          "key": "actor_kind",
+          "name": "actor_kind",
+          "required": false
+        },
+        {
+          "key": "resource",
+          "name": "resource",
+          "required": true
+        },
+        {
+          "key": "flag",
+          "name": "flag",
+          "required": false
+        },
+        {
+          "key": "gate",
+          "name": "gate",
+          "required": false
+        },
+        {
+          "key": "payload",
+          "name": "payload",
+          "required": false
+        }
+      ],
+      "codec": "json-object",
+      "discriminators": {
+        "kind": "record"
+      },
+      "format": "ares.parser/1.0.0",
+      "id": "mm.a.parser",
+      "max_bytes": 4096,
+      "source": "synthetic.mm.a",
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "time",
+          "name": "time",
+          "required": true
+        },
+        {
+          "key": "action",
+          "name": "action",
+          "required": true
+        },
+        {
+          "key": "actor",
+          "name": "actor",
+          "required": true
+        },
+        {
+          "key": "actor_kind",
+          "name": "actor_kind",
+          "required": false
+        },
+        {
+          "key": "resource",
+          "name": "resource",
+          "required": true
+        },
+        {
+          "key": "flag",
+          "name": "flag",
+          "required": false
+        },
+        {
+          "key": "gate",
+          "name": "gate",
+          "required": false
+        },
+        {
+          "key": "payload",
+          "name": "payload",
+          "required": false
+        }
+      ],
+      "codec": "json-object",
+      "discriminators": {
+        "kind": "record"
+      },
+      "format": "ares.parser/1.0.0",
+      "id": "mm.b.parser",
+      "max_bytes": 4096,
+      "source": "synthetic.mm.b",
+      "version": "1.0.0"
+    }
+  ],
+  "taxonomies": [
+    {
+      "class_id": "document.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "action"
+      },
+      "core": {
+        "action": "action",
+        "event_time": "event_time",
+        "object": "document",
+        "subject": "actor"
+      },
+      "format": "ares.taxonomy/1.0.0",
+      "id": "synthetic.document.taxonomy.kv",
+      "module": {
+        "fields": [
+          {
+            "field": "size_bytes",
+            "name": "size",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "id": "document",
+        "version": "1.0.0"
+      },
+      "normalization": {
+        "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+        "id": "synthetic.document.normalization.kv",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "class_id": "record.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "a_action"
+      },
+      "core": {
+        "action": "a_action",
+        "event_time": "a_time",
+        "object": "a_resource",
+        "subject": "a_actor"
+      },
+      "format": "ares.taxonomy/1.1.0",
+      "id": "mm.a.tax",
+      "modules": [
+        {
+          "bindings": [
+            {
+              "field": "a_actor",
+              "slot": "identity"
+            },
+            {
+              "field": "a_actor_kind",
+              "slot": "kind"
+            }
+          ],
+          "module_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "required": true
+        },
+        {
+          "bindings": [
+            {
+              "field": "a_resource",
+              "slot": "identity"
+            }
+          ],
+          "module_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "required": true
+        },
+        {
+          "bindings": [
+            {
+              "field": "a_flag",
+              "slot": "flag"
+            },
+            {
+              "field": "a_gate",
+              "slot": "gate"
+            },
+            {
+              "field": "a_payload",
+              "slot": "payload"
+            }
+          ],
+          "module_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "required": false
+        }
+      ],
+      "normalization": {
+        "digest": "4289803c5f1b7c9c0548cc622ca49f0eea02aa5fee26c6bb10ed95c8261ae888",
+        "id": "mm.a.norm",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "class_id": "record.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "b_action"
+      },
+      "core": {
+        "action": "b_action",
+        "event_time": "b_time",
+        "object": "b_resource",
+        "subject": "b_actor"
+      },
+      "format": "ares.taxonomy/1.1.0",
+      "id": "mm.b.tax",
+      "modules": [
+        {
+          "bindings": [
+            {
+              "field": "b_actor",
+              "slot": "identity"
+            },
+            {
+              "field": "b_actor_kind",
+              "slot": "kind"
+            }
+          ],
+          "module_ref": {
+            "digest": "a96d92a900a3a490b7871c62630a2604c5f883cefd8bef2e8e37a955a4d811b5",
+            "id": "audit.actor",
+            "version": "1.0.0"
+          },
+          "required": true
+        },
+        {
+          "bindings": [
+            {
+              "field": "b_resource",
+              "slot": "identity"
+            }
+          ],
+          "module_ref": {
+            "digest": "46669ef3fa63656a87e3d01337175a6328afae0b10cc0d36fcb790c22b96ce13",
+            "id": "audit.object",
+            "version": "1.0.0"
+          },
+          "required": true
+        },
+        {
+          "bindings": [
+            {
+              "field": "b_flag",
+              "slot": "flag"
+            },
+            {
+              "field": "b_gate",
+              "slot": "gate"
+            },
+            {
+              "field": "b_payload",
+              "slot": "payload"
+            }
+          ],
+          "module_ref": {
+            "digest": "310847404768049bec72e1f220785d5d1e1934718bfd2952bd088d00398d6480",
+            "id": "audit.optional",
+            "version": "1.0.0"
+          },
+          "required": false
+        }
+      ],
+      "normalization": {
+        "digest": "c811dd4bcb84051cbf3fb0cc092ba19e3764485f4627d1383dcaa9b3984dff77",
+        "id": "mm.b.norm",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ]
+}

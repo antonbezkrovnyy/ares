@@ -13,6 +13,7 @@ from .domains.pipeline import _transform
 from .domains.rules import DomainError, TYPES
 from .downstream_checks import (ROLES, candidate_view, native_candidate, projection, gaps)
 from .engine_types import NoEffect
+from .downstream_module_catalog import attachments, applicability, is_v11, slot_spec, slot_state
 
 
 def _enum(*values):
@@ -129,16 +130,36 @@ def _kind_rows(owner, kind, up, cat):
                          semantic_contract="enum", field=enum["field"], entry_count=len(enum["mapping"]))]
     else:
         fields = {f["name"]: f for f in up["fields"]}
-        cls, mod = cat["class"], cat["module"]
+        cls = cat["class"]
         def matches(field, typ, unit):
             f = fields.get(field)
             return f is not None and TYPES[f["operation"]] == typ and f["unit"] == unit
         roles = [_row(role, matches(cls["roles"][role], "timestamp" if role == "event_time" else "string", None),
                       field=cls["roles"][role], class_id=cls["id"], class_version=cls["version"])
                  for role in ROLES]
-        module_fields = [_row(f["name"], matches(f["field"], f["type"], f["unit"]),
-                              spec=deepcopy(f), module_id=mod["id"], module_version=mod["version"])
-                         for f in sorted(mod["fields"], key=lambda f: f["name"])]
+        if is_v11(cat):
+            module_rows, module_fields = [], []
+            for a, d in attachments(cat):
+                specs = slot_spec(a, d)
+                module_rows.append(_row(d["id"], all(matches(v["field"], v["type"], v["unit"])
+                                                      for v in specs.values()),
+                                        module_id=d["id"], module_version=d["version"],
+                                        field_count=len(d["fields"]), definition=deepcopy(d),
+                                        attachment=deepcopy(a)))
+                for f in d["fields"]:
+                    v = specs[f["slot"]]
+                    module_fields.append(_row("module/" + d["id"] + "/" + f["name"],
+                                              matches(v["field"], v["type"], v["unit"]),
+                                              spec=deepcopy(f), slot=deepcopy(v),
+                                              module_id=d["id"], module_version=d["version"],
+                                              module_ref=deepcopy(a["module_ref"])))
+        else:
+            mod = cat["module"]
+            module_fields = [_row(f["name"], matches(f["field"], f["type"], f["unit"]),
+                                  spec=deepcopy(f), module_id=mod["id"], module_version=mod["version"])
+                             for f in sorted(mod["fields"], key=lambda f: f["name"])]
+            module_rows = [_row(mod["id"], all(f["available"] for f in module_fields if f["spec"]["required"]),
+                                module_id=mod["id"], module_version=mod["version"], field_count=len(module_fields))]
         condition = cls["condition"]
         f = fields.get(condition["field"])
         condition_available = (f is not None and f["operation"] == "enum" and
@@ -154,14 +175,18 @@ def _kind_rows(owner, kind, up, cat):
         if kind == "role":
             return roles
         if kind == "module":
-            return [_row(mod["id"], all(f["available"] for f in module_fields if f["spec"]["required"]),
-                         module_id=mod["id"], module_version=mod["version"], field_count=len(module_fields))]
+            return module_rows
         if kind == "module_field":
             return module_fields
         if kind == "source":
             return [_row(up["id"], True, version=up["version"], parser=deepcopy(up["parser"]),
                          capture_schema=up["capture_schema"], field_count=len(fields))]
         if kind == "profile":
+            if is_v11(cat):
+                return [_row("class", condition_available and all(r["available"] for r in roles),
+                             class_id=cls["id"], class_version=cls["version"]),
+                        *[_row("module/" + r["module_id"], r["available"], module_id=r["module_id"],
+                               module_version=r["module_version"]) for r in module_rows]]
             return [_row("class", condition_available and all(r["available"] for r in roles),
                          class_id=cls["id"], class_version=cls["version"]),
                     _row("module", all(f["available"] for f in module_fields if f["spec"]["required"]),
@@ -178,15 +203,11 @@ def _compatible(field, enum, op):
 
 
 def assess_case(owner, stage, up, cat):
-    """Candidate-independent assessment of an actual authorized teaching row.
-
-    Registered interface capability is not evidence that this observation
-    contains a usable value. Only exact owner-pinned transformations/dictionary
-    mappings are evaluated here; no guessed semantics or held-out answers.
-    """
+    """Candidate-independent assessment of authorized teaching evidence."""
     structural = gaps(owner, up, cat)
     blockers = {"interface.required_capability_missing"} if structural else set()
     rows, condition, condition_state = [], True, None
+    module_status = None
     if owner == "normalization":
         caps=sorted(cat["capabilities"]["fields"],key=lambda f:f["name"])
         enum=cat["enum"]
@@ -220,10 +241,46 @@ def assess_case(owner, stage, up, cat):
                 blockers.add(row["diagnostic_code"])
             rows.append(row)
     else:
-        cls, mod = cat["class"], cat["module"]
+        cls = cat["class"]
         source_fields={f["name"]:f for f in up["fields"]}
         needs = {"core." + k: {"input": v, "required": True} for k, v in cls["roles"].items()}
-        needs.update({"module." + f["name"]: {"input": f["field"], "required": f["required"]} for f in mod["fields"]})
+        if is_v11(cat):
+            module_status = []
+            for a, d in attachments(cat):
+                specs = slot_spec(a, d)
+                states = {slot: slot_state(stage, v["field"]) for slot, v in specs.items()}
+                app = applicability(d, states)
+                state = "applicable" if app is True else "not_applicable" if app is False else "unknown"
+                module_status.append({"module_ref": a["module_ref"], "required": a["required"], "applicability": state})
+                if app is False and not a["required"]:
+                    continue
+                if app is not True:
+                    reason = "observation.required_value_missing" if app is False else "observation.condition_value_missing"
+                    if app is None:
+                        predicate_fields = [specs[p["slot"]]["field"] for p in d["applicability"]["all_of"]
+                                            if states[p["slot"]]["state"] == "invalid"]
+                        if any("normalization." + f + ".unknown_enum" in stage["diagnostics"] for f in predicate_fields):
+                            reason = "observation.unknown_enum"
+                        elif predicate_fields:
+                            reason = "observation.invalid_value"
+                    blockers.add(reason)
+                    rows.append({"name":"module/" + d["id"] + "/@applicability", "input":None,
+                                 "state":"missing", "required":True, "registered":True,
+                                 "diagnostic_code":reason, "value_status":"unknown_enum" if reason == "observation.unknown_enum" else state})
+                    continue
+                for f in d["fields"]:
+                    needs["module/" + d["id"] + "/" + f["name"]] = {
+                        "input": specs[f["slot"]]["field"], "required": f["required"]}
+                if (not any(f["required"] for f in d["fields"]) and
+                    not any(states[f["slot"]]["state"] == "present" for f in d["fields"])):
+                    reason = "observation.required_value_missing"
+                    blockers.add(reason)
+                    rows.append({"name":"module/" + d["id"] + "/@nonempty", "input":None,
+                                 "state":"missing", "required":True, "registered":True,
+                                 "diagnostic_code":reason})
+        else:
+            needs.update({"module." + f["name"]: {"input": f["field"], "required": f["required"]}
+                          for f in cat["module"]["fields"]})
         for name,spec in sorted(needs.items()):
             field=spec["input"]
             registered=field in source_fields
@@ -275,7 +332,10 @@ def assess_case(owner, stage, up, cat):
     material={"availability_scope":"actual_teaching_sample","inputs":rows,"interface_gaps":structural,
               "class_condition_met":condition if owner=="taxonomy" else None,
               "condition_state":condition_state,"guidance":guidance,"blockers":sorted(blockers)}
+    if module_status is not None:
+        material["module_applicability"] = module_status
     return data,material
+
 
 
 def inspect_tool(domain, call, descriptor, up, p, cat, args, tool):
@@ -287,7 +347,7 @@ has just re-read all exact resources and may choose to withhold all projections.
     owner = domain.owner
     if tool not in {t[0] for t in inspection_tools(owner)}:
         return None
-    refs = tuple(domain.task_inputs[:3])
+    refs = tuple(domain.task_inputs[:-1])
     if tool in ("catalog_find", "catalog_get"):
         rows = _kind_rows(owner, args["kind"], up, cat)
         if len(rows) > 32:

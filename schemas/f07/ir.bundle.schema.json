@@ -1,6 +1,158 @@
 {
   "$comment": "Structural only. validate_bundle additionally verifies exact digests, closure, canonical and resource constraints.",
   "$defs": {
+    "module_definition": {
+      "additionalProperties": false,
+      "properties": {
+        "applicability": {
+          "additionalProperties": false,
+          "properties": {
+            "all_of": {
+              "items": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "op": {
+                        "const": "present"
+                      },
+                      "slot": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "slot",
+                      "op"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "op": {
+                        "const": "equals"
+                      },
+                      "slot": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "value": {
+                        "anyOf": [
+                          {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "slot",
+                      "op",
+                      "value"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "maxItems": 32,
+              "type": "array"
+            }
+          },
+          "required": [
+            "all_of"
+          ],
+          "type": "object"
+        },
+        "description": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "slot": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "slot",
+              "required",
+              "description"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "ref": {
+          "$ref": "#/$defs/rule_ref"
+        },
+        "slots": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "string",
+                  "integer",
+                  "timestamp"
+                ]
+              },
+              "unit": {
+                "enum": [
+                  null,
+                  "bytes"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "type",
+              "unit"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "description",
+        "slots",
+        "fields",
+        "applicability",
+        "ref"
+      ],
+      "type": "object"
+    },
     "normalization": {
       "additionalProperties": false,
       "properties": {
@@ -435,99 +587,237 @@
       "type": "object"
     },
     "taxonomy": {
-      "additionalProperties": false,
-      "properties": {
-        "class_id": {
-          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-          "type": "string"
-        },
-        "class_version": {
-          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-          "type": "string"
-        },
-        "condition": {
+      "oneOf": [
+        {
           "additionalProperties": false,
           "properties": {
-            "equals": {
+            "class_id": {
               "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
               "type": "string"
             },
-            "field": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+            "class_version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
               "type": "string"
+            },
+            "condition": {
+              "additionalProperties": false,
+              "properties": {
+                "equals": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "field": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "equals"
+              ],
+              "type": "object"
+            },
+            "core": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "event_time": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "object": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "subject": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event_time",
+                "action",
+                "subject",
+                "object"
+              ],
+              "type": "object"
+            },
+            "module": {
+              "additionalProperties": false,
+              "properties": {
+                "fields": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "name": {
+                        "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "enum": [
+                          "string",
+                          "integer"
+                        ]
+                      },
+                      "unit": {
+                        "enum": [
+                          null,
+                          "bytes"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "field",
+                      "type",
+                      "unit",
+                      "required"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "id": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "version": {
+                  "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "version",
+                "fields"
+              ],
+              "type": "object"
+            },
+            "normalization": {
+              "$ref": "#/$defs/rule_ref"
+            },
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
             }
           },
           "required": [
-            "field",
-            "equals"
+            "normalization",
+            "class_id",
+            "class_version",
+            "condition",
+            "core",
+            "module",
+            "ref"
           ],
           "type": "object"
         },
-        "core": {
+        {
           "additionalProperties": false,
           "properties": {
-            "action": {
+            "class_id": {
               "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
               "type": "string"
             },
-            "event_time": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+            "class_version": {
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
               "type": "string"
             },
-            "object": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
+            "condition": {
+              "additionalProperties": false,
+              "properties": {
+                "equals": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "field": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "equals"
+              ],
+              "type": "object"
             },
-            "subject": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "event_time",
-            "action",
-            "subject",
-            "object"
-          ],
-          "type": "object"
-        },
-        "module": {
-          "additionalProperties": false,
-          "properties": {
-            "fields": {
+            "core": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "event_time": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "object": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "subject": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "event_time",
+                "action",
+                "subject",
+                "object"
+              ],
+              "type": "object"
+            },
+            "modules": {
               "items": {
                 "additionalProperties": false,
                 "properties": {
-                  "field": {
-                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                    "type": "string"
+                  "bindings": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "field": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        },
+                        "slot": {
+                          "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "slot",
+                        "field"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array"
                   },
-                  "name": {
-                    "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-                    "type": "string"
+                  "module_ref": {
+                    "$ref": "#/$defs/rule_ref"
                   },
                   "required": {
                     "type": "boolean"
-                  },
-                  "type": {
-                    "enum": [
-                      "string",
-                      "integer"
-                    ]
-                  },
-                  "unit": {
-                    "enum": [
-                      null,
-                      "bytes"
-                    ]
                   }
                 },
                 "required": [
-                  "name",
-                  "field",
-                  "type",
-                  "unit",
-                  "required"
+                  "module_ref",
+                  "required",
+                  "bindings"
                 ],
                 "type": "object"
               },
@@ -535,39 +825,25 @@
               "minItems": 1,
               "type": "array"
             },
-            "id": {
-              "pattern": "^[a-z][a-z0-9_.-]{0,95}$",
-              "type": "string"
+            "normalization": {
+              "$ref": "#/$defs/rule_ref"
             },
-            "version": {
-              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-              "type": "string"
+            "ref": {
+              "$ref": "#/$defs/rule_ref"
             }
           },
           "required": [
-            "id",
-            "version",
-            "fields"
+            "normalization",
+            "class_id",
+            "class_version",
+            "condition",
+            "core",
+            "modules",
+            "ref"
           ],
           "type": "object"
-        },
-        "normalization": {
-          "$ref": "#/$defs/rule_ref"
-        },
-        "ref": {
-          "$ref": "#/$defs/rule_ref"
         }
-      },
-      "required": [
-        "normalization",
-        "class_id",
-        "class_version",
-        "condition",
-        "core",
-        "module",
-        "ref"
-      ],
-      "type": "object"
+      ]
     }
   },
   "$id": "https://ares.local/schemas/f07/ir.bundle.schema.json",
@@ -575,39 +851,87 @@
   "additionalProperties": false,
   "properties": {
     "artifact": {
-      "additionalProperties": false,
-      "properties": {
-        "normalizers": {
-          "items": {
-            "$ref": "#/$defs/normalization"
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "normalizers": {
+              "items": {
+                "$ref": "#/$defs/normalization"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "parsers": {
+              "items": {
+                "$ref": "#/$defs/parser"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "taxonomies": {
+              "items": {
+                "$ref": "#/$defs/taxonomy"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            }
           },
-          "maxItems": 32,
-          "minItems": 1,
-          "type": "array"
+          "required": [
+            "parsers",
+            "normalizers",
+            "taxonomies"
+          ],
+          "type": "object"
         },
-        "parsers": {
-          "items": {
-            "$ref": "#/$defs/parser"
+        {
+          "additionalProperties": false,
+          "properties": {
+            "module_definitions": {
+              "items": {
+                "$ref": "#/$defs/module_definition"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "normalizers": {
+              "items": {
+                "$ref": "#/$defs/normalization"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "parsers": {
+              "items": {
+                "$ref": "#/$defs/parser"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "taxonomies": {
+              "items": {
+                "$ref": "#/$defs/taxonomy"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            }
           },
-          "maxItems": 32,
-          "minItems": 1,
-          "type": "array"
-        },
-        "taxonomies": {
-          "items": {
-            "$ref": "#/$defs/taxonomy"
-          },
-          "maxItems": 32,
-          "minItems": 1,
-          "type": "array"
+          "required": [
+            "parsers",
+            "normalizers",
+            "taxonomies",
+            "module_definitions"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "parsers",
-        "normalizers",
-        "taxonomies"
-      ],
-      "type": "object"
+      ]
     },
     "manifest": {
       "additionalProperties": false,
@@ -635,9 +959,19 @@
               "taxonomy": "1.0.0"
             },
             {
+              "normalization": "1.0.0",
+              "parser": "1.0.0",
+              "taxonomy": "1.1.0"
+            },
+            {
               "normalization": "1.1.0",
               "parser": "1.0.0",
               "taxonomy": "1.0.0"
+            },
+            {
+              "normalization": "1.1.0",
+              "parser": "1.0.0",
+              "taxonomy": "1.1.0"
             },
             {
               "normalization": "1.0.0",
@@ -645,9 +979,19 @@
               "taxonomy": "1.0.0"
             },
             {
+              "normalization": "1.0.0",
+              "parser": "1.1.0",
+              "taxonomy": "1.1.0"
+            },
+            {
               "normalization": "1.1.0",
               "parser": "1.1.0",
               "taxonomy": "1.0.0"
+            },
+            {
+              "normalization": "1.1.0",
+              "parser": "1.1.0",
+              "taxonomy": "1.1.0"
             }
           ]
         },
@@ -668,7 +1012,10 @@
           }
         },
         "output_schema": {
-          "const": "1.0.0"
+          "enum": [
+            "1.0.0",
+            "1.1.0"
+          ]
         },
         "previous_bundle_id": {
           "anyOf": [
@@ -693,7 +1040,10 @@
           "type": "string"
         },
         "validator_version": {
-          "const": "1.0.0"
+          "enum": [
+            "1.0.0",
+            "1.1.0"
+          ]
         }
       },
       "required": [

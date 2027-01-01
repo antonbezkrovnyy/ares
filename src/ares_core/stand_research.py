@@ -29,6 +29,7 @@ from .experiment_admission import CaseClock, ExperimentAdmission, ProviderPlan, 
 from .gateway import ModelGateway, RoutePolicy
 from .knowledge_registry import KnowledgeRegistry, KnowledgeError
 from .knowledge_pilot import _Policy
+from .llm_provider import LEGACY_RULE_FORMATS
 from .orchestration import LocalWorkflow
 from .parser_controls import MAX_CONTROLS, evaluate_parser, parser_publication_gate, run_parser
 from .parser_research import ParserResearchDomain
@@ -165,6 +166,28 @@ class StandResearch:
             if r["domain"] == "parser":
                 return parser_publication_gate(ctx, trusted_controls=trusted)
             return verify_staged(ctx, trusted_controls=trusted)
+        if rec["content"].get("format") == "ares.taxonomy.module/1.0.0":
+            from .downstream_module_catalog import verify_module_definition
+            return verify_module_definition(ctx,trusted_controls=self._trusted("owner_module_controls"))
+        if rec["content"].get("format") == "ares.research.dictionary/1.1.0":
+            okay=False
+            try:
+                proof,=ctx["evidence"]
+                data=proof["content"]
+                deps=ctx["dependencies"]
+                check_catalog("taxonomy",[rec,*deps])
+                okay=(r["domain"]=="taxonomy" and r["kind"]=="dictionary" and
+                      proof["ref"] in self._trusted("owner_class_catalog") and
+                      data=={"format":"ares.local.class-catalog/1","class":rec["content"],
+                             "module_refs":sorted((d["ref"] for d in deps),key=_json)} and
+                      sorted(rec["dependencies"],key=_json)==data["module_refs"] and
+                      all(not d["dependencies"] for d in deps) and not ctx["impacted"] and ctx["previous"] is None)
+            except (ValueError, TypeError, KeyError):
+                pass
+            # Structural owner-approved catalog only; executable mapping still
+            # needs its separate K04 frozen controls and full Rust bundle gate.
+            return {"passed":bool(okay),"checks":dict.fromkeys(CHECKS,bool(okay)),
+                    "validator":"local.class.catalog.exact","policy":"local.owner.catalog.v1"}
         # This is explicit operator import of semantic contracts, not rule
         # validation. Validate the complete known K04 catalog pair and bind
         # both exact identities and contents to an owner-approved receipt.
@@ -372,10 +395,7 @@ class StandResearch:
         oid, attempt = c["feedback"]["observation_id"], c["feedback"]["attempt"]
         _need(self.stand.observation(oid)["availability"]=="retained" and self.stand.active_pin()==c["previous_pin"],
               "observation_no_longer_pending")
-        route_digest = content_digest({"config":asdict(route.config),"admission":asdict(route.admission),
-            "max_cost":route.max_cost,"max_call_cost":route.max_call_cost,
-            "max_input_total":route.max_input_total,"max_output_total":route.max_output_total,
-            "customer_authorized":route.customer_authorized})
+        route_digest = _route_digest(route)
         # Durable one-shot intent before *any* possible HTTP request. If the
         # host dies before a result, explicit observation/reconciliation only.
         c["run"]={"route_digest":route_digest,"state":"started","engine":"temporal" if temporal_client else "local",
@@ -460,9 +480,60 @@ class StandResearch:
             c["parser_release"]=binding["registry_ref"];self._save(c)
         return self.status(cid)
 
-    def publish_catalog(self,body,digest):
-        """Explicit owner-approved semantic assets. No arbitrary success gate."""
+    def publish_module(self,body,digest):
+        """Owner-authored independent module definition and typed controls."""
+        from .domains.rules import module_definition_shape
         doc=_document(body,digest)
+        _keys(doc,"scope source operator_id definition controls")
+        _need(doc["scope"]==self.scope and doc["source"]==self.stand.source and
+              doc["operator_id"]==self.stand.operator_id,"catalog_scope")
+        definition,controls=doc["definition"],doc["controls"]
+        module_definition_shape(definition)
+        _keys(controls,"format scope target cases")
+        _need(controls["format"]=="ares.taxonomy.module-controls/1.0.0" and controls["scope"]==self.scope and
+              controls["target"]=={k:definition[k] for k in ("id","version")},"module_controls")
+        writer=self._actor("taxonomy","researcher");pub=self._actor("taxonomy","publisher")
+        k=content_digest(controls)
+        proof=writer.record_evidence("module-controls."+k,kind="controls",content=controls,operation_id="freeze-module."+k)
+        self._trust(proof,"owner_module_controls")
+        r=writer.stage(kind="dictionary",id=definition["id"],version=definition["version"],title=definition["id"],
+            description=definition["description"],tags=sorted({self.stand.source,"taxonomy","module"}),
+            content=definition,evidence=[proof],operation_id="stage-module."+digest)
+        head=writer.head("dictionary",r["id"])
+        _need(head is None or head==r,"catalog_upgrade_requires_reconcile")
+        pub.publish(r,expected_head=None,operation_id="publish-module."+r["digest"])
+        return {"published":r,"validation":"independent_module_controls","model_calls":0}
+
+    def _publish_class_catalog(self,doc,digest):
+        """Separate explicit semantic class/source mapping over exact modules."""
+        _keys(doc,"scope source operator_id owner class module_refs")
+        _need(doc["scope"]==self.scope and doc["source"]==self.stand.source and
+              doc["operator_id"]==self.stand.operator_id and doc["owner"]=="taxonomy","catalog_scope")
+        cls,refs=doc["class"],doc["module_refs"]
+        _need(type(refs) is list and 1<=len(refs)<=29,"catalog_shape")
+        _need(len(set(map(_json,refs)))==len(refs),"catalog_shape")
+        deps=[self.reader.read(r) for r in refs]
+        class_id=cls["contract_id"];class_version=cls["contract_version"]
+        check_catalog("taxonomy",[{"ref":{"scope":self.scope,"domain":"taxonomy","kind":"dictionary",
+            "id":class_id,"version":class_version},"content":cls},*deps])
+        writer=self._actor("taxonomy","researcher");pub=self._actor("taxonomy","publisher")
+        proof_doc={"format":"ares.local.class-catalog/1","class":cls,"module_refs":sorted(refs,key=_json)}
+        k=content_digest(proof_doc)
+        proof=writer.record_evidence("class-catalog."+k,kind="research",content=proof_doc,operation_id="freeze-class."+k)
+        self._trust(proof,"owner_class_catalog")
+        r=writer.stage(kind="dictionary",id=class_id,version=class_version,title=class_id,
+            description="Owner-approved class source contract",tags=sorted({self.stand.source,"taxonomy","class"}),
+            content=cls,dependencies=refs,evidence=[proof],operation_id="stage-class."+digest)
+        head=writer.head("dictionary",r["id"])
+        _need(head is None or head==r,"catalog_upgrade_requires_reconcile")
+        pub.publish(r,expected_head=None,operation_id="publish-class."+r["digest"])
+        return {"published":[r],"module_refs":sorted(refs,key=_json),"validation":"owner_class_contract"}
+
+    def publish_catalog(self,body,digest):
+        """Explicit owner-approved semantic assets; legacy or exact v1.1 class."""
+        doc=_document(body,digest)
+        if type(doc) is dict and "class" in doc:
+            return self._publish_class_catalog(doc,digest)
         _keys(doc,"scope source operator_id owner catalog")
         owner=doc["owner"]
         _need(doc["scope"]==self.scope and doc["source"]==self.stand.source and
@@ -523,12 +594,17 @@ class StandResearch:
 
     def assemble(self,cid,releases):
         c=self._case(cid)
-        _need(c["parser_release"] in releases and len(releases)==3 and
+        _need(type(releases) is list and 3<=len(releases)<=96 and c["parser_release"] in releases and
+              len(set(map(_json,releases)))==len(releases) and
+              all(type(r) is dict and r.get("kind")=="rule" and r.get("scope")==self.scope for r in releases) and
               {r["domain"] for r in releases}==set(DOMAINS),"unresolved_descendants")
-        selected={r["domain"]:r for r in releases}
-        _need(selected["parser"] in self.reader.read(selected["normalization"])["dependencies"] and
-              selected["normalization"] in self.reader.read(selected["taxonomy"])["dependencies"],
-              "unresolved_descendants")
+        norms=[r for r in releases if r["domain"]=="normalization" and
+               c["parser_release"] in self.reader.read(r)["dependencies"]]
+        # Additional explicitly selected current rule refs can retain a previous
+        # v1.1 mapping with exact module closure. This case still needs an actual
+        # descendant chain from its published Parser, not an unrelated bundle.
+        _need(bool(norms) and any(n in self.reader.read(t)["dependencies"] for n in norms
+              for t in releases if t["domain"]=="taxonomy"),"unresolved_descendants")
         expected=sorted(releases,key=_json)
         if c["bundle"] is not None:
             _need(c["bundle"]["rule_refs"]==expected,"assembly_conflict")
@@ -601,12 +677,32 @@ class _LocalHost:
         self.workflow.reconcile(task_ref["id"])
 
 
+def _route_digest(route):
+    # Preserve the exact archived digest for legacy routes. A new capability
+    # set is explicitly pinned as canonical JSON; never silently drop it or
+    # replace it with the default legacy formats.
+    cfg=asdict(route.config)
+    formats=cfg.pop("supported_rule_formats",LEGACY_RULE_FORMATS)
+    if formats!=LEGACY_RULE_FORMATS:
+        cfg["supported_rule_formats"]=list(formats)
+    return content_digest({"config":cfg,"admission":asdict(route.admission),
+        "max_cost":route.max_cost,"max_call_cost":route.max_call_cost,
+        "max_input_total":route.max_input_total,"max_output_total":route.max_output_total,
+        "customer_authorized":route.customer_authorized})
+
+
 def _route(body,digest):
     doc=_document(body,digest,32*1024)
     _keys(doc,"config admission max_cost max_call_cost max_input_total max_output_total customer_authorized")
     a=doc["admission"]
     a={**a,"plan":ProviderPlan(**a["plan"])}
-    cfg=ResearchProviderConfig(**doc["config"])
+    config=doc["config"]
+    _need(type(config) is dict,"route_config")
+    if "supported_rule_formats" in config:
+        formats=config["supported_rule_formats"]
+        _need(type(formats) is list,"route_config")
+        config={**config,"supported_rule_formats":tuple(formats)}
+    cfg=ResearchProviderConfig(**config)
     return StudyRoute(config=cfg,admission=ExperimentAdmission(**a),allowed_endpoint=cfg.endpoint,
         max_cost=doc["max_cost"],max_call_cost=doc["max_call_cost"],max_input_total=doc["max_input_total"],
         max_output_total=doc["max_output_total"],synthetic_authorized=True,customer_authorized=doc["customer_authorized"],
@@ -623,6 +719,7 @@ def main(argv=None):
     q=subs.add_parser("prepare");approve(q,"plan");approve(q,"suite")
     q.add_argument("--allow-synthetic-model-material",action="store_true")
     q=subs.add_parser("publish-catalog");approve(q,"catalog")
+    q=subs.add_parser("publish-module");approve(q,"module")
     for command in ("status","run","publish-parser","publish-descendant","assemble","activate","replay"):
         q=subs.add_parser(command);q.add_argument("--case-id",required=True)
         if command=="run":
@@ -642,6 +739,7 @@ def main(argv=None):
                 result=svc.prepare(_read(a.plan),a.plan_sha256,_read(a.suite),a.suite_sha256,
                                    model_material_authorized=a.allow_synthetic_model_material)
             elif cmd=="publish-catalog":result=svc.publish_catalog(_read(a.catalog),a.catalog_sha256)
+            elif cmd=="publish-module":result=svc.publish_module(_read(a.module),a.module_sha256)
             elif cmd=="run":
                 async def execute():
                     client=None

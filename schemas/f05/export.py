@@ -58,13 +58,35 @@ DEFS = {"rule_ref": obj(id=TOKEN, version=VERSION, digest={"type": "string", "pa
                              fields=array(obj(name=TOKEN, capture=TOKEN, operation=one("nonempty-string", "utc-timestamp", "syslog-year-timestamp", "uint-bytes", "uint-port", "uint-count", "enum"),
                                               required=BOOLEAN, unit=one(None, "bytes"),
                                               mapping={"anyOf": [mapping(TOKEN), obj(offset={"type": "string", "pattern": r"^[+-][0-9]{2}:[0-9]{2}$"})]} ))),
-        "taxonomy": obj(format=literal("ares.taxonomy/1.0.0"), id=TOKEN, version=VERSION,
-                        normalization=reference("rule_ref"), class_id=TOKEN, class_version=VERSION,
-                        condition=obj(field=TOKEN, equals=TOKEN), core=obj(event_time=TOKEN, action=TOKEN, subject=TOKEN, object=TOKEN),
-                        module=obj(id=TOKEN, version=VERSION, fields=array(obj(name=TOKEN, field=TOKEN, type=one("string", "integer"), unit=one(None, "bytes"), required=BOOLEAN))))}
+        "taxonomy": {"oneOf": [
+            obj(format=literal("ares.taxonomy/1.0.0"), id=TOKEN, version=VERSION,
+                normalization=reference("rule_ref"), class_id=TOKEN, class_version=VERSION,
+                condition=obj(field=TOKEN, equals=TOKEN), core=obj(event_time=TOKEN, action=TOKEN, subject=TOKEN, object=TOKEN),
+                module=obj(id=TOKEN, version=VERSION, fields=array(obj(name=TOKEN, field=TOKEN, type=one("string", "integer"), unit=one(None, "bytes"), required=BOOLEAN)))),
+            obj(format=literal("ares.taxonomy/1.1.0"), id=TOKEN, version=VERSION,
+                normalization=reference("rule_ref"), class_id=TOKEN, class_version=VERSION,
+                condition=obj(field=TOKEN, equals=TOKEN), core=obj(event_time=TOKEN, action=TOKEN, subject=TOKEN, object=TOKEN),
+                modules=array(obj(module_ref=reference("rule_ref"), required=BOOLEAN,
+                                  bindings=array(obj(slot=TOKEN, field=TOKEN)))))
+        ]},
+        "module_definition": obj(format=literal("ares.taxonomy.module/1.0.0"), id=TOKEN, version=VERSION,
+            description={"type": "string", "minLength": 1, "maxLength": 512},
+            slots=array(obj(name=TOKEN, type=one("string", "integer", "timestamp"), unit=one(None, "bytes"))),
+            fields=array(obj(name=TOKEN, slot=TOKEN, required=BOOLEAN,
+                             description={"type": "string", "minLength": 1, "maxLength": 512})),
+            applicability=obj(all_of={"type": "array", "maxItems": 32, "items": {"oneOf": [
+                obj(slot=TOKEN, op=literal("present")),
+                obj(slot=TOKEN, op=literal("equals"), value={"anyOf": [
+                    {"type": "string", "minLength": 1}, {"type": "integer", "minimum": 0, "maximum": 9007199254740991}]})
+            ]}}))}
 SCHEMA = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:ares:f05:rules:1.0.0",
           "$comment": "Structural subset only. RuleSet additionally validates constraints, exact dependency refs, uniqueness, bounds and semantic type compatibility.",
-          "$defs": DEFS, **obj(parsers=array(reference("parser")), normalizers=array(reference("normalization")), taxonomies=array(reference("taxonomy")))}
+          "$defs": DEFS, "oneOf": [
+              obj(parsers=array(reference("parser")), normalizers=array(reference("normalization")),
+                  taxonomies=array({"allOf": [reference("taxonomy"), {"properties": {"format": literal("ares.taxonomy/1.0.0")}}]})),
+              obj(parsers=array(reference("parser")), normalizers=array(reference("normalization")),
+                  taxonomies=array(reference("taxonomy")), module_definitions=array(reference("module_definition")))
+          ]}
 
 
 def export():

@@ -506,6 +506,52 @@ def _current(registry_session, r):
     _check(registry_session.head(r["kind"], r["id"], domain=r["domain"]) == r, "release.stale_dependency")
 
 
+def _taxonomy_module_dependencies(rule, direct, scope):
+    """Resolve native module pins against exact direct K01 release records.
+
+    The registry manifest digest and native definition digest are different
+    authorities. Never search by id/version or manufacture a release reference.
+    The owner class contract and every referenced module definition must be
+    directly pinned by the published 1.1 mapping, in addition to its normalizer.
+    """
+    nonrules = [rec for rec in direct if rec["ref"]["kind"] != "rule"]
+    classes, modules = [], []
+    for rec in nonrules:
+        r, body = rec["ref"], rec["content"]
+        _check(type(body) is dict and r["scope"] == scope and r["domain"] == "taxonomy" and r["kind"] == "dictionary",
+               "release.module_dependency")
+        if body.get("format") == "ares.research.dictionary/1.1.0" and body.get("family") == "class":
+            classes.append(rec)
+        elif body.get("format") == "ares.taxonomy.module/1.0.0":
+            _check((r["id"],r["version"]) == (body.get("id"),body.get("version")) and not rec["dependencies"],
+                   "release.module_identity")
+            modules.append(rec)
+        else:
+            raise ReconcileError("release.module_dependency")
+    _check(len(classes) == 1, "release.module_class")
+    class_rec=classes[0]
+    cls = class_rec["content"]
+    _check((cls.get("contract_id"),cls.get("contract_version")) ==
+           (class_rec["ref"]["id"],class_rec["ref"]["version"]) and
+           sorted(map(_json,class_rec["dependencies"]))==sorted(_json(rec["ref"]) for rec in modules),
+           "release.module_class")
+    _check((cls.get("id"),cls.get("version")) == (rule.get("class_id"),rule.get("class_version")) and
+           cls.get("condition") == rule.get("condition") and cls.get("roles") == rule.get("core") and
+           cls.get("modules") == rule.get("modules"), "release.module_class")
+    attachments = rule.get("modules")
+    _check(type(attachments) is list and bool(attachments), "release.module_dependency")
+    native = [a.get("module_ref") for a in attachments if type(a) is dict]
+    _check(len(native) == len(attachments) and all(isinstance(x,dict) and set(x)=={"id","version","digest"} for x in native)
+           and all(type(x[k]) is str for x in native for k in ("id","version","digest")),
+           "release.module_dependency")
+    _check(len({x["id"] for x in native}) == len(native) and len(modules) == len(native),
+           "release.module_multiple_versions")
+    found = [ref(rec["content"]) for rec in modules]
+    _check(len({x["id"] for x in found}) == len(found), "release.module_multiple_versions")
+    _check(sorted(map(_json,native)) == sorted(map(_json,found)), "release.module_native_ref")
+    return modules
+
+
 def admit_releases(registry_session, bundles, scope, source, releases, *, suite_digest, previous_pin):
     """Read exact published closure, verify native upstream pins, compile and gate.
 
@@ -519,9 +565,15 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
         _check(previous_pin["scope"] == scope and previous_pin["source_id"] == source, "release.scope")
         previous_id = previous_pin["bundle_id"]
         for group, values in bundles.rules(previous_pin).items():
-            groups[group].update((r["id"], r) for r in values)
+            # Definitions are not ordinary domain rules. A retained v1.1
+            # mapping needs its exact current K01 release and dependencies
+            # selected again below; never inherit opaque native module bodies.
+            if group != "module_definitions":
+                _check(group in groups, "release.native_identity")
+                groups[group].update((r["id"], r) for r in values)
 
     visited, visiting, selected = {}, set(), {}
+    selected_modules = {}
     def visit(r):
         key = _json(r)
         if key in visited:
@@ -536,7 +588,10 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
         direct = [visit(dep) for dep in rec["dependencies"]]
         if r["kind"] == "rule":
             d, rule = r["domain"], rec["content"]
-            _check(d in _DOMAINS and rule["format"] == f"ares.{d}/1.0.0" and
+            _check(type(rule) is dict, "release.native_identity")
+            valid_format = rule.get("format") == f"ares.{d}/1.0.0" or (
+                d == "taxonomy" and rule.get("format") == "ares.taxonomy/1.1.0")
+            _check(d in _DOMAINS and valid_format and
                    (r["id"], r["version"]) == (rule["id"], rule["version"]), "release.native_identity")
             _check((d != "parser" or rule["source"] == source), "release.source")
             upstream = {"normalization": "parser", "taxonomy": "normalization"}.get(d)
@@ -546,6 +601,13 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
                        rule[upstream] == ref(rules[0]["content"]), "release.upstream")
             else:
                 _check(not rules, "release.upstream")
+            if d == "taxonomy" and rule["format"] == "ares.taxonomy/1.1.0":
+                for definition in _taxonomy_module_dependencies(rule,direct,scope):
+                    ident=definition["content"]["id"]
+                    prior=selected_modules.get(ident)
+                    _check(prior is None or prior["ref"]==definition["ref"] and prior["content"]==definition["content"],
+                           "release.module_multiple_versions")
+                    selected_modules[ident]=definition
             identity = (d, r["id"])
             _check(identity not in selected or selected[identity] == r, "release.multiple_versions")
             selected[identity] = r
@@ -556,7 +618,17 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
     for r in releases:
         _check(isinstance(r, dict) and r.get("kind") == "rule", "release.selection")
         visit(r)
-    rules = RuleSet.from_dict({group: list(items.values()) for group, items in groups.items()})
+    # Every retained new-format mapping must be supplied as an exact current
+    # K01 release, including its previously used module dependencies. Legacy
+    # baseline rules may still come from the operator's native admitted bundle.
+    # Partial migration without closure cannot claim module provenance.
+    for rule in groups["taxonomies"].values():
+        if rule["format"] == "ares.taxonomy/1.1.0":
+            _check(("taxonomy",rule["id"]) in selected, "release.module_mapping_not_selected")
+    native_rules={group:list(items.values()) for group,items in groups.items()}
+    if selected_modules:
+        native_rules["module_definitions"]=[r["content"] for _,r in sorted(selected_modules.items())]
+    rules = RuleSet.from_dict(native_rules)
     pin = bundles.admit(scope, source, rules, suite_digest, previous_id)
     # A publication can race a slow Rust gate. Leave any resulting F07 entry
     # inactive and without a K06 assembly receipt if the requested pins changed.

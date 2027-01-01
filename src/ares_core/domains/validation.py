@@ -2,11 +2,33 @@
 from __future__ import annotations
 
 from ..contracts import canonical_json, content_digest
-from .pipeline import evaluate, parse, normalize
-from .rules import DomainError, Json, RuleSet, ref, require, shape, token
+from .pipeline import evaluate, parse, normalize, module_lineage_key
+from .rules import DomainError, Json, RuleSet, ref, require, shape, token, MODULE_OUTPUT_SCHEMA, TAXONOMY_MULTI_FORMAT
 
 VALIDATOR_VERSION = "1.0.0"
+MULTI_VALIDATOR_VERSION = "1.1.0"
 CATEGORIES = {"positive", "negative", "boundary"}
+
+
+def validator_version(rules: RuleSet) -> str:
+    return MULTI_VALIDATOR_VERSION if "module_definitions" in rules.to_dict() else VALIDATOR_VERSION
+
+
+def semantic_lineage(event: Json) -> Json:
+    """Exact versioned held-out projection; refs validated separately from expected capture facts."""
+    paths = {"core." + k: None for k in event["core"]}
+    paths.update({module_lineage_key(m["id"], f): m["definition_ref"] for m in event["modules"] for f in m["fields"]})
+    require(set(paths) == set(event["lineage"]), "examples.lineage")
+    result = {}
+    for key, module_ref in paths.items():
+        line = event["lineage"][key]
+        shape(line, "parser capture path normalization operation taxonomy" + (" module_definition" if module_ref else ""))
+        require(all(line[k] == event[k] for k in ("parser", "normalization", "taxonomy")), "examples.lineage")
+        result[key] = {k: line[k] for k in ("capture", "path", "operation")}
+        if module_ref:
+            require(line["module_definition"] == module_ref, "examples.lineage")
+            result[key]["module_definition"] = module_ref
+    return result
 
 
 def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
@@ -18,7 +40,9 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
     require(len(canonical_json(examples)) <= 2 * 1024 * 1024, "examples.invalid")
     checks = []
     rd = rules.to_dict()
-    coverage = {r["id"]: set() for rs in rd.values() for r in rs}
+    coverage = {r["id"]: set() for domain in ("parsers", "normalizers", "taxonomies") for r in rd[domain]}
+    module_coverage = {(t["id"], b["module_ref"]["id"]): set() for t in rd["taxonomies"]
+                       if t["format"] == TAXONOMY_MULTI_FORMAT for b in t["modules"]}
     negative_domains = set()
     ids = set()
     for ex in examples:
@@ -28,7 +52,7 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         expected = ex["expected"]
         require(type(expected) is dict and "outcome" in expected and "diagnostics" in expected, "examples.invalid")
         if expected["outcome"] == "complete":
-            shape(expected, "outcome diagnostics core modules")
+            shape(expected, "outcome diagnostics core modules" + (" lineage" if "lineage" in expected else ""))
         else:
             shape(expected, "outcome diagnostics")
         require((ex["category"] != "positive" or expected["outcome"] == "complete")
@@ -37,6 +61,8 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         projection = {"outcome": actual["outcome"], "diagnostics": actual["diagnostics"]}
         if actual["event"] is not None:
             projection.update(core=actual["event"]["core"], modules=actual["event"]["modules"])
+            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA:
+                projection["lineage"] = semantic_lineage(actual["event"])
         passed = canonical_json(projection) == canonical_json(expected)
         checks.append({"id": ex["id"], "passed": passed, "outcome": actual["outcome"]})
         if not passed:
@@ -44,6 +70,9 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         if actual["event"] is not None:
             for key in ("parser", "normalization", "taxonomy"):
                 coverage[actual["event"][key]["id"]].add(ex["category"])
+            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA:
+                for module in actual["event"]["modules"]:
+                    module_coverage[(actual["event"]["taxonomy"]["id"], module["id"])].add(ex["category"])
         elif ex["category"] == "negative":
             outcome = actual["outcome"]
             if outcome in ("unknown_format", "ambiguous_parser", "parser_error"):
@@ -64,11 +93,15 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
                     if t["normalization"] == normalized.get("normalization"):
                         coverage[t["id"]].add("negative")
     complete_coverage = (all(CATEGORIES <= c for c in coverage.values()) and
-                         negative_domains == {"parser", "normalization", "taxonomy"})
-    return {"passed": all(c["passed"] for c in checks) and complete_coverage,
-            "rules_digest": rules.digest, "examples_digest": content_digest(examples), "validator_version": VALIDATOR_VERSION,
-            "checks": checks, "coverage": {k: sorted(v) for k, v in sorted(coverage.items())},
-            "negative_domains": sorted(negative_domains), "coverage_passed": complete_coverage}
+                         negative_domains == {"parser", "normalization", "taxonomy"} and
+                         all({"positive", "boundary"} <= cats for cats in module_coverage.values()))
+    result = {"passed": all(c["passed"] for c in checks) and complete_coverage,
+              "rules_digest": rules.digest, "examples_digest": content_digest(examples), "validator_version": validator_version(rules),
+              "checks": checks, "coverage": {k: sorted(v) for k, v in sorted(coverage.items())},
+              "negative_domains": sorted(negative_domains), "coverage_passed": complete_coverage}
+    if module_coverage:
+        result["module_coverage"] = {t + "/" + m: sorted(v) for (t, m), v in sorted(module_coverage.items())}
+    return result
 
 
 def check_regression(baseline: RuleSet, candidate: RuleSet, frozen_examples: list[Json]) -> Json:

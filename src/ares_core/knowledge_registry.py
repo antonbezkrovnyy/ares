@@ -629,6 +629,24 @@ class KnowledgeSession:
             matches = [r for r in resolved if r["ref"]["kind"] == "rule" and r["ref"]["domain"] == upstream]
             _need(len(matches) == 1 and expected == native_ref(matches[0]["content"]),
                   "knowledge.native_dependency")
+        if domain == "taxonomy" and doc.get("format") == "ares.taxonomy/1.1.0":
+            from .downstream_module_catalog import check_module_catalog
+            try:
+                catalogs = [r for r in resolved if r["ref"]["kind"] == "dictionary"]
+                _need(len(catalogs) + 1 == len(resolved), "knowledge.module_dependencies")
+                cat = check_module_catalog(catalogs)
+                cls = cat["class"]
+                _need((doc["class_id"], doc["class_version"], doc["condition"], doc["core"], doc["modules"]) ==
+                      (cls["id"], cls["version"], cls["condition"], cls["roles"], cls["modules"]),
+                      "knowledge.module_dependencies")
+                # Class dependency graph must explicitly pin the same independent
+                # native module releases; no hidden body, alias, or latest lookup.
+                class_record = next(r for r in catalogs if r["content"].get("family") == "class")
+                module_refs = [r["ref"] for r in catalogs if r is not class_record]
+                _need(sorted(map(_json, class_record["dependencies"])) == sorted(map(_json, module_refs)),
+                      "knowledge.module_dependencies")
+            except (DomainError, KeyError, ValueError, TypeError, StopIteration):
+                raise KnowledgeError("knowledge.module_dependencies") from None
 
     def find(self, kind, id, *, domain=None, version=None):
         """Published family head or exact semantic version; never resolve by similarity."""

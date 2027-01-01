@@ -22,6 +22,7 @@ from .downstream_checks import (CLASSES, DOMAINS, candidate_view, check_catalog,
                                 candidate_diagnostics, catalog_visible_fields, control_mismatch_codes,
                                 native_candidate, projection)
 from .downstream_examples import document_cases, document_catalog, document_rule
+from .downstream_module_catalog import is_v11, MAX_MODULES, RULE_FORMAT
 from .downstream_inspection import inspection_tools, inspect_tool, assess_case, OBSERVATION_BLOCKERS
 from .engine_types import (Decision, DomainDescriptor, EngineError, NoEffect, Schema, ToolCall,
                            ToolDescriptor, ToolResult, Validation, checked_ref)
@@ -36,6 +37,8 @@ FOCUS = {"type": "string", "enum": ["all", "target", "upstream", "catalog"]}
 FLAG = {"type": "boolean"}
 NUM = {"type": "integer", "minimum": 0, "maximum": 256}
 PUB_GATE = "downstream-frozen/1.0.0"
+PUB_GATE_MULTI = "downstream-frozen/1.1.0"
+CONTROLS_MULTI = "ares.downstream.controls/1.1.0"
 STAGES = {"normalization": "normalized", "taxonomy": "classified"}
 
 
@@ -49,12 +52,12 @@ def _fref(scope, kind, value):
                        "id": str(UUID(hex=digest[:32], version=4))}, "revision": 1, "content_digest": digest}
 
 
-def _schema(name, fields):
-    return Schema(name, REV, {"type": "object", "properties": deepcopy(fields),
+def _schema(name, fields, revision=REV):
+    return Schema(name, revision, {"type": "object", "properties": deepcopy(fields),
                               "required": list(fields), "additionalProperties": False})
 
 
-def _descriptors(owner, scope):
+def _descriptors(owner, scope, *, revision=REV):
     row_types = [
         ("inspect", "read", {}, {"observations": NUM, "fields": NUM}),
         ("catalog", "read", {}, {"entries": NUM, "deficits": NUM}),
@@ -78,18 +81,18 @@ def _descriptors(owner, scope):
     tools = []
     for name, effect, args, out in row_types:
         name = owner + "." + name
-        inp, output = _schema(name + ".input", args), _schema(name + ".output", out)
+        inp, output = _schema(name + ".input", args, revision), _schema(name + ".output", out, revision)
         if "focus" in args:
             inp.body["required"].remove("focus")     # omitted = all, for metadata-only exploration
-        pin = _fref(scope, "tool", {"id": name, "version": REV, "input": asdict(inp),
+        pin = _fref(scope, "tool", {"id": name, "version": revision, "input": asdict(inp),
                                    "output": asdict(output), "effect": effect})
-        tools.append(ToolDescriptor(name, REV, owner, effect, ("owner", "domain", "worker"), (),
+        tools.append(ToolDescriptor(name, revision, owner, effect, ("owner", "domain", "worker"), (),
                                     "local", "readback", pin, inp, output))
     tools.extend(feedback_descriptors(owner, scope))
-    validator = _fref(scope, "validator", {"owner": owner, "version": REV, "policy": PUB_GATE})
+    validator = _fref(scope, "validator", {"owner": owner, "version": revision, "policy": PUB_GATE_MULTI if revision == "1.1.0" else PUB_GATE})
     return DomainDescriptor(owner, REV, _fref(scope, "descriptor", {
-        "owner": owner, "version": REV, "tools": [x.definition_ref for x in tools]}),
-        _fref(scope, "instruction", {"owner": owner, "kind": "scoped_pinned_research", "version": REV}),
+        "owner": owner, "version": revision, "tools": [x.definition_ref for x in tools]}),
+        _fref(scope, "instruction", {"owner": owner, "kind": "scoped_pinned_research", "version": revision}),
         validator, ("research_rule",), tuple(tools))
 
 
@@ -146,7 +149,7 @@ def _report(owner, rule, upstream, parser, cat, frozen, *, diagnostics=None, vis
     groups = {key: bool(values) and all(values) for key, values in flags.items()}
     return {"passed": all(groups.values()), **groups, "checks": len(frozen),
             "suite_digest": content_digest(frozen), "native_digest": content_digest(rule),
-            "validator": PUB_GATE, "failed_cases": failures}
+            "validator": PUB_GATE_MULTI if is_v11(cat) else PUB_GATE, "failed_cases": failures}
 
 
 def _training_report(owner, rule, upstream, parser, cat, training, *, visible_fields=()):
@@ -197,6 +200,7 @@ def verify_staged(ctx, *, trusted_controls):
     or previous report. Changed upstream or unresolved dependent upgrade blocks.
     """
     checks = {"positive": False, "negative": False, "boundary": False, "regression": False}
+    validator = PUB_GATE
     try:
         entry, deps = ctx["candidate"], ctx["dependencies"]
         pin, rule = entry["ref"], entry["content"]
@@ -205,7 +209,11 @@ def verify_staged(ctx, *, trusted_controls):
         controls = [item for item in ctx["evidence"] if item["ref"]["kind"] == "controls"]
         require(len(controls) == 1 and controls[0]["ref"] in trusted_controls, "examples.untrusted")
         data = controls[0]["content"]
-        require(data["format"] == "ares.downstream.controls/1.0.0" and data["owner"] == owner
+        multi = owner == "taxonomy" and rule.get("format") == RULE_FORMAT
+        if multi:
+            validator = PUB_GATE_MULTI
+        require(data["format"] == (CONTROLS_MULTI if multi else "ares.downstream.controls/1.0.0")
+                and data["owner"] == owner
                 and data["target"] == {"id": pin["id"], "version": pin["version"]}
                 and data["scope"] == scope, "examples.invalid")
         expected_refs = [data["upstream_ref"], *data["catalog_refs"]]
@@ -217,7 +225,8 @@ def verify_staged(ctx, *, trusted_controls):
         parser = _parser_for(owner, upstream_record, lambda r: next(
             x for x in ctx["dependency_closure"] if x["ref"] == r))["content"]
         cat = check_catalog(owner, [d for d in deps if d["ref"] in data["catalog_refs"]])
-        check_samples(owner, data["training"], data["frozen"], data["upstream_ref"], up, parser)
+        require(multi == is_v11(cat), "catalog.format")
+        check_samples(owner, data["training"], data["frozen"], data["upstream_ref"], up, parser, catalog=cat)
         native_candidate(owner, rule, pin["id"], pin["version"], up, parser)
         report = _report(owner, rule, up, parser, cat, data["frozen"])
         checks.update({k: report[k] for k in CLASSES})
@@ -239,16 +248,18 @@ def verify_staged(ctx, *, trusted_controls):
             regression &= (len(old) == 1 and old[0]["ref"] in trusted_controls)
             if regression:
                 doc = old[0]["content"]
-                regression &= (doc["upstream_ref"] == data["upstream_ref"] and
+                regression &= (doc["format"] == data["format"] and
+                               doc["upstream_ref"] == data["upstream_ref"] and
                                doc["catalog_refs"] == data["catalog_refs"])
                 if regression:
-                    check_samples(owner, doc["training"], doc["frozen"], data["upstream_ref"], up, parser)
+                    check_samples(owner, doc["training"], doc["frozen"], data["upstream_ref"], up, parser, catalog=cat)
                     regression &= _report(owner, rule, up, parser, cat, doc["frozen"])["passed"]
         checks["regression"] = bool(regression)
     except (DomainError, KeyError, ContractError, TypeError, ValueError, StopIteration):
         pass
-    return {"passed": all(checks.values()), "validator": PUB_GATE,
-            "policy": "owner-pinned-local/1.0.0", "checks": checks}
+    return {"passed": all(checks.values()), "validator": validator,
+            "policy": "owner-pinned-local/1.1.0" if validator == PUB_GATE_MULTI else "owner-pinned-local/1.0.0",
+            "checks": checks}
 
 
 class _Vault:
@@ -319,11 +330,15 @@ class DownstreamResearchDomain:
         self._session, self.owner, self.scope = session, owner, session.scope
         self.rule_id, self.version = rule_id, version
         self._upref, self._catrefs = _clean(upstream_ref), _clean(list(catalog_refs))
-        require(self._upref["scope"] == self.scope and len(self._catrefs) == 2 and
+        require(self._upref["scope"] == self.scope and
+                (len(self._catrefs) == 2 if owner == "normalization" else
+                 2 <= len(self._catrefs) <= MAX_MODULES + 1) and
+                len({content_digest(r) for r in self._catrefs}) == len(self._catrefs) and
                 all(r["scope"] == self.scope for r in self._catrefs), "research.scope")
         self._training, self._frozen = _clean(training), _clean(frozen)
         up, parser, cat = self._resources()
-        check_samples(owner, self._training, self._frozen, self._upref, up, parser)
+        self._multi = is_v11(cat)
+        check_samples(owner, self._training, self._frozen, self._upref, up, parser, catalog=cat)
         require(type(allow_model_material) is bool and isinstance(model_knowledge_refs, (tuple, list))
                 and len(model_knowledge_refs) <= 32, "research.material")
         self._material = allow_model_material
@@ -334,9 +349,9 @@ class DownstreamResearchDomain:
             require(pin["scope"] == self.scope, "research.scope")
             session.get_metadata(pin)
         self._gap_sink = gap_sink
-        self.descriptor = _descriptors(owner, self.scope)
+        self.descriptor = _descriptors(owner, self.scope, revision="1.1.0" if self._multi else REV)
         self._tool = {d.tool_id: d for d in self.descriptor.tools}
-        self._control_doc = {"format": "ares.downstream.controls/1.0.0", "scope": self.scope,
+        self._control_doc = {"format": CONTROLS_MULTI if self._multi else "ares.downstream.controls/1.0.0", "scope": self.scope,
                              "target": {"id": self.rule_id, "version": self.version}, "owner": self.owner,
                              "upstream_ref": self._upref, "catalog_refs": self._catrefs,
                              "training": self._training, "frozen": self._frozen}
@@ -352,6 +367,11 @@ class DownstreamResearchDomain:
 
     def close(self):
         self._vault.close()
+
+    @property
+    def rule_format(self):
+        """Trusted native format pin; F03 protocol itself remains 1.0.0."""
+        return RULE_FORMAT if self._multi else f"ares.{self.owner}/1.0.0"
 
     @property
     def controls_ref(self):
@@ -416,8 +436,14 @@ class DownstreamResearchDomain:
     def proposal_context(self, task_id):
         if task_id is not None:
             self._task(task_id)
-        up = self._authorized()[0]
-        return {"domain": self.owner, "rule_id": self.rule_id, "version": self.version, "upstream": deepcopy(up)}
+        up, _, cat = self._authorized()
+        data = {"domain": self.owner, "rule_id": self.rule_id, "version": self.version, "upstream": deepcopy(up)}
+        if self._multi:
+            data["rule_format"] = RULE_FORMAT
+            # Context carries only the exact authorized native ref allowlist;
+            # module bodies/bindings remain behind protected catalog tools.
+            data["module_refs"] = [deepcopy(a["module_ref"]) for a in cat["class"]["modules"]]
+        return data
 
     def bind_proposal(self, task_id, step_id, slot, rule):
         """Trusted K05 post-settlement hook, deliberately NOT a model tool."""
@@ -427,6 +453,7 @@ class DownstreamResearchDomain:
         up, p, _ = self._authorized()
         proposal = _clean(rule)
         native_candidate(self.owner, proposal, self.rule_id, self.version, up, p)
+        require((proposal.get("format") == RULE_FORMAT) == self._multi, "candidate.format")
         with self._vault.txn():
             self._vault.put(task_id, f"proposal.{slot}", {"step": step_id, "rule": proposal})
 
@@ -592,7 +619,7 @@ class DownstreamResearchDomain:
                     material=_inspection_material(self.owner,up,cat,self._training))
             if tool == "catalog":
                 deficits = gaps(self.owner, up, cat)
-                return self._receipt(call, d, {"entries": len(cat), "deficits": len(deficits)},
+                return self._receipt(call, d, {"entries": len(self._catrefs) if self._multi else len(cat), "deficits": len(deficits)},
                     refs=tuple(to_version_ref(r, published=True) for r in self._catrefs),
                     material={"contracts": cat, "upstream_gaps": deficits, "gap_scope":"pinned_interface",
                               "does_not_assess_sample_values":True})
