@@ -1,3 +1,5 @@
+mod parser_graph;
+mod normalization_primitives;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde::{
@@ -208,6 +210,7 @@ enum Codec {
     JsonObject,
     OrderedKv,
     LiteralTemplate,
+    ComponentGraph,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,6 +240,8 @@ struct Parser {
     discriminators: BTreeMap<String, String>,
     captures: Vec<Capture>,
     template: Option<Template>,
+    graph: Option<V>,
+    execution_limits: Option<parser_graph::Limits>,
 }
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -261,13 +266,17 @@ impl Op {
             Self::Enum => "enum",
         }
     }
-    fn typ(&self) -> &'static str {
-        match self {
-            Self::UtcTimestamp | Self::SyslogYearTimestamp => "timestamp",
-            Self::UintBytes | Self::UintPort | Self::UintCount => "integer",
-            _ => "string",
-        }
+    const ALL: [Self; 7] = [Self::NonemptyString, Self::UtcTimestamp, Self::UintBytes,
+        Self::UintPort, Self::UintCount, Self::SyslogYearTimestamp, Self::Enum];
+
+    fn metadata(&self) -> Res<&'static normalization_primitives::Primitive> {
+        normalization_primitives::primitive(self.name())
     }
+}
+
+fn validate_normalization_catalog() -> Res<()> {
+    let names: Vec<_> = Op::ALL.iter().map(Op::name).collect();
+    normalization_primitives::validate(&names, MAX_INPUT, MAX_INT, 32)
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -378,6 +387,8 @@ struct Artifact {
     normalizers: Vec<Norm>,
     taxonomies: Vec<Tax>,
     module_definitions: Option<Vec<ModuleDefinition>>,
+    parser_components: Option<Vec<V>>,
+    parser_graph_dispatch: Option<V>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -449,17 +460,30 @@ impl Bundle {
             digest(&mv) == m.bundle_id && digest(&v["artifact"]) == m.artifact_digest,
             "bundle.digest",
         )?;
+        validate_normalization_catalog()?;
         let a: Artifact = decode(v["artifact"].clone())?;
+        let mut normalization_extension=VERSION;
+        for f in a.normalizers.iter().flat_map(|n|n.fields.iter()){
+            if f.operation.metadata()?.ir_extension==NORMALIZATION_EXTENSION{normalization_extension=NORMALIZATION_EXTENSION;}
+        }
         let multi = a.taxonomies.iter().any(|t|t.modules.is_some());
+        let graph=parser_extension(&a.parsers)==parser_graph::EXTENSION;
+        check(graph==a.parser_components.is_some()&&graph==a.parser_graph_dispatch.is_some()
+            && graph==v["artifact"].get("parser_components").is_some()&&graph==v["artifact"].get("parser_graph_dispatch").is_some(),"parser.graph.components_presence")?;
+        if graph{
+            let dispatch=parser_graph::dispatch_plan(&a.parsers,a.parser_components.as_deref().ok_or("parser.graph.components_presence")?)?;
+            check(a.parser_graph_dispatch.as_ref()==Some(&dispatch),"parser.graph.dispatch")?;
+        }
         check(multi == a.module_definitions.is_some() && multi == v["artifact"].get("module_definitions").is_some(), "module.definitions_presence")?;
         check(m.extensions == json!({"parser": parser_extension(&a.parsers),
-            "normalization": if a.normalizers.iter().any(|n| n.fields.iter().any(|f| matches!(f.operation, Op::UintPort | Op::UintCount | Op::SyslogYearTimestamp))) { NORMALIZATION_EXTENSION } else { VERSION },
+            "normalization": normalization_extension,
             "taxonomy": if multi { TAXONOMY_EXTENSION } else { VERSION }}), "manifest.compatibility")?;
         check(m.output_schema == if multi { MODULE_OUTPUT_SCHEMA } else { VERSION }, "manifest.output_schema")?;
-        check(m.validator_version == if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
+        check(m.validator_version == if graph {parser_graph::EXTENSION} else if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
         let mut rs = v["artifact"].clone();
         let mut groups=vec![("parsers","parser"),("normalizers","normalization"),("taxonomies","taxonomy")];
         if multi {groups.push(("module_definitions","taxonomy.module"));}
+        if graph {groups.push(("parser_components","parser.component"));rs.as_object_mut().unwrap().remove("parser_graph_dispatch");}
         for (arr, domain) in groups {
             for r in rs[arr].as_array_mut().unwrap() {
                 let r = r.as_object_mut().unwrap();
@@ -470,7 +494,8 @@ impl Bundle {
                     let legacy=r.get("module"); let current=r.get("modules");
                     check(matches!((legacy,current),(Some(V::Object(_)),None)|(None,Some(V::Array(_)))),"taxonomy.module_shape")?;
                     if current.is_some() {TAXONOMY_MULTI_FORMAT.to_owned()} else {"ares.taxonomy/1.0.0".to_owned()}
-                } else if domain=="taxonomy.module" { MODULE_FORMAT.to_owned() } else { format!("ares.{domain}/1.0.0") };
+                } else if domain=="taxonomy.module" { MODULE_FORMAT.to_owned() } else if domain=="parser.component" {parser_graph::COMPONENT_FORMAT.to_owned()}
+                else if domain=="parser" && r.get("codec").and_then(V::as_str)==Some("component-graph"){parser_graph::FORMAT.to_owned()} else { format!("ares.{domain}/1.0.0") };
                 r.insert("format".into(), json!(src_format));
                 r.insert("id".into(), json!(rr.id));
                 r.insert("version".into(), json!(rr.version));
@@ -506,10 +531,12 @@ impl Bundle {
 }
 fn printable(s: &str) -> bool { s.bytes().all(|b| (b' '..=b'~').contains(&b)) }
 fn check_template_presence(r: &Map<String,V>) -> Res<()> {
-    check(r.contains_key("template") == (r.get("codec").and_then(V::as_str) == Some("literal-template")), "parser.template_presence")
+    check(r.contains_key("template") == (r.get("codec").and_then(V::as_str) == Some("literal-template")), "parser.template_presence")?;
+    let graph=r.get("codec").and_then(V::as_str)==Some("component-graph");
+    check(graph==r.contains_key("graph")&&graph==r.contains_key("execution_limits"),"parser.graph.fields")
 }
 fn parser_extension(ps: &[Parser]) -> &'static str {
-    if ps.iter().any(|p| p.codec == Codec::LiteralTemplate) { TEMPLATE_EXTENSION } else { VERSION }
+    if ps.iter().any(|p|p.codec==Codec::ComponentGraph){parser_graph::EXTENSION}else if ps.iter().any(|p| p.codec == Codec::LiteralTemplate) { TEMPLATE_EXTENSION } else { VERSION }
 }
 fn template_valid(t: &Template, p: &Parser) -> bool {
     size(t.parts.len()) && t.parts.len() == p.captures.len() && printable(&t.suffix)
@@ -551,7 +578,8 @@ fn validate_parser(p: &Parser) -> Res<()> {
             check(match p.codec {
                 Codec::JsonObject => !p.discriminators.is_empty() && p.template.is_none(),
                 Codec::OrderedKv => p.discriminators.is_empty() && p.captures[0].required && p.template.is_none(),
-                Codec::LiteralTemplate => p.discriminators.is_empty() && p.template.as_ref().is_some_and(|t| template_valid(t, p)),
+                Codec::LiteralTemplate => p.discriminators.is_empty() && p.template.as_ref().is_some_and(|t| template_valid(t,p)),
+                Codec::ComponentGraph=>{parser_graph::validate_parser(p)?;true},
             }, "parser.codec")?;
     Ok(())
 }
@@ -608,7 +636,9 @@ impl Artifact {
                     .chain(ns.iter().map(|n| n.r.id.as_str()))
                     .chain(ts.iter().map(|t| t.r.id.as_str()))
                     .chain(defs.iter().map(|d|d.r.id.as_str())),
-            ),
+            ) && unique(ps.iter().map(|p|p.r.id.as_str())
+              .chain(ns.iter().map(|n|n.r.id.as_str())).chain(ts.iter().map(|t|t.r.id.as_str()))
+              .chain(defs.iter().map(|d|d.r.id.as_str())).chain(self.parser_components.as_deref().unwrap_or(&[]).iter().filter_map(|d|d["ref"]["id"].as_str()))),
             "rule.duplicate_id",
         )?;
         for p in ps { validate_parser(p)?; }
@@ -628,31 +658,31 @@ impl Artifact {
                 "normalization.shape",
             )?;
             for f in &n.fields {
+                let metadata = f.operation.metadata()?;
                 check(
                     TOKEN.is_match(&f.name)
                         && p.captures.iter().any(|c| c.name == f.capture)
-                        && f.typ == f.operation.typ(),
+                        && f.typ == metadata.output_type,
                     "normalization.field",
                 )?;
                 check(
-                    f.unit.as_deref()
-                        == if f.operation == Op::UintBytes {
-                            Some("bytes")
-                        } else {
-                            None
-                        },
+                    f.unit.as_deref() == metadata.unit.as_deref(),
                     "normalization.unit",
                 )?;
                 check(
-                    if f.operation == Op::Enum {
-                        size(f.mapping.len())
-                            && f.mapping.iter().all(|(k, v)| {
-                                !k.is_empty() && k.chars().count() <= 128 && TOKEN.is_match(v)
-                            })
-                    } else if f.operation == Op::SyslogYearTimestamp {
-                        f.mapping.len() == 1 && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some()
-                    } else {
-                        f.mapping.is_empty()
+                    match metadata.parameters.as_str() {
+                        "exact-dictionary" => {
+                            let entries = metadata.max_entries.ok_or("normalization.primitive_manifest")?;
+                            let chars = metadata.max_key_characters.ok_or("normalization.primitive_manifest")?;
+                            (1..=entries).contains(&f.mapping.len())
+                                && f.mapping.iter().all(|(k, v)| {
+                                    !k.is_empty() && k.chars().count() <= chars && TOKEN.is_match(v)
+                                })
+                        }
+                        "fixed-utc-offset" => f.mapping.len() == 1
+                            && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some(),
+                        "none" => f.mapping.is_empty(),
+                        _ => return Err("normalization.primitive_manifest"),
                     },
                     "normalization.mapping",
                 )?;
@@ -822,8 +852,8 @@ fn template_capture(raw: &str, t: &Template) -> Option<Obj> {
     }
     (remaining==t.suffix).then_some(out)
 }
-fn capture_path(p: &Parser, key: &str) -> String {
-    format!("{}{}",match p.codec { Codec::JsonObject=>"/", Codec::OrderedKv=>"token:", Codec::LiteralTemplate=>"template:" },key)
+fn capture_path(p: &Parser, key: &str) -> Res<String> {
+    Ok(format!("{}{}",match p.codec {Codec::JsonObject=>"/",Codec::OrderedKv=>"token:",Codec::LiteralTemplate=>"template:",Codec::ComponentGraph=>return parser_graph::capture_path(p,key)},key))
 }
 static OFFSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-][0-9]{2}:[0-9]{2}\z").unwrap());
 static SYSLOG_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([0-9]{1,2}) +([0-9]{4}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\z").unwrap());
@@ -865,7 +895,7 @@ fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
                 });
             }
             let n = s.parse::<u64>().map_err(|_| "range")?;
-            if n > if f.operation==Op::UintPort {65535} else {MAX_INT} {
+            if n > f.operation.metadata()?.maximum.ok_or("normalization.primitive_manifest")? {
                 return Err("range");
             }
             Ok(json!(n))
@@ -899,7 +929,7 @@ fn failure(o: &str, matched: &[Ref], d: &str) -> V {
 }
 type Caps<'a> = BTreeMap<&'a str,(Option<V>,String)>;
 type Match<'a> = Result<(&'a Parser,Caps<'a>,Vec<Ref>),V>;
-fn parse_input<'a>(all:&'a [Parser], x:&Input)->Res<Match<'a>> {
+fn parse_input<'a>(all:&'a [Parser], components:&[V], x:&Input)->Res<Match<'a>> {
         x.validate()?;
         let ps: Vec<_> = all.iter()
             .filter(|p| p.source == x.source)
@@ -924,10 +954,26 @@ fn parse_input<'a>(all:&'a [Parser], x:&Input)->Res<Match<'a>> {
                 errors.push("parser.resource".to_owned());
                 continue;
             }
+            if p.codec==Codec::ComponentGraph{
+                let p=*p;let r=parser_graph::run(p,components,&x.raw)?;
+                match r["outcome"].as_str(){
+                    Some("unique_match")=>{
+                        let caps:Caps<'a>=p.captures.iter().map(|c|{
+                            let row=&r["captures"][&c.name];(c.name.as_str(),(row.get("value").cloned(),row["path"].as_str().unwrap_or("").to_owned()))
+                        }).collect();
+                        hits.push((p,caps));
+                    }
+                    Some("parser_error")=>errors.extend(r["diagnostics"].as_array().ok_or("parser.graph.contract")?.iter().filter_map(V::as_str).map(str::to_owned)),
+                    Some("unknown_format")=>{},
+                    _=>return Err("parser.graph.contract"),
+                }
+                continue;
+            }
             let rec = match p.codec {
                 Codec::JsonObject => jr.clone(),
                 Codec::OrderedKv => ordered(&x.raw, p),
                 Codec::LiteralTemplate => p.template.as_ref().and_then(|t| template_capture(&x.raw,t)),
+                Codec::ComponentGraph=>None,
             };
             let Some(rec) = rec else { continue };
             if p.discriminators
@@ -951,15 +997,15 @@ fn parse_input<'a>(all:&'a [Parser], x:&Input)->Res<Match<'a>> {
                 .captures
                 .iter()
                 .map(|c| {
-                    (
+                    Ok((
                         c.name.as_str(),
                         (
                             rec.get(&c.key).cloned(),
-                            capture_path(p,&c.key),
+                            capture_path(p,&c.key)?,
                         ),
-                    )
+                    ))
                 })
-                .collect();
+                .collect::<Res<_>>()?;
             hits.push((*p, caps));
         }
         let mut matched: Vec<_> = hits.iter().map(|(p, _)| p.r.clone()).collect();
@@ -985,8 +1031,8 @@ fn parse_input<'a>(all:&'a [Parser], x:&Input)->Res<Match<'a>> {
         let (p,caps)=hits.pop().unwrap();
         Ok(Ok((p,caps,matched)))
 }
-fn parser_preview(ps:&[Parser], x:&Input)->Res<V> {
-    Ok(match parse_input(ps,x)? {
+fn parser_preview_all(ps:&[Parser],components:&[V],x:&Input)->Res<V> {
+    Ok(match parse_input(ps,components,x)? {
         Err(mut v)=>{ let m=v.as_object_mut().unwrap(); m.remove("event"); m.insert("captures".into(),V::Null); v },
         Ok((p,caps,matched))=>{
             let values:Obj=caps.into_iter().map(|(k,(v,path))| {
@@ -996,6 +1042,8 @@ fn parser_preview(ps:&[Parser], x:&Input)->Res<V> {
         }
     })
 }
+#[cfg(test)]
+fn parser_preview(ps:&[Parser],x:&Input)->Res<V>{parser_preview_all(ps,&[],x)}
 #[derive(PartialEq,Eq)]
 enum Application { Applicable, NotApplicable, Unknown }
 fn application(d:&ModuleDefinition,b:&ModuleBinding,vals:&BTreeMap<&str,V>,diagnostics:&[String])->Application {
@@ -1044,7 +1092,8 @@ fn semantic_lineage(event:&V)->Res<V> {
     for row in event["modules"].as_array().ok_or("examples.lineage")? {
         let id=row["id"].as_str().ok_or("examples.lineage")?;
         for f in row["fields"].as_object().ok_or("examples.lineage")?.keys() {
-            check(paths.insert(module_path(id,f),Some(&row["definition_ref"])).is_none(),"examples.lineage")?;
+            let definition=row.get("definition_ref");let path=if definition.is_some(){module_path(id,f)}else{format!("module.{f}")};
+            check(paths.insert(path,definition).is_none(),"examples.lineage")?;
         }
     }
     let lineage=event["lineage"].as_object().ok_or("examples.lineage")?;
@@ -1063,7 +1112,7 @@ fn semantic_lineage(event:&V)->Res<V> {
 }
 impl Bundle {
     fn evaluate(&self,x:&Input)->Res<V> {
-        let (p,caps,matched)=match parse_input(&self.a.parsers,x)? {Ok(m)=>m,Err(v)=>return Ok(v)};
+        let (p,caps,matched)=match parse_input(&self.a.parsers,self.a.parser_components.as_deref().unwrap_or(&[]),x)? {Ok(m)=>m,Err(v)=>return Ok(v)};
         let Some(n) = self.a.normalizers.iter().find(|n| n.parser == p.r) else {
             return Ok(failure(
                 "normalization_error",
@@ -1197,29 +1246,22 @@ impl Bundle {
             categories.insert(cat);
             let exp = &ex["expected"];
             let complete = exp["outcome"] == "complete";
-            check(
-                if complete {
-                    if exp.get("lineage").is_some(){shape(exp,&["outcome","diagnostics","core","modules","lineage"])}
-                    else {shape(exp, &["outcome", "diagnostics", "core", "modules"])}
-                } else {
-                    shape(exp, &["outcome", "diagnostics"])
-                },
-                "examples.expected",
-            )?;
-            check(
-                (cat != "positive" || complete) && (cat != "negative" || !complete),
-                "examples.category",
-            )?;
-            let input: Input = decode(
-                json!({"raw":ex["raw"],"source":ex["source"],"scope":ex["scope"],"observation_id":ex["observation_id"]}),
-            )?;
+            check((cat!="positive"||complete)&&(cat!="negative"||!complete),"examples.category")?;
+            let input:Input=decode(json!({"raw":ex["raw"],"source":ex["source"],"scope":ex["scope"],"observation_id":ex["observation_id"]}))?;
+            let parsed=if self.a.parser_components.is_some(){Some(parser_preview_all(&self.a.parsers,self.a.parser_components.as_deref().unwrap_or(&[]),&input)?)}else{None};
+            let graph=parsed.as_ref().is_some_and(|r|r["outcome"]=="unique_match"&&self.a.parsers.iter().any(|p|p.codec==Codec::ComponentGraph&&json!(p.r)==r["parser"]));
+            let mut keys=vec!["outcome","diagnostics"];
+            if complete{keys.extend(["core","modules"]);if graph||exp.get("lineage").is_some(){keys.push("lineage");}}
+            if graph{keys.push("parser_captures");}
+            check(shape(exp,&keys),"examples.expected")?;
             let r = self.evaluate(&input)?;
             let mut actual = json!({"outcome":r["outcome"],"diagnostics":r["diagnostics"]});
+            if graph {actual["parser_captures"]=parsed.as_ref().unwrap()["captures"].clone();}
             if r["outcome"] == "complete" {
                 actual["core"] = r["event"]["core"].clone();
                 actual["modules"] = r["event"]["modules"].clone();
+                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA||graph{actual["lineage"]=semantic_lineage(&r["event"])?;}
                 if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA {
-                    actual["lineage"]=semantic_lineage(&r["event"])?;
                     if actual==*exp {
                         let tax=r["event"]["taxonomy"]["id"].as_str().unwrap();
                         for m in r["event"]["modules"].as_array().unwrap() {
@@ -1236,34 +1278,64 @@ impl Bundle {
         )
     }
 }
-fn load_preview(v:V)->Res<Vec<Parser>> {
-    check(shape(&v,&["format","parser_extension","rules_digest","artifact_digest","parsers"]),"preview.shape")?;
+struct Preview{parsers:Vec<Parser>,components:Vec<V>}
+fn load_preview_all(v:V)->Res<Preview>{
+    let graph=v["parser_extension"]==parser_graph::EXTENSION;
+    let mut keys=vec!["format","parser_extension","rules_digest","artifact_digest","parsers"];
+    if graph{keys.extend(["parser_components","parser_graph_dispatch"]);}
+    check(shape(&v,&keys),"preview.shape")?;
     check(v["format"]==PARSER_PREVIEW && serde_json_canonicalizer::to_vec(&v).map_err(|_|"preview.shape")?.len()<=256*1024,"preview.version_or_resource")?;
     let ps:Vec<Parser>=decode(v["parsers"].clone())?;
-    check(size(ps.len()) && unique(ps.iter().map(|p|p.r.id.as_str())),"preview.rules")?;
-    check(v["parser_extension"]==parser_extension(&ps) && v["artifact_digest"]==digest(&v["parsers"]),"preview.digest_or_extension")?;
+    let components:Vec<V>=if graph{decode(v["parser_components"].clone())?}else{vec![]};
+    check(size(ps.len()) && unique(ps.iter().map(|p|p.r.id.as_str()).chain(components.iter().filter_map(|x|x["ref"]["id"].as_str()))),"preview.rules")?;
+    let art=if graph{json!({"parsers":v["parsers"],"parser_components":components,"parser_graph_dispatch":v["parser_graph_dispatch"]})}else{v["parsers"].clone()};
+    check(v["parser_extension"]==parser_extension(&ps) && v["artifact_digest"]==digest(&art),"preview.digest_or_extension")?;
     let mut source=v["parsers"].clone();
     for (row,p) in source.as_array_mut().unwrap().iter_mut().zip(&ps) {
-        let r=row.as_object_mut().ok_or("preview.rule")?;
-        check_template_presence(r)?;
-        check(p.r.valid(),"rule.ref")?;
+        let r=row.as_object_mut().ok_or("preview.rule")?;check_template_presence(r)?;check(p.r.valid(),"rule.ref")?;
         r.remove("ref").ok_or("rule.ref")?;
-        r.insert("format".into(),json!("ares.parser/1.0.0"));
-        r.insert("id".into(),json!(p.r.id)); r.insert("version".into(),json!(p.r.version));
-        check(digest(&json!(r))==p.r.digest,"rule.digest")?;
-        validate_parser(p)?;
+        r.insert("format".into(),json!(if p.codec==Codec::ComponentGraph{parser_graph::FORMAT}else{"ares.parser/1.0.0"}));
+        r.insert("id".into(),json!(p.r.id));r.insert("version".into(),json!(p.r.version));
+        check(digest(&json!(r))==p.r.digest,"rule.digest")?;validate_parser(p)?;
     }
-    check(v["rules_digest"]==digest(&source) && serde_json_canonicalizer::to_vec(&source).map_err(|_|"preview.shape")?.len()<=128*1024,"preview.rules_digest_or_resource")?;
-    Ok(ps)
+    if graph{
+        let mut defs=components.clone();
+        for d in &mut defs{let o=d.as_object_mut().ok_or("rule.ref")?;let r:Ref=decode(o.remove("ref").ok_or("rule.ref")?)?;
+            check(r.valid(),"rule.ref")?;o.insert("format".into(),json!(parser_graph::COMPONENT_FORMAT));o.insert("id".into(),json!(r.id));o.insert("version".into(),json!(r.version));
+            check(digest(&json!(o))==r.digest,"rule.digest")?;}
+        check(v["parser_graph_dispatch"]==parser_graph::dispatch_plan(&ps,&components)?,"parser.graph.dispatch")?;
+        source=json!({"parsers":source,"parser_components":defs});
+    }
+    check(v["rules_digest"]==digest(&source)&&serde_json_canonicalizer::to_vec(&source).map_err(|_|"preview.shape")?.len()<=128*1024,"preview.rules_digest_or_resource")?;
+    Ok(Preview{parsers:ps,components})
+}
+#[cfg(test)]
+fn load_preview(v:V)->Res<Vec<Parser>>{
+    let p=load_preview_all(v)?;check(parser_extension(&p.parsers)!=parser_graph::EXTENSION,"preview.legacy")?;Ok(p.parsers)
 }
 fn run() -> Res<V> {
+    validate_normalization_catalog()?;
     let args: Vec<_> = std::env::args().collect();
     check((3..=4).contains(&args.len()), "cli.usage")?;
-    if args[1]=="parse-preview" {
-        let ps=load_preview(file(&args[2])?)?;
+    if args[1]=="parse-preview"||args[1]=="inspect-graph" {
+        let preview=load_preview_all(file(&args[2])?)?;
         let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};
         let inputs:Vec<Input>=decode(rows)?; check(inputs.len()<=256,"input.batch_limit")?;
-        return Ok(V::Array(inputs.iter().map(|x| parser_preview(&ps,x)).collect::<Res<_>>()?));
+        if args[1]=="inspect-graph"{
+            check(preview.parsers.len()==1&&preview.parsers[0].codec==Codec::ComponentGraph,"preview.graph_single")?;
+            let p=&preview.parsers[0];
+            let mut out=Vec::new();let mut size=2usize;
+            for x in &inputs{
+                x.validate()?;check(x.source==p.source,"parser.source")?;
+                let row=parser_graph::run(p,&preview.components,&x.raw)?;
+                let bytes=serde_json_canonicalizer::to_vec(&row).map_err(|_|"preview.response_resource")?.len();
+                size=size.checked_add(bytes+usize::from(!out.is_empty())).ok_or("preview.response_resource")?;
+                // Existing F01 wire bound, not an arbitrary operational cap.
+                check(size as u64<=MAX_FILE,"preview.response_resource")?;out.push(row);
+            }
+            return Ok(V::Array(out));
+        }
+        return Ok(V::Array(inputs.iter().map(|x| parser_preview_all(&preview.parsers,&preview.components,x)).collect::<Res<_>>()?));
     }
     let b = Bundle::load(file(&args[2])?)?;
     match args[1].as_str() {
@@ -1296,6 +1368,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GRAPH_BUNDLE:&str=include_str!("../../schemas/f07/fixtures/graph-bundle.json");
+    const GRAPH_EXAMPLES:&str=include_str!("../../schemas/f05/fixtures/graph-examples.json");
+    #[test]
+    fn graph_native_frozen_controls_and_legacy_coexistence(){
+        let v=fixture(GRAPH_BUNDLE);let b=Bundle::load(v).unwrap();let examples=fixture(GRAPH_EXAMPLES);
+        let r=b.gate(examples.clone()).unwrap();assert_eq!(r["passed"],true,"{}",r);
+        let ex=&examples.as_array().unwrap()[12];let result=b.evaluate(&input(ex)).unwrap();assert_eq!(result["outcome"],"complete");
+        let p=b.a.parsers.iter().find(|p|p.codec==Codec::ComponentGraph).unwrap();
+        let result=parser_graph::run(p,b.a.parser_components.as_deref().unwrap(),&input(ex).raw).unwrap();
+        assert_eq!(result["outcome"],"unique_match");assert_eq!(result["captures"],ex["expected"]["parser_captures"]);
+        assert!(result["trace"].is_array());assert_eq!(result["resource_usage"]["layers"],3);
+    }
+    #[test]
+    fn graph_native_rehashed_dispatch_and_component_tamper_refused(){
+        let mut v=fixture(GRAPH_BUNDLE);v["artifact"]["parser_graph_dispatch"]["synthetic.graph"]["max_work"]=json!(1);
+        seal_artifact(&mut v);assert!(Bundle::load(v).is_err());
+        let mut v=fixture(GRAPH_BUNDLE);v["artifact"]["parser_components"][0]["description"]=json!("altered");
+        seal_artifact(&mut v);assert!(Bundle::load(v).is_err());
+    }
     const KV: &str = include_str!("../../schemas/f07/fixtures/baseline-bundle.json");
     const JSON: &str = include_str!("../../schemas/f07/fixtures/json-bundle.json");
     const KEX: &str = include_str!("../../schemas/f05/fixtures/baseline-examples.json");

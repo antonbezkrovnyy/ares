@@ -61,6 +61,13 @@ def capture_path(codec: str, key: str) -> str:
     return ("/" if codec == "json-object" else "template:" if codec == "literal-template" else "token:") + key
 
 
+def parser_capture_path(rule: Json, key: str) -> str:
+    if rule["codec"] == "component-graph":
+        from .parser_graph import graph_capture_path
+        return graph_capture_path(rule,key)
+    return capture_path(rule["codec"],key)
+
+
 def _printable_ascii(value):
     return type(value) is str and all(" " <= ch <= "~" for ch in value)
 
@@ -90,6 +97,10 @@ def _template_shape(p):
 
 def parser_shape(p: Json) -> None:
     require(type(p) is dict)
+    if p.get("codec")=="component-graph" or p.get("format")=="ares.parser/1.1.0":
+        from .parser_graph import graph_rule_shape, parser_graph_limits
+        graph_rule_shape(p,parser_graph_limits(p))
+        return
     shape(p, "format id version source capture_schema codec max_bytes discriminators captures"
           + (" template" if p.get("codec") == "literal-template" else ""))
     identity(p, "parser")
@@ -266,16 +277,22 @@ class RuleSet:
 
     __slots__ = ("__data",)
 
-    def __init__(self, parsers: list[Json], normalizers: list[Json], taxonomies: list[Json], *, module_definitions: list[Json] | None = None):
+    def __init__(self, parsers: list[Json], normalizers: list[Json], taxonomies: list[Json], *, module_definitions: list[Json] | None = None, parser_components: list[Json] | None = None):
         data = copy.deepcopy({"parsers": parsers, "normalizers": normalizers, "taxonomies": taxonomies})
         if module_definitions is not None:
             data["module_definitions"] = copy.deepcopy(module_definitions)
+        if parser_components is not None:data["parser_components"]=copy.deepcopy(parser_components)
         try:
             require(len(canonical_json(data)) <= 128 * 1024)
             for key, checker in (("parsers", parser_shape), ("normalizers", normalization_shape), ("taxonomies", taxonomy_shape)):
                 for rule in items(data[key]):
                     checker(rule)
                 unique(data[key], "id")
+            graph=any(p["codec"]=="component-graph" for p in data["parsers"])
+            require(graph==("parser_components" in data),"parser.graph.components_presence")
+            if graph:
+                from .parser_graph import graph_dispatch_plan
+                graph_dispatch_plan(data["parsers"],data["parser_components"])
             multi = any(t["format"] == TAXONOMY_MULTI_FORMAT for t in data["taxonomies"])
             require(multi == ("module_definitions" in data), "module.definitions_presence")
             definitions = data.get("module_definitions", [])
@@ -325,7 +342,7 @@ class RuleSet:
     @classmethod
     def from_dict(cls, data: Json) -> RuleSet:
         require(type(data) is dict)
-        shape(data, "parsers normalizers taxonomies" + (" module_definitions" if "module_definitions" in data else ""))
+        shape(data, "parsers normalizers taxonomies" + (" module_definitions" if "module_definitions" in data else "") + (" parser_components" if "parser_components" in data else ""))
         if "module_definitions" in data:
             require(type(data["module_definitions"]) is list, "module.definitions_presence")
         return cls(**data)

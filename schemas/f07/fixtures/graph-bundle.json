@@ -1,0 +1,481 @@
+{
+  "artifact": {
+    "normalizers": [
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "timestamp",
+            "mapping": {},
+            "name": "event_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "user",
+            "mapping": {},
+            "name": "actor",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "op",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "object",
+            "mapping": {},
+            "name": "document",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "bytes",
+            "mapping": {},
+            "name": "size_bytes",
+            "operation": "uint-bytes",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "parser": {
+          "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+          "id": "synthetic.document.parser.kv",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+          "id": "synthetic.document.normalization.kv",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "capture_schema": "1.0.0",
+        "fields": [
+          {
+            "capture": "timestamp",
+            "mapping": {},
+            "name": "event_time",
+            "operation": "utc-timestamp",
+            "required": true,
+            "type": "timestamp",
+            "unit": null
+          },
+          {
+            "capture": "user",
+            "mapping": {},
+            "name": "actor",
+            "operation": "nonempty-string",
+            "required": false,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "op",
+            "mapping": {
+              "list": "list",
+              "read": "read"
+            },
+            "name": "action",
+            "operation": "enum",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "object",
+            "mapping": {},
+            "name": "document",
+            "operation": "nonempty-string",
+            "required": true,
+            "type": "string",
+            "unit": null
+          },
+          {
+            "capture": "bytes",
+            "mapping": {},
+            "name": "size_bytes",
+            "operation": "uint-bytes",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "parser": {
+          "digest": "2ed7bf19cdffcb2e5ed79678cadc7b7a81f4b5a95bf43b3711ce707f204c390e",
+          "id": "graph.document",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "0686ae5705435d55d5f998666aea1b334087da4b0e5f323add2584f1c9485672",
+          "id": "graph.norm",
+          "version": "1.0.0"
+        }
+      }
+    ],
+    "parser_components": [
+      {
+        "description": "frame",
+        "expression": {
+          "kind": "sequence",
+          "parts": [
+            {
+              "component_ref": {
+                "digest": "e561339a894ec7c0acb7a51bf2fd82f8a651787b84a5c7a1a2839b0b6d57a1a5",
+                "id": "prefix",
+                "version": "1.0.0"
+              },
+              "id": "prefix",
+              "take": {
+                "kind": "literal"
+              }
+            },
+            {
+              "component_ref": {
+                "digest": "d533776766f7387408205d75e114cad9572c91e54a86fceb2df2dcb16f3de96c",
+                "id": "payload",
+                "version": "1.0.0"
+              },
+              "id": "payload",
+              "take": {
+                "kind": "rest"
+              }
+            }
+          ]
+        },
+        "kind": "composite",
+        "ref": {
+          "digest": "e26724ff010c28168f26d4b42e105d911f3d0cfd93551e33ffee929cfa60802e",
+          "id": "frame",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "description": "payload",
+        "kind": "atom",
+        "matcher": {
+          "kind": "text"
+        },
+        "ref": {
+          "digest": "d533776766f7387408205d75e114cad9572c91e54a86fceb2df2dcb16f3de96c",
+          "id": "payload",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "description": "prefix",
+        "kind": "literal",
+        "ref": {
+          "digest": "e561339a894ec7c0acb7a51bf2fd82f8a651787b84a5c7a1a2839b0b6d57a1a5",
+          "id": "prefix",
+          "version": "1.0.0"
+        },
+        "values": [
+          "IN#",
+          "IN:",
+          "IN|"
+        ]
+      }
+    ],
+    "parser_graph_dispatch": {
+      "synthetic.graph": {
+        "graph_candidates": 1,
+        "max_component_visits": 64,
+        "max_trace_bytes": 65536,
+        "max_work": 65536,
+        "worst_component_visits": 3
+      }
+    },
+    "parsers": [
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "timestamp",
+            "name": "timestamp",
+            "required": true
+          },
+          {
+            "key": "user",
+            "name": "user",
+            "required": false
+          },
+          {
+            "key": "op",
+            "name": "op",
+            "required": true
+          },
+          {
+            "key": "object",
+            "name": "object",
+            "required": true
+          },
+          {
+            "key": "bytes",
+            "name": "bytes",
+            "required": true
+          }
+        ],
+        "codec": "ordered-kv",
+        "discriminators": {},
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+          "id": "synthetic.document.parser.kv",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.audit"
+      },
+      {
+        "capture_schema": "1.0.0",
+        "captures": [
+          {
+            "key": "timestamp",
+            "name": "timestamp",
+            "required": true
+          },
+          {
+            "key": "user",
+            "name": "user",
+            "required": false
+          },
+          {
+            "key": "op",
+            "name": "op",
+            "required": true
+          },
+          {
+            "key": "object",
+            "name": "object",
+            "required": true
+          },
+          {
+            "key": "bytes",
+            "name": "bytes",
+            "required": true
+          }
+        ],
+        "codec": "component-graph",
+        "discriminators": {},
+        "execution_limits": {
+          "max_component_visits": 64,
+          "max_components": 16,
+          "max_depth": 12,
+          "max_input_bytes": 4096,
+          "max_items": 512,
+          "max_layers": 8,
+          "max_trace_bytes": 65536,
+          "max_trace_rows": 64,
+          "max_value_bytes": 65536,
+          "max_work": 65536
+        },
+        "graph": {
+          "exports": [
+            {
+              "key": "bytes",
+              "layer": "csv",
+              "pointer": "/bytes"
+            },
+            {
+              "key": "object",
+              "layer": "csv",
+              "pointer": "/object"
+            },
+            {
+              "key": "op",
+              "layer": "json",
+              "pointer": "/op"
+            },
+            {
+              "key": "timestamp",
+              "layer": "json",
+              "pointer": "/timestamp"
+            },
+            {
+              "key": "user",
+              "layer": "csv",
+              "pointer": "/user"
+            }
+          ],
+          "layers": [
+            {
+              "id": "frame",
+              "operation": {
+                "component_ref": {
+                  "digest": "e26724ff010c28168f26d4b42e105d911f3d0cfd93551e33ffee929cfa60802e",
+                  "id": "frame",
+                  "version": "1.0.0"
+                },
+                "kind": "component"
+              },
+              "source": {
+                "kind": "raw"
+              }
+            },
+            {
+              "id": "json",
+              "operation": {
+                "kind": "json",
+                "root": "object"
+              },
+              "source": {
+                "kind": "layer",
+                "layer": "frame",
+                "pointer": "/payload"
+              }
+            },
+            {
+              "id": "csv",
+              "operation": {
+                "columns": [
+                  "user",
+                  "object",
+                  "bytes"
+                ],
+                "delimiter": ",",
+                "kind": "csv",
+                "quote": "\""
+              },
+              "source": {
+                "kind": "layer",
+                "layer": "json",
+                "pointer": "/data"
+              }
+            }
+          ],
+          "selectors": [
+            {
+              "layer": "json",
+              "pointer": "/family",
+              "value": "invoice"
+            }
+          ],
+          "unmapped": "allow"
+        },
+        "max_bytes": 4096,
+        "ref": {
+          "digest": "2ed7bf19cdffcb2e5ed79678cadc7b7a81f4b5a95bf43b3711ce707f204c390e",
+          "id": "graph.document",
+          "version": "1.0.0"
+        },
+        "source": "synthetic.graph"
+      }
+    ],
+    "taxonomies": [
+      {
+        "class_id": "document.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "action"
+        },
+        "core": {
+          "action": "action",
+          "event_time": "event_time",
+          "object": "document",
+          "subject": "actor"
+        },
+        "module": {
+          "fields": [
+            {
+              "field": "size_bytes",
+              "name": "size",
+              "required": true,
+              "type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "id": "document",
+          "version": "1.0.0"
+        },
+        "normalization": {
+          "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+          "id": "synthetic.document.normalization.kv",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "24bd25a2f507a617937647a6266eb28ebf24f2fa5dc2f128246fb5e023dfd521",
+          "id": "synthetic.document.taxonomy.kv",
+          "version": "1.0.0"
+        }
+      },
+      {
+        "class_id": "document.read",
+        "class_version": "1.0.0",
+        "condition": {
+          "equals": "read",
+          "field": "action"
+        },
+        "core": {
+          "action": "action",
+          "event_time": "event_time",
+          "object": "document",
+          "subject": "actor"
+        },
+        "module": {
+          "fields": [
+            {
+              "field": "size_bytes",
+              "name": "size",
+              "required": true,
+              "type": "integer",
+              "unit": "bytes"
+            }
+          ],
+          "id": "document",
+          "version": "1.0.0"
+        },
+        "normalization": {
+          "digest": "0686ae5705435d55d5f998666aea1b334087da4b0e5f323add2584f1c9485672",
+          "id": "graph.norm",
+          "version": "1.0.0"
+        },
+        "ref": {
+          "digest": "cdce9848067bb3c5ac1d0f5806f5e3b1e3501348fe6a158e3195bb417b42335c",
+          "id": "graph.tax",
+          "version": "1.0.0"
+        }
+      }
+    ]
+  },
+  "manifest": {
+    "artifact_digest": "1230cedee5850fb3acf4e66042bfd12b1d6080009823cb6c297b088e5741b1cb",
+    "bundle_id": "b8f8196cfb5fc80d11be44d4a8d5bcdf6eab78405539b9e152ac3ca640e76c97",
+    "compiler_version": "1.0.0",
+    "examples_digest": "19234273f55ad78e31765f1b0dfcbaec45ca21f7d8ee9ee6fc1e86d31318f710",
+    "extensions": {
+      "normalization": "1.0.0",
+      "parser": "1.2.0",
+      "taxonomy": "1.0.0"
+    },
+    "format": "ares.ir.manifest/1.0.0",
+    "input_schema": "1.0.0",
+    "ir_version": "1.0.0",
+    "limits": {
+      "max_fields": 32,
+      "max_input_bytes": 4096,
+      "max_rules_per_domain": 32
+    },
+    "output_schema": "1.0.0",
+    "previous_bundle_id": null,
+    "rules_digest": "7159b2712358da21b5e6b69edccb72a8e469a37af49c6605341a019aa6509878",
+    "runtime_version": "1.0.0",
+    "validation_digest": "7e5f09f98c5942498c783450d4c9b87f11a7b7cf6cc2803dc831ba354182ed2c",
+    "validator_version": "1.2.0"
+  }
+}

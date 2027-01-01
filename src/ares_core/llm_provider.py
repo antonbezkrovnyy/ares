@@ -38,7 +38,8 @@ DOMAINS = ("parser", "normalization", "taxonomy")
 LEGACY_RULE_FORMATS = tuple(f"ares.{domain}/1.0.0" for domain in DOMAINS)
 TAXONOMY_MULTI_FORMAT = "ares.taxonomy/1.1.0"
 TAXONOMY_MODULE_FORMAT = "ares.taxonomy.module/1.0.0"
-RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,*ASSET_FORMATS)
+TAXONOMY_CLASS_FORMAT = "ares.taxonomy.class/1.0.0"
+RULE_FORMATS = (*LEGACY_RULE_FORMATS, TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT,TAXONOMY_CLASS_FORMAT,*ASSET_FORMATS)
 
 
 class ProposalError(ValueError):
@@ -115,7 +116,7 @@ def checked_rule_format(domain, rule_format=None):
     legacy = f"ares.{domain}/1.0.0"
     selected = legacy if rule_format is None else rule_format
     _require(type(selected) is str and
-             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT))
+             (selected == legacy or (domain == "taxonomy" and selected in (TAXONOMY_MULTI_FORMAT, TAXONOMY_MODULE_FORMAT, TAXONOMY_CLASS_FORMAT))
               or (domain=="normalization" and selected in ASSET_FORMATS)),
              "schema.unsupported")
     return selected
@@ -185,10 +186,17 @@ _TAXONOMY_MODULE_SCHEMA = _object(
     applicability=_object(all_of=_bounded(_MODULE_PREDICATE_SCHEMA, minimum=0)))
 
 
+_TAXONOMY_CLASS_SCHEMA = _object(
+    description={"type":"string","minLength":1,"maxLength":512},
+    aliases=_bounded(_STRING,minimum=0), actions=_bounded(_STRING),
+    module_relations=_bounded(_object(module_ref=_object(id=_STRING,version=_STRING,digest=_STRING),required=_BOOL)))
+
+
 def response_schema(domain, *, rule_format=None):
     selected = checked_rule_format(domain, rule_format)
     _require(selected not in ASSET_FORMATS, "schema.unsupported")
-    rule_schema = (_TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
+    rule_schema = (_TAXONOMY_CLASS_SCHEMA if selected == TAXONOMY_CLASS_FORMAT else
+                   _TAXONOMY_MODULE_SCHEMA if selected == TAXONOMY_MODULE_FORMAT else
                    _TAXONOMY_MULTI_SCHEMA if selected == TAXONOMY_MULTI_FORMAT else _SCHEMAS[domain])
     # Nested union, NOT a root anyOf (unsupported in strict structured output).
     unknown = _object(kind=_enum("unknown"), reason=_enum("insufficient_information", "unsupported_format"))
@@ -285,6 +293,16 @@ _TAXONOMY_MODULE_INSTRUCTIONS = (
 )
 
 
+_TAXONOMY_CLASS_INSTRUCTIONS = (
+    "Research a source-independent semantic class. Use the owner's actual authorized normalized teaching action and "
+    "explicit semantic labels. Aliases and canonical actions are sorted unique tokens; no source field names or "
+    "implicit class guesses. Every owner-approved exact module reference is bound in module_relations with explicit "
+    "required policy. Do not invent definitions or omit relations. Inspect protected owner catalog before drafting, "
+    "verify independent controls, and prefer exact approved reuse. Stage and finish do not publish. "
+    "If evidence is insufficient, defer rather than fabricate a class."
+)
+
+
 def _map(rows):
     _require(len(rows) <= 32 and len({r["key"] for r in rows}) == len(rows))
     return {r["key"]: r["value"] for r in rows}
@@ -297,6 +315,9 @@ def _materialize(context, result):
     if selected == TAXONOMY_MULTI_FORMAT:
         allowed_refs = checked_module_refs(context.get("module_refs"))
         _require("semantic_slots" not in context, "schema.unsupported")
+    elif selected == TAXONOMY_CLASS_FORMAT:
+        allowed_refs = checked_module_refs(context.get("module_refs"))
+        _require(context.get("upstream") is None and "upstream" in context and "semantic_slots" not in context, "schema.unsupported")
     elif selected == TAXONOMY_MODULE_FORMAT:
         semantic_slots = checked_semantic_slots(context.get("semantic_slots"))
         _require(context.get("upstream") is None and "upstream" in context
@@ -311,7 +332,11 @@ def _materialize(context, result):
     rule = copy.deepcopy(decision["rule"])
     rule.update(format=selected, id=context["rule_id"], version=context["version"])
     upstream = context["upstream"]
-    if selected == TAXONOMY_MODULE_FORMAT:
+    if selected == TAXONOMY_CLASS_FORMAT:
+        from .semantic_class import class_definition_shape
+        _require([r["module_ref"] for r in rule["module_relations"]] == allowed_refs,"proposal.module_ref_denied")
+        class_definition_shape(rule)
+    elif selected == TAXONOMY_MODULE_FORMAT:
         _require(rule["slots"] == semantic_slots, "proposal.semantic_slots_denied")
         module_definition_shape(rule)
     elif domain == "parser":

@@ -7,17 +7,19 @@ from .rules import DomainError, Json, RuleSet, ref, require, shape, token, MODUL
 
 VALIDATOR_VERSION = "1.0.0"
 MULTI_VALIDATOR_VERSION = "1.1.0"
+GRAPH_VALIDATOR_VERSION = "1.2.0"
 CATEGORIES = {"positive", "negative", "boundary"}
 
 
 def validator_version(rules: RuleSet) -> str:
-    return MULTI_VALIDATOR_VERSION if "module_definitions" in rules.to_dict() else VALIDATOR_VERSION
+    rd=rules.to_dict()
+    return GRAPH_VALIDATOR_VERSION if "parser_components" in rd else MULTI_VALIDATOR_VERSION if "module_definitions" in rd else VALIDATOR_VERSION
 
 
 def semantic_lineage(event: Json) -> Json:
     """Exact versioned held-out projection; refs validated separately from expected capture facts."""
     paths = {"core." + k: None for k in event["core"]}
-    paths.update({module_lineage_key(m["id"], f): m["definition_ref"] for m in event["modules"] for f in m["fields"]})
+    paths.update({(module_lineage_key(m["id"],f) if "definition_ref" in m else "module."+f):m.get("definition_ref") for m in event["modules"] for f in m["fields"]})
     require(set(paths) == set(event["lineage"]), "examples.lineage")
     result = {}
     for key, module_ref in paths.items():
@@ -51,17 +53,21 @@ def validate_rules(rules: RuleSet, examples: list[Json]) -> Json:
         ids.add(ex["id"])
         expected = ex["expected"]
         require(type(expected) is dict and "outcome" in expected and "diagnostics" in expected, "examples.invalid")
+        parsed=parse(rules,ex["raw"],ex["source"]) if "parser_components" in rd else None
+        graph=parsed is not None and parsed.get("parser") is not None and any(
+            ref(p)==parsed["parser"] and p["codec"]=="component-graph" for p in rd["parsers"])
         if expected["outcome"] == "complete":
-            shape(expected, "outcome diagnostics core modules" + (" lineage" if "lineage" in expected else ""))
+            shape(expected, "outcome diagnostics core modules" + (" lineage" if "lineage" in expected else "") + (" parser_captures" if graph else ""))
         else:
-            shape(expected, "outcome diagnostics")
+            shape(expected, "outcome diagnostics"+(" parser_captures" if graph else ""))
         require((ex["category"] != "positive" or expected["outcome"] == "complete")
                 and (ex["category"] != "negative" or expected["outcome"] != "complete"), "examples.invalid")
         actual = evaluate(rules, ex["raw"], ex["scope"], ex["source"], ex["observation_id"])
         projection = {"outcome": actual["outcome"], "diagnostics": actual["diagnostics"]}
+        if graph:projection["parser_captures"]=parsed["captures"]
         if actual["event"] is not None:
             projection.update(core=actual["event"]["core"], modules=actual["event"]["modules"])
-            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA:
+            if actual["event"]["schema_version"] == MODULE_OUTPUT_SCHEMA or graph:
                 projection["lineage"] = semantic_lineage(actual["event"])
         passed = canonical_json(projection) == canonical_json(expected)
         checks.append({"id": ex["id"], "passed": passed, "outcome": actual["outcome"]})

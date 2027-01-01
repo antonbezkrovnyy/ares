@@ -515,6 +515,19 @@ def _taxonomy_module_dependencies(rule, direct, scope):
     directly pinned by the published 1.1 mapping, in addition to its normalizer.
     """
     nonrules = [rec for rec in direct if rec["ref"]["kind"] != "rule"]
+    from .semantic_class import CLASS_FORMAT, SOURCE_FORMAT, is_semantic_catalog, check_semantic_catalog, check_source_binding
+    if is_semantic_catalog(nonrules):
+        from .domains.rules import DomainError
+        try:
+            cat=check_semantic_catalog(nonrules)
+            up=next(rec["content"] for rec in direct if rec["ref"]["kind"]=="rule" and rec["ref"]["domain"]=="normalization")
+            check_source_binding(cat,up)
+            cls=cat["class"]
+            _check((rule["class_id"],rule["class_version"],rule["condition"],rule["core"],rule["modules"])==
+                (cls["id"],cls["version"],cls["condition"],cls["roles"],cls["modules"]),"release.module_class")
+            return [rec for rec in nonrules if rec["content"].get("format")=="ares.taxonomy.module/1.0.0"]
+        except (DomainError, KeyError, TypeError, ValueError, StopIteration):
+            raise ReconcileError("release.module_class") from None
     classes, modules = [], []
     for rec in nonrules:
         r, body = rec["ref"], rec["content"]
@@ -602,6 +615,9 @@ def admit_releases(registry_session, bundles, scope, source, releases, *, suite_
             else:
                 _check(not rules, "release.upstream")
             if d == "taxonomy" and rule["format"] == "ares.taxonomy/1.1.0":
+                from .semantic_class import SOURCE_FORMAT
+                source_contracts=[r["content"] for r in direct if r["content"].get("format")==SOURCE_FORMAT]
+                _check(not source_contracts or (len(source_contracts)==1 and source_contracts[0]["source_id"]==source),"release.source")
                 for definition in _taxonomy_module_dependencies(rule,direct,scope):
                     ident=definition["content"]["id"]
                     prior=selected_modules.get(ident)

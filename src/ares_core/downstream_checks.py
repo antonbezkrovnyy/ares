@@ -249,6 +249,10 @@ def _fields(fields, columns, *, owner_operations=False):
 
 def check_catalog(owner, docs):
     """Pinned, owner-specific S08/S09 contracts. A search hit is never a contract."""
+    if owner == "taxonomy":
+        from .semantic_class import is_semantic_catalog, check_semantic_catalog
+        if is_semantic_catalog(docs):
+            return check_semantic_catalog(docs)
     if owner == "taxonomy" and is_module_catalog(docs):
         return check_module_catalog(docs)
     require(len(docs) == 2 and len({x["content"]["family"] for x in docs}) == 2, "catalog.invalid")
@@ -368,6 +372,8 @@ def candidate_view(owner, rule, upstream, parser, cat):
             elif f["operation"] in {"enum", "syslog-year-timestamp"}:
                 require(pinned == f["operation"], "candidate.dictionary")
         return _Stage(parser, rule)
+    from .semantic_class import check_source_binding
+    check_source_binding(cat, upstream, parser)
     cls = cat["class"]
     require(rule["class_id"] == cls["id"] and rule["class_version"] == cls["version"]
             and rule["condition"] == cls["condition"], "candidate.class")
@@ -386,7 +392,8 @@ def candidate_view(owner, rule, upstream, parser, cat):
 def _path(parser, capture):
     f = next((x for x in parser["captures"] if x["name"] == capture), None)
     require(f is not None, "observation.capture")
-    return {"json-object":"/", "ordered-kv":"token:", "literal-template":"template:"}[parser["codec"]] + f["key"]
+    from .domains.rules import parser_capture_path
+    return parser_capture_path(parser,f["key"])
 
 
 def _value_ok(typ, value):
@@ -503,6 +510,9 @@ def projection(owner, view, rule, upstream, parser, obs):
 
 
 def check_samples(owner, training, frozen, upstream_ref, upstream, parser, *, catalog=None):
+    if owner == "taxonomy" and catalog is not None:
+        from .semantic_class import check_source_binding
+        check_source_binding(catalog, upstream, parser)
     require(len(canonical_json([training, frozen])) <= 2 * 1024 * 1024, "research.size")
     _many(training, 16)
     _many(frozen, 128)

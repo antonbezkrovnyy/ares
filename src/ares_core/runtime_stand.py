@@ -165,7 +165,7 @@ def _verify_event_artifact(result, bundle):
               (modules[0]["id"],modules[0]["version"])==(t["module"]["id"],t["module"]["version"]),
               "stand.event_module_pin")
         return
-    from .domains.rules import typed_module_value, capture_path
+    from .domains.rules import typed_module_value, parser_capture_path
     definitions={_json_ref(m["ref"]):m for m in artifact["module_definitions"]}
     bindings={_json_ref(a["module_ref"]):a for a in t["modules"]}
     _need(len(bindings)==len(t["modules"]) and set(bindings)<=definitions.keys(),"stand.event_module_pin")
@@ -197,7 +197,7 @@ def _verify_event_artifact(result, bundle):
             path=event["lineage"]["module/"+module["id"]+"/"+name]
             _need(typed_module_value(slots[slot]["type"],value) and
                   path["module_definition"]==definition["ref"] and path["capture"]==f["capture"] and
-                  path["operation"]==f["operation"] and path["path"]==capture_path(parser["codec"],capture["key"]),
+                  path["operation"]==f["operation"] and path["path"]==parser_capture_path(parser,capture["key"]),
                   "stand.event_module_pin")
 
 

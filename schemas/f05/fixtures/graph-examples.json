@@ -1,0 +1,551 @@
+[
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 2048
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "document-read",
+    "observation_id": "00000000-0000-4000-8000-0000000000c8",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 0
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "zero-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000c9",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=0",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "modules": [
+        {
+          "fields": {
+            "size": 9007199254740991
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete"
+    },
+    "id": "max-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000ca",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=9007199254740991",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "trailing",
+    "observation_id": "00000000-0000-4000-8000-0000000000cb",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=2048 extra",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "missing-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000cc",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.invalid"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "not-integer",
+    "observation_id": "00000000-0000-4000-8000-0000000000cd",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=abc",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "negative-bytes",
+    "observation_id": "00000000-0000-4000-8000-0000000000ce",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=-1",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.range"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "overflow",
+    "observation_id": "00000000-0000-4000-8000-0000000000cf",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=9007199254740992",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.empty"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "empty",
+    "observation_id": "00000000-0000-4000-8000-0000000000d0",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=read object=doc-12 bytes=",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.event_time.timestamp_context_or_format"
+      ],
+      "outcome": "normalization_error"
+    },
+    "id": "no-zone",
+    "observation_id": "00000000-0000-4000-8000-0000000000d1",
+    "raw": "2026-03-10T10:15:00 user=demo-7 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.actor.missing",
+        "taxonomy.missing_capability"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "missing-actor",
+    "observation_id": "00000000-0000-4000-8000-0000000000d2",
+    "raw": "2026-03-10T13:15:00+03:00 op=read object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error"
+    },
+    "id": "unknown-class",
+    "observation_id": "00000000-0000-4000-8000-0000000000d3",
+    "raw": "2026-03-10T13:15:00+03:00 user=demo-7 op=list object=doc-12 bytes=2048",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.audit"
+  },
+  {
+    "category": "positive",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "op",
+          "operation": "enum",
+          "path": "graph:json/op"
+        },
+        "core.class": {
+          "capture": "op",
+          "operation": "enum",
+          "path": "graph:json/op"
+        },
+        "core.event_time": {
+          "capture": "timestamp",
+          "operation": "utc-timestamp",
+          "path": "graph:json/timestamp"
+        },
+        "core.object": {
+          "capture": "object",
+          "operation": "nonempty-string",
+          "path": "graph:csv/object"
+        },
+        "core.subject": {
+          "capture": "user",
+          "operation": "nonempty-string",
+          "path": "graph:csv/user"
+        },
+        "module.size": {
+          "capture": "bytes",
+          "operation": "uint-bytes",
+          "path": "graph:csv/bytes"
+        }
+      },
+      "modules": [
+        {
+          "fields": {
+            "size": 2048
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete",
+      "parser_captures": {
+        "bytes": {
+          "path": "graph:csv/bytes",
+          "state": "present",
+          "value": "2048"
+        },
+        "object": {
+          "path": "graph:csv/object",
+          "state": "present",
+          "value": "doc-12"
+        },
+        "op": {
+          "path": "graph:json/op",
+          "state": "present",
+          "value": "read"
+        },
+        "timestamp": {
+          "path": "graph:json/timestamp",
+          "state": "present",
+          "value": "2026-03-10T11:15:00+01:00"
+        },
+        "user": {
+          "path": "graph:csv/user",
+          "state": "present",
+          "value": "demo-7"
+        }
+      }
+    },
+    "id": "graph-1",
+    "observation_id": "00000000-0000-4000-8000-000000000385",
+    "raw": "IN:{\"family\":\"invoice\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"op\":\"read\",\"data\":\"demo-7,doc-12,2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.graph"
+  },
+  {
+    "category": "boundary",
+    "expected": {
+      "core": {
+        "action": "read",
+        "class": "document.read",
+        "event_time": "2026-03-10T10:15:00Z",
+        "object": "doc-12",
+        "subject": "demo-7"
+      },
+      "diagnostics": [],
+      "lineage": {
+        "core.action": {
+          "capture": "op",
+          "operation": "enum",
+          "path": "graph:json/op"
+        },
+        "core.class": {
+          "capture": "op",
+          "operation": "enum",
+          "path": "graph:json/op"
+        },
+        "core.event_time": {
+          "capture": "timestamp",
+          "operation": "utc-timestamp",
+          "path": "graph:json/timestamp"
+        },
+        "core.object": {
+          "capture": "object",
+          "operation": "nonempty-string",
+          "path": "graph:csv/object"
+        },
+        "core.subject": {
+          "capture": "user",
+          "operation": "nonempty-string",
+          "path": "graph:csv/user"
+        },
+        "module.size": {
+          "capture": "bytes",
+          "operation": "uint-bytes",
+          "path": "graph:csv/bytes"
+        }
+      },
+      "modules": [
+        {
+          "fields": {
+            "size": 0
+          },
+          "id": "document",
+          "version": "1.0.0"
+        }
+      ],
+      "outcome": "complete",
+      "parser_captures": {
+        "bytes": {
+          "path": "graph:csv/bytes",
+          "state": "present",
+          "value": "0"
+        },
+        "object": {
+          "path": "graph:csv/object",
+          "state": "present",
+          "value": "doc-12"
+        },
+        "op": {
+          "path": "graph:json/op",
+          "state": "present",
+          "value": "read"
+        },
+        "timestamp": {
+          "path": "graph:json/timestamp",
+          "state": "present",
+          "value": "2026-03-10T11:15:00+01:00"
+        },
+        "user": {
+          "path": "graph:csv/user",
+          "state": "present",
+          "value": "demo-7"
+        }
+      }
+    },
+    "id": "graph-2",
+    "observation_id": "00000000-0000-4000-8000-000000000386",
+    "raw": "IN:{\"family\":\"invoice\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"op\":\"read\",\"data\":\"demo-7,doc-12,0\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.graph"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "parser.no_match"
+      ],
+      "outcome": "unknown_format"
+    },
+    "id": "graph-3",
+    "observation_id": "00000000-0000-4000-8000-000000000387",
+    "raw": "IN:{\"family\":true,\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"op\":\"read\",\"data\":\"demo-7,doc-12,2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.graph"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "normalization.size_bytes.invalid"
+      ],
+      "outcome": "normalization_error",
+      "parser_captures": {
+        "bytes": {
+          "path": "graph:csv/bytes",
+          "state": "present",
+          "value": "bad"
+        },
+        "object": {
+          "path": "graph:csv/object",
+          "state": "present",
+          "value": "doc-12"
+        },
+        "op": {
+          "path": "graph:json/op",
+          "state": "present",
+          "value": "read"
+        },
+        "timestamp": {
+          "path": "graph:json/timestamp",
+          "state": "present",
+          "value": "2026-03-10T11:15:00+01:00"
+        },
+        "user": {
+          "path": "graph:csv/user",
+          "state": "present",
+          "value": "demo-7"
+        }
+      }
+    },
+    "id": "graph-4",
+    "observation_id": "00000000-0000-4000-8000-000000000388",
+    "raw": "IN:{\"family\":\"invoice\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"op\":\"read\",\"data\":\"demo-7,doc-12,bad\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.graph"
+  },
+  {
+    "category": "negative",
+    "expected": {
+      "diagnostics": [
+        "taxonomy.no_class"
+      ],
+      "outcome": "taxonomy_error",
+      "parser_captures": {
+        "bytes": {
+          "path": "graph:csv/bytes",
+          "state": "present",
+          "value": "2048"
+        },
+        "object": {
+          "path": "graph:csv/object",
+          "state": "present",
+          "value": "doc-12"
+        },
+        "op": {
+          "path": "graph:json/op",
+          "state": "present",
+          "value": "list"
+        },
+        "timestamp": {
+          "path": "graph:json/timestamp",
+          "state": "present",
+          "value": "2026-03-10T11:15:00+01:00"
+        },
+        "user": {
+          "path": "graph:csv/user",
+          "state": "present",
+          "value": "demo-7"
+        }
+      }
+    },
+    "id": "graph-5",
+    "observation_id": "00000000-0000-4000-8000-000000000389",
+    "raw": "IN:{\"family\":\"invoice\",\"timestamp\":\"2026-03-10T11:15:00+01:00\",\"op\":\"list\",\"data\":\"demo-7,doc-12,2048\"}",
+    "scope": {
+      "environment_id": "00000000-0000-4000-8000-00000000000d",
+      "installation_id": "00000000-0000-4000-8000-00000000000b",
+      "tenant_id": "00000000-0000-4000-8000-00000000000c"
+    },
+    "source": "synthetic.graph"
+  }
+]

@@ -611,6 +611,8 @@ class KnowledgeSession:
             # string, staged object, or another version with a matching family ID.
             if kind == "rule":
                 self._native(doc, ref, resolved)
+            elif kind == "dictionary" and self.domain == "taxonomy":
+                self._class_dictionary(doc, ref, resolved)
             prior = self._prior(db, operation_id, fp)
             if prior is not None:
                 return prior
@@ -628,6 +630,19 @@ class KnowledgeSession:
         return ref
 
     @staticmethod
+    def _class_dictionary(doc, pin, resolved):
+        from .semantic_class import CLASS_FORMAT, SOURCE_FORMAT, verify_class_dependencies, check_semantic_catalog
+        rec = {"ref":pin,"content":doc,"dependencies":[r["ref"] for r in resolved]}
+        try:
+            if doc.get("format") == CLASS_FORMAT or pin["id"].startswith("class:"):
+                _need(doc.get("format") == CLASS_FORMAT,"knowledge.class_identity")
+                verify_class_dependencies(rec, resolved)
+            elif doc.get("format") == SOURCE_FORMAT:
+                check_semantic_catalog([rec,*resolved])
+        except (DomainError, KeyError, TypeError, ValueError):
+            raise KnowledgeError("knowledge.class_dependencies") from None
+
+    @staticmethod
     def _native(doc, ref, resolved):
         domain = ref["domain"]
         try:
@@ -642,21 +657,24 @@ class KnowledgeSession:
             _need(len(matches) == 1 and expected == native_ref(matches[0]["content"]),
                   "knowledge.native_dependency")
         if domain == "taxonomy" and doc.get("format") == "ares.taxonomy/1.1.0":
-            from .downstream_module_catalog import check_module_catalog
+            from .downstream_checks import check_catalog
+            from .semantic_class import check_source_binding
             try:
                 catalogs = [r for r in resolved if r["ref"]["kind"] == "dictionary"]
                 _need(len(catalogs) + 1 == len(resolved), "knowledge.module_dependencies")
-                cat = check_module_catalog(catalogs)
+                cat = check_catalog("taxonomy", catalogs)
+                check_source_binding(cat, matches[0]["content"])
                 cls = cat["class"]
                 _need((doc["class_id"], doc["class_version"], doc["condition"], doc["core"], doc["modules"]) ==
                       (cls["id"], cls["version"], cls["condition"], cls["roles"], cls["modules"]),
                       "knowledge.module_dependencies")
                 # Class dependency graph must explicitly pin the same independent
                 # native module releases; no hidden body, alias, or latest lookup.
-                class_record = next(r for r in catalogs if r["content"].get("family") == "class")
-                module_refs = [r["ref"] for r in catalogs if r is not class_record]
-                _need(sorted(map(_json, class_record["dependencies"])) == sorted(map(_json, module_refs)),
-                      "knowledge.module_dependencies")
+                if "semantic_class" not in cat:
+                    class_record = next(r for r in catalogs if r["content"].get("family") == "class")
+                    module_refs = [r["ref"] for r in catalogs if r is not class_record]
+                    _need(sorted(map(_json, class_record["dependencies"])) == sorted(map(_json, module_refs)),
+                          "knowledge.module_dependencies")
             except (DomainError, KeyError, ValueError, TypeError, StopIteration):
                 raise KnowledgeError("knowledge.module_dependencies") from None
 
@@ -766,6 +784,14 @@ class KnowledgeSession:
                               "ORDER BY c.digest LIMIT ?", (self._sc, ref["domain"], ref["id"], _MAX_GRAPH + 1)).fetchall()
             _need(len(rows) <= _MAX_GRAPH, "knowledge.impact_limit")
             peers = [material(self._row_ref(row)) for row in rows]
+        elif ref["domain"] == "taxonomy" and ref["kind"] == "dictionary" and ref["id"].startswith("class:"):
+            rows = db.execute("SELECT c.domain,c.kind,c.entity_id,c.version,c.digest FROM k01_heads h "
+                              "JOIN k01_candidates c ON c.scope=h.scope AND c.digest=h.digest WHERE "
+                              "h.scope=? AND h.domain='taxonomy' AND h.kind='dictionary' AND c.entity_id LIKE 'class:%' "
+                              "AND h.entity_id<>? ORDER BY c.digest LIMIT ?", (self._sc, ref["id"], _MAX_GRAPH + 1)).fetchall()
+            _need(len(rows) <= _MAX_GRAPH, "knowledge.impact_limit")
+            peers = [material(self._row_ref(row)) for row in rows]
+            self._class_dictionary(candidate["content"],ref,deps)
         related = {}
         for rec in [*closure.values(), *impacted, *peers]:
             for e in rec["evidence"]:

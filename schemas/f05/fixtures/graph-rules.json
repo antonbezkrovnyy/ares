@@ -1,0 +1,417 @@
+{
+  "normalizers": [
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "timestamp",
+          "mapping": {},
+          "name": "event_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "user",
+          "mapping": {},
+          "name": "actor",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "op",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "object",
+          "mapping": {},
+          "name": "document",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "bytes",
+          "mapping": {},
+          "name": "size_bytes",
+          "operation": "uint-bytes",
+          "required": true,
+          "unit": "bytes"
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "synthetic.document.normalization.kv",
+      "parser": {
+        "digest": "8beefcff5ffdab9e5aa85eed233e5253c8c7e4d6bb4cc6e1a2078e53038cc42d",
+        "id": "synthetic.document.parser.kv",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "fields": [
+        {
+          "capture": "timestamp",
+          "mapping": {},
+          "name": "event_time",
+          "operation": "utc-timestamp",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "user",
+          "mapping": {},
+          "name": "actor",
+          "operation": "nonempty-string",
+          "required": false,
+          "unit": null
+        },
+        {
+          "capture": "op",
+          "mapping": {
+            "list": "list",
+            "read": "read"
+          },
+          "name": "action",
+          "operation": "enum",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "object",
+          "mapping": {},
+          "name": "document",
+          "operation": "nonempty-string",
+          "required": true,
+          "unit": null
+        },
+        {
+          "capture": "bytes",
+          "mapping": {},
+          "name": "size_bytes",
+          "operation": "uint-bytes",
+          "required": true,
+          "unit": "bytes"
+        }
+      ],
+      "format": "ares.normalization/1.0.0",
+      "id": "graph.norm",
+      "parser": {
+        "digest": "2ed7bf19cdffcb2e5ed79678cadc7b7a81f4b5a95bf43b3711ce707f204c390e",
+        "id": "graph.document",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "parser_components": [
+    {
+      "description": "frame",
+      "expression": {
+        "kind": "sequence",
+        "parts": [
+          {
+            "component_ref": {
+              "digest": "e561339a894ec7c0acb7a51bf2fd82f8a651787b84a5c7a1a2839b0b6d57a1a5",
+              "id": "prefix",
+              "version": "1.0.0"
+            },
+            "id": "prefix",
+            "take": {
+              "kind": "literal"
+            }
+          },
+          {
+            "component_ref": {
+              "digest": "d533776766f7387408205d75e114cad9572c91e54a86fceb2df2dcb16f3de96c",
+              "id": "payload",
+              "version": "1.0.0"
+            },
+            "id": "payload",
+            "take": {
+              "kind": "rest"
+            }
+          }
+        ]
+      },
+      "format": "ares.parser.component/1.0.0",
+      "id": "frame",
+      "kind": "composite",
+      "version": "1.0.0"
+    },
+    {
+      "description": "payload",
+      "format": "ares.parser.component/1.0.0",
+      "id": "payload",
+      "kind": "atom",
+      "matcher": {
+        "kind": "text"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "description": "prefix",
+      "format": "ares.parser.component/1.0.0",
+      "id": "prefix",
+      "kind": "literal",
+      "values": [
+        "IN#",
+        "IN:",
+        "IN|"
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "parsers": [
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "timestamp",
+          "name": "timestamp",
+          "required": true
+        },
+        {
+          "key": "user",
+          "name": "user",
+          "required": false
+        },
+        {
+          "key": "op",
+          "name": "op",
+          "required": true
+        },
+        {
+          "key": "object",
+          "name": "object",
+          "required": true
+        },
+        {
+          "key": "bytes",
+          "name": "bytes",
+          "required": true
+        }
+      ],
+      "codec": "ordered-kv",
+      "discriminators": {},
+      "format": "ares.parser/1.0.0",
+      "id": "synthetic.document.parser.kv",
+      "max_bytes": 4096,
+      "source": "synthetic.audit",
+      "version": "1.0.0"
+    },
+    {
+      "capture_schema": "1.0.0",
+      "captures": [
+        {
+          "key": "timestamp",
+          "name": "timestamp",
+          "required": true
+        },
+        {
+          "key": "user",
+          "name": "user",
+          "required": false
+        },
+        {
+          "key": "op",
+          "name": "op",
+          "required": true
+        },
+        {
+          "key": "object",
+          "name": "object",
+          "required": true
+        },
+        {
+          "key": "bytes",
+          "name": "bytes",
+          "required": true
+        }
+      ],
+      "codec": "component-graph",
+      "discriminators": {},
+      "execution_limits": {
+        "max_component_visits": 64,
+        "max_components": 16,
+        "max_depth": 12,
+        "max_input_bytes": 4096,
+        "max_items": 512,
+        "max_layers": 8,
+        "max_trace_bytes": 65536,
+        "max_trace_rows": 64,
+        "max_value_bytes": 65536,
+        "max_work": 65536
+      },
+      "format": "ares.parser/1.1.0",
+      "graph": {
+        "exports": [
+          {
+            "key": "bytes",
+            "layer": "csv",
+            "pointer": "/bytes"
+          },
+          {
+            "key": "object",
+            "layer": "csv",
+            "pointer": "/object"
+          },
+          {
+            "key": "op",
+            "layer": "json",
+            "pointer": "/op"
+          },
+          {
+            "key": "timestamp",
+            "layer": "json",
+            "pointer": "/timestamp"
+          },
+          {
+            "key": "user",
+            "layer": "csv",
+            "pointer": "/user"
+          }
+        ],
+        "layers": [
+          {
+            "id": "frame",
+            "operation": {
+              "component_ref": {
+                "digest": "e26724ff010c28168f26d4b42e105d911f3d0cfd93551e33ffee929cfa60802e",
+                "id": "frame",
+                "version": "1.0.0"
+              },
+              "kind": "component"
+            },
+            "source": {
+              "kind": "raw"
+            }
+          },
+          {
+            "id": "json",
+            "operation": {
+              "kind": "json",
+              "root": "object"
+            },
+            "source": {
+              "kind": "layer",
+              "layer": "frame",
+              "pointer": "/payload"
+            }
+          },
+          {
+            "id": "csv",
+            "operation": {
+              "columns": [
+                "user",
+                "object",
+                "bytes"
+              ],
+              "delimiter": ",",
+              "kind": "csv",
+              "quote": "\""
+            },
+            "source": {
+              "kind": "layer",
+              "layer": "json",
+              "pointer": "/data"
+            }
+          }
+        ],
+        "selectors": [
+          {
+            "layer": "json",
+            "pointer": "/family",
+            "value": "invoice"
+          }
+        ],
+        "unmapped": "allow"
+      },
+      "id": "graph.document",
+      "max_bytes": 4096,
+      "source": "synthetic.graph",
+      "version": "1.0.0"
+    }
+  ],
+  "taxonomies": [
+    {
+      "class_id": "document.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "action"
+      },
+      "core": {
+        "action": "action",
+        "event_time": "event_time",
+        "object": "document",
+        "subject": "actor"
+      },
+      "format": "ares.taxonomy/1.0.0",
+      "id": "synthetic.document.taxonomy.kv",
+      "module": {
+        "fields": [
+          {
+            "field": "size_bytes",
+            "name": "size",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "id": "document",
+        "version": "1.0.0"
+      },
+      "normalization": {
+        "digest": "21cbf2a64ef62f324f141e9112234c92991bbd45f9ef67b38fb73784f97f2197",
+        "id": "synthetic.document.normalization.kv",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "class_id": "document.read",
+      "class_version": "1.0.0",
+      "condition": {
+        "equals": "read",
+        "field": "action"
+      },
+      "core": {
+        "action": "action",
+        "event_time": "event_time",
+        "object": "document",
+        "subject": "actor"
+      },
+      "format": "ares.taxonomy/1.0.0",
+      "id": "graph.tax",
+      "module": {
+        "fields": [
+          {
+            "field": "size_bytes",
+            "name": "size",
+            "required": true,
+            "type": "integer",
+            "unit": "bytes"
+          }
+        ],
+        "id": "document",
+        "version": "1.0.0"
+      },
+      "normalization": {
+        "digest": "0686ae5705435d55d5f998666aea1b334087da4b0e5f323add2584f1c9485672",
+        "id": "graph.norm",
+        "version": "1.0.0"
+      },
+      "version": "1.0.0"
+    }
+  ]
+}
