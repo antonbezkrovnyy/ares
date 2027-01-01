@@ -3,7 +3,7 @@ A finite local script, not a model. Initial failure uses real F05 fixture.
 No Rust bundle activation claimed or performed.
 """
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime,timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -28,6 +28,12 @@ from ares_core.research_reconcile import ResearchReconciler
 from ares_core.runtime_flow import RuntimeFlow
 from ares_core.scheduler import Scheduler
 from ares_core.state import SQLiteStateStore
+
+# Test-only case headroom for the same finite scripted three-owner fixture.
+# Under concurrent local load Parser+Normalization alone measured 73.27s;
+# a prior 120s fixture reached WAIT_RESOURCE at Taxonomy. Preserve all actual
+# F03/F04 call, tool and token limits, and never extend a production case.
+TEST_CASE_SECONDS=600
 
 def uid():return str(uuid4())
 
@@ -64,7 +70,7 @@ class Coordinated(TestCase):
         self.assertEqual(self.initial["outcome"],"unknown_format");signal,=self.k06.collect(SOURCE);self.feedback=signal["feedback_ref"]
         self.j=CoordinationJournal(self.root/"coord.db");self.addCleanup(self.j.close);self.refuse=set();self.release_allowed=True;self.co=self.open()
         self.cid=self.co.create_case(self.feedback,case_limits=self.total,route_refs=self.route,stage_limits={n:StageLimits(12,16,65536,2048,16,1) for n in DOMAINS},
-            deadline=timestamp(self.gw.clock()+timedelta(seconds=120)),synthetic_authorized=True)
+            deadline=timestamp(self.gw.clock()+timedelta(seconds=TEST_CASE_SECONDS)),synthetic_authorized=True)
         self.p_cases=_parser_suite();self.p_proof=_parser_controls(self.w["parser"],self.gate,_RULE,self.p_cases)
     def open(self,j=None):
         return ResearchCoordinator(j or self.j,self.k06,self.wf,self.material,self.reader,self.provider,authorize_case=lambda c:True,
@@ -102,11 +108,17 @@ class Coordinated(TestCase):
     def err(self,code,fn,*a,**kw):
         with self.assertRaises(CoordinationError) as e:fn(*a,**kw)
         self.assertEqual(str(e.exception),"coordination."+code)
+    def assert_awaiting_owner_release(self,result,name):
+        stage=result["stages"][name];task=self.ctrl.get_task(stage["task_id"])
+        remaining=(datetime.fromisoformat(result["deadline"].replace("Z","+00:00"))-self.gw.clock()).total_seconds()
+        self.assertEqual(stage["phase"],"awaiting_owner_release",
+            f"owner={name} state={task['state']} reason={task.get('reason_code')} "
+            f"settled={result['accounting']['settled']} case_remaining_ms={int(remaining*1000)}")
     def test_real_three_owner_chain(self):
         p=self.parser();r=self.prepare("parser",p);tid=r["stages"]["parser"]["task_id"]
         j=CoordinationJournal(self.root/"coord.db");self.addCleanup(j.close);self.co=self.open(j)
         self.assertEqual(self.prepare("parser",p)["stages"]["parser"]["task_id"],tid)
-        out=self.drive("parser",p);self.assertEqual(out["stages"]["parser"]["phase"],"awaiting_owner_release")
+        out=self.drive("parser",p);self.assert_awaiting_owner_release(out,"parser")
         self.assertIsNone(self.reader.head("rule",_RULE,domain="parser"))
         p_rule=p.rule_for_candidate(tid,self.ctrl.get_task(tid)["result_refs"][0]);p_ref=_publish_parser(self.w["parser"],self.p["parser"],p_rule,self.p_proof)
         self.release_allowed=False;self.err("release_denied",self.co.accept_release,self.cid,"parser",self.o["parser"],p_ref,p)
@@ -122,11 +134,11 @@ class Coordinated(TestCase):
         self.assertEqual(len({name for _,name in self.scripted}),1)
         r=self.prepare("normalization",n,p_rule);self.assertEqual(self.ctrl.get_requirement(r["stages"]["normalization"]["requirement_id"])["state"],"SATISFIED")
         r=self.drive("normalization",n);ntid=r["stages"]["normalization"]["task_id"]
-        self.assertEqual(r["stages"]["normalization"]["phase"],"awaiting_owner_release")
+        self.assert_awaiting_owner_release(r,"normalization")
         nref=self.k06.publish_terminal(ntid,self.w["normalization"],self.p["normalization"]);self.co.accept_release(self.cid,"normalization",self.o["normalization"],nref,n)
         t=self.downstream("taxonomy",nref,p_rule,self.reader.read(nref)["content"]);self.prepare("taxonomy",t,p_rule)
         r=self.drive("taxonomy",t);ttid=r["stages"]["taxonomy"]["task_id"]
-        self.assertEqual(r["stages"]["taxonomy"]["phase"],"awaiting_owner_release");self.assertEqual(r["status"],"coordination_incomplete")
+        self.assert_awaiting_owner_release(r,"taxonomy");self.assertEqual(r["status"],"coordination_incomplete")
         tref=self.k06.publish_terminal(ttid,self.w["taxonomy"],self.p["taxonomy"]);final=self.co.accept_release(self.cid,"taxonomy",self.o["taxonomy"],tref,t)
         self.assertEqual(final["status"],"owner_releases_bound");self.assertEqual([x["task_state"] for x in final["stages"].values()],["SUCCEEDED"]*3)
         self.assertEqual(len({s["worker_id"] for s in final["stages"].values()}),3);self.assertEqual(final["accounting"]["settled"],len(self.scripted))
