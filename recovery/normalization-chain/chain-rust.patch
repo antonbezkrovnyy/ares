@@ -1,0 +1,205 @@
+--- a/runtime/src/main.rs
++++ b/runtime/src/main.rs
+@@ -1,5 +1,6 @@
+ mod parser_graph;
+ mod normalization_primitives;
++mod normalization_chain;
+ use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
+ use regex::Regex;
+ use serde::{
+@@ -21,6 +22,9 @@
+ const VERSION: &str = "1.0.0";
+ const TEMPLATE_EXTENSION: &str = "1.1.0";
+ const NORMALIZATION_EXTENSION: &str = "1.1.0";
++const CHAIN_EXTENSION: &str = "1.2.0";
++const CHAIN_OUTPUT_SCHEMA: &str = "1.2.0";
++const CHAIN_VALIDATOR_VERSION: &str = "1.3.0";
+ const TAXONOMY_EXTENSION: &str = "1.1.0";
+ const MODULE_OUTPUT_SCHEMA: &str = "1.1.0";
+ const TAXONOMY_MULTI_FORMAT: &str = "ares.taxonomy/1.1.0";
+@@ -289,6 +293,7 @@
+     mapping: BTreeMap<String, String>,
+     #[serde(rename = "type")]
+     typ: String,
++    steps: Option<Vec<normalization_chain::Step>>,
+ }
+ #[derive(Debug, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -298,6 +303,8 @@
+     parser: Ref,
+     capture_schema: String,
+     fields: Vec<Field>,
++    chain_policy: Option<normalization_chain::Policy>,
++    primitive_catalog: Option<normalization_chain::CatalogPin>,
+ }
+ #[derive(Debug, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -466,6 +473,8 @@
+         for f in a.normalizers.iter().flat_map(|n|n.fields.iter()){
+             if f.operation.metadata()?.ir_extension==NORMALIZATION_EXTENSION{normalization_extension=NORMALIZATION_EXTENSION;}
+         }
++        let chain=a.normalizers.iter().any(|n|n.chain_policy.is_some());
++        if chain{normalization_extension=CHAIN_EXTENSION;}
+         let multi = a.taxonomies.iter().any(|t|t.modules.is_some());
+         let graph=parser_extension(&a.parsers)==parser_graph::EXTENSION;
+         check(graph==a.parser_components.is_some()&&graph==a.parser_graph_dispatch.is_some()
+@@ -478,8 +487,8 @@
+         check(m.extensions == json!({"parser": parser_extension(&a.parsers),
+             "normalization": normalization_extension,
+             "taxonomy": if multi { TAXONOMY_EXTENSION } else { VERSION }}), "manifest.compatibility")?;
+-        check(m.output_schema == if multi { MODULE_OUTPUT_SCHEMA } else { VERSION }, "manifest.output_schema")?;
+-        check(m.validator_version == if graph {parser_graph::EXTENSION} else if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
++        check(m.output_schema == if chain {CHAIN_OUTPUT_SCHEMA} else if multi { MODULE_OUTPUT_SCHEMA } else { VERSION }, "manifest.output_schema")?;
++        check(m.validator_version == if chain {CHAIN_VALIDATOR_VERSION} else if graph {parser_graph::EXTENSION} else if multi { TAXONOMY_EXTENSION } else { VERSION }, "manifest.validator_version")?;
+         let mut rs = v["artifact"].clone();
+         let mut groups=vec![("parsers","parser"),("normalizers","normalization"),("taxonomies","taxonomy")];
+         if multi {groups.push(("module_definitions","taxonomy.module"));}
+@@ -495,11 +504,13 @@
+                     check(matches!((legacy,current),(Some(V::Object(_)),None)|(None,Some(V::Array(_)))),"taxonomy.module_shape")?;
+                     if current.is_some() {TAXONOMY_MULTI_FORMAT.to_owned()} else {"ares.taxonomy/1.0.0".to_owned()}
+                 } else if domain=="taxonomy.module" { MODULE_FORMAT.to_owned() } else if domain=="parser.component" {parser_graph::COMPONENT_FORMAT.to_owned()}
+-                else if domain=="parser" && r.get("codec").and_then(V::as_str)==Some("component-graph"){parser_graph::FORMAT.to_owned()} else { format!("ares.{domain}/1.0.0") };
++                else if domain=="parser" && r.get("codec").and_then(V::as_str)==Some("component-graph"){parser_graph::FORMAT.to_owned()}
++                else if domain=="normalization" && r.contains_key("chain_policy") {"ares.normalization/1.1.0".to_owned()} else { format!("ares.{domain}/1.0.0") };
+                 r.insert("format".into(), json!(src_format));
+                 r.insert("id".into(), json!(rr.id));
+                 r.insert("version".into(), json!(rr.version));
+                 if domain == "normalization" {
++                    normalization_chain::validate_presence(r)?;
+                     for f in r.get_mut("fields").unwrap().as_array_mut().unwrap() {
+                         let f = f.as_object_mut().unwrap();
+                         check(f.contains_key("unit"), "rule.unit")?;
+@@ -657,6 +668,7 @@
+                     && unique(n.fields.iter().map(|f| f.name.as_str())),
+                 "normalization.shape",
+             )?;
++            normalization_chain::validate(n)?;
+             for f in &n.fields {
+                 let metadata = f.operation.metadata()?;
+                 check(
+@@ -863,19 +875,22 @@
+     if h>=24 || m>=60 { return None; }
+     FixedOffset::east_opt((h*3600+m*60)*if s.starts_with('-') {-1} else {1})
+ }
+-fn syslog_year_timestamp(s:&str,f:&Field)->Result<V,&'static str> {
++fn syslog_year_timestamp(s:&str,mapping:&BTreeMap<String,String>)->Result<V,&'static str> {
+     let c=SYSLOG_YEAR.captures(s).ok_or("timestamp_context_or_format")?;
+     let month=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].iter().position(|x| *x==&c[1]).ok_or("timestamp_context_or_format")? as u32+1;
+     let num=|i:usize| c[i].parse::<u32>().map_err(|_|"invalid");
+     let year=num(3)?; if year==0 { return Err("invalid"); }
+     let date=NaiveDate::from_ymd_opt(year as i32,month,num(2)?).ok_or("invalid")?;
+     let local=date.and_hms_opt(num(4)?,num(5)?,num(6)?).ok_or("invalid")?;
+-    let off=f.mapping.get("offset").and_then(|x| fixed_offset(x)).ok_or("invalid")?;
++    let off=mapping.get("offset").and_then(|x| fixed_offset(x)).ok_or("invalid")?;
+     let utc=off.from_local_datetime(&local).single().ok_or("invalid")?.with_timezone(&Utc);
+     if !(1..=9999).contains(&utc.year()) { return Err("invalid"); }
+     Ok(json!(utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()))
+ }
+-fn transform(v: &V, f: &Field) -> Result<V, &'static str> {
++fn transform(v:&V,f:&Field)->Result<V,&'static str> {
++    transform_op(v,&f.operation,&f.mapping)
++}
++fn transform_op(v: &V, op:&Op, mapping:&BTreeMap<String,String>) -> Result<V, &'static str> {
+     if v.is_null() {
+         return Err("null");
+     }
+@@ -883,9 +898,9 @@
+     if s.is_empty() {
+         return Err("empty");
+     }
+-    match f.operation {
++    match op {
+         Op::NonemptyString => Ok(v.clone()),
+-        Op::Enum => f.mapping.get(s).map(|x| json!(x)).ok_or("unknown_enum"),
++        Op::Enum => mapping.get(s).map(|x| json!(x)).ok_or("unknown_enum"),
+         Op::UintBytes | Op::UintPort | Op::UintCount => {
+             if !UINT.is_match(s) {
+                 return Err(if s.starts_with('-') {
+@@ -895,12 +910,12 @@
+                 });
+             }
+             let n = s.parse::<u64>().map_err(|_| "range")?;
+-            if n > f.operation.metadata()?.maximum.ok_or("normalization.primitive_manifest")? {
++            if n > op.metadata()?.maximum.ok_or("normalization.primitive_manifest")? {
+                 return Err("range");
+             }
+             Ok(json!(n))
+         }
+-        Op::SyslogYearTimestamp => syslog_year_timestamp(s,f),
++        Op::SyslogYearTimestamp => syslog_year_timestamp(s,mapping),
+         Op::UtcTimestamp => {
+             if !STAMP.is_match(s) || s.ends_with("-00:00") {
+                 return Err("timestamp_context_or_format");
+@@ -1103,9 +1118,11 @@
+         let row=lineage.get(&key).ok_or("examples.lineage")?;
+         let mut keys=vec!["parser","capture","path","normalization","operation","taxonomy"];
+         if definition_ref.is_some(){keys.push("module_definition");}
++        if event["schema_version"]==CHAIN_OUTPUT_SCHEMA {keys.push("chain");}
+         check(shape(row,&keys)&&["parser","normalization","taxonomy"].iter().all(|k|row[*k]==event[*k]),"examples.lineage")?;
+         let mut projected=json!({"capture":row["capture"],"path":row["path"],"operation":row["operation"]});
+         if let Some(r)=definition_ref {check(row["module_definition"]==*r,"examples.lineage")?;projected["module_definition"]=r.clone();}
++        if event["schema_version"]==CHAIN_OUTPUT_SCHEMA {projected["chain"]=row["chain"].clone();}
+         result.insert(key,projected);
+     }
+     Ok(json!(result))
+@@ -1120,16 +1137,21 @@
+                 "normalization.profile_missing",
+             ));
+         };
++        if let Some(scope)=normalization_chain::scope(n) {
++            if scope!=&x.scope {return Ok(failure("normalization_error",&matched,"normalization.chain_scope"));}
++        }
+         let mut vals = BTreeMap::new();
+         let mut line = BTreeMap::new();
+         let mut diagnostics = vec![];
+         let mut required_fail = false;
+         for f in &n.fields {
+             let (v, path) = &caps[f.capture.as_str()];
+-            match v.as_ref().ok_or("missing").and_then(|v| transform(v, f)) {
++            match v.as_ref().ok_or("missing").and_then(|v| normalization_chain::execute(n,f,v)) {
+                 Ok(v) => {
+                     vals.insert(f.name.as_str(), v);
+-                    line.insert(f.name.as_str(),json!({"parser":p.r,"capture":f.capture,"path":path,"normalization":n.r,"operation":f.operation.name()}));
++                    let mut origin=json!({"parser":p.r,"capture":f.capture,"path":path,"normalization":n.r,"operation":f.operation.name()});
++                    if n.chain_policy.is_some(){origin["chain"]=normalization_chain::lineage(n,f)?;}
++                    line.insert(f.name.as_str(),origin);
+                 }
+                 Err(reason) => {
+                     diagnostics.push(format!("normalization.{}.{reason}", f.name));
+@@ -1197,6 +1219,7 @@
+                 Err(reason)=>{diagnostics.push(reason.into());return Ok(result("taxonomy_error",&matched,&diagnostics,V::Null));}
+             }
+         };
++        let schema_version=if n.chain_policy.is_some(){CHAIN_OUTPUT_SCHEMA}else{schema_version};
+         let event = json!({"scope":x.scope,"source":x.source,"observation_id":x.observation_id,"schema_version":schema_version,"rules_digest":self.m.rules_digest,"bundle_id":self.m.bundle_id,"parser":p.r,"capture_schema":p.capture_schema,"normalization":n.r,"taxonomy":t.r,"core":core,"class_version":t.class_version,"modules":modules,"lineage":lineage});
+         Ok(result("complete", &matched, &diagnostics, event))
+     }
+@@ -1260,11 +1283,12 @@
+             if r["outcome"] == "complete" {
+                 actual["core"] = r["event"]["core"].clone();
+                 actual["modules"] = r["event"]["modules"].clone();
+-                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA||graph{actual["lineage"]=semantic_lineage(&r["event"])?;}
+-                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA {
++                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA||r["event"]["schema_version"]==CHAIN_OUTPUT_SCHEMA||graph{actual["lineage"]=semantic_lineage(&r["event"])?;}
++                if r["event"]["schema_version"]==MODULE_OUTPUT_SCHEMA || r["event"]["schema_version"]==CHAIN_OUTPUT_SCHEMA {
+                     if actual==*exp {
+                         let tax=r["event"]["taxonomy"]["id"].as_str().unwrap();
+                         for m in r["event"]["modules"].as_array().unwrap() {
++                            if m.get("definition_ref").is_none(){continue;}
+                             let id=m["id"].as_str().unwrap();
+                             module_coverage.get_mut(&(tax.to_owned(),id.to_owned())).ok_or("examples.module_coverage")?.insert(cat);
+                         }
+--- a/runtime/src/normalization_primitives.rs
++++ b/runtime/src/normalization_primitives.rs
+@@ -53,6 +53,11 @@
+     CATALOG.as_ref().map_err(|e| *e)
+ }
+ 
++pub(crate) fn pin_digest() -> Result<String, &'static str> {
++    let value: Value = serde_json::from_str(SOURCE).map_err(|_|ERROR)?;
++    Ok(crate::digest(&value))
++}
++
+ pub(crate) fn primitive(operation: &str) -> Result<&'static Primitive, &'static str> {
+     catalog()?.operations.get(operation).ok_or(ERROR)
+ }
