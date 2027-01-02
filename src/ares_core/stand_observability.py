@@ -298,6 +298,12 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
                 try:result["dashboard_details"]["learning"]=projection(state,key,source,operator)
                 except (sqlite3.Error,ValueError,KeyError,TypeError):
                     result["dashboard_details"]["learning"]={"available":False,"reason":"learning_metadata_unavailable","liveness":"not_probed"}
+                if _table(state,'stand_live_parser_queue'):
+                    try:
+                        counts=lambda table,column:dict(state.execute(f"SELECT {column},count(*) FROM {table} WHERE scope=? AND source=? AND operator_id=? GROUP BY 1",(key,source,operator)).fetchall())
+                        result["dashboard_details"]["live_occurrence_learning"]={"available":True,"queue":counts("stand_live_parser_job","state"),"candidates":counts("stand_live_raw_candidate","json_extract(receipt,'$.state')") if _table(state,"stand_live_raw_candidate") else {},"publication":counts("stand_live_provisional","json_extract(body,'$.state')") if _table(state,"stand_live_provisional") else {},"grouping_required":False,"semantic_validation_claim":False}
+                    except (sqlite3.Error,ValueError,TypeError):
+                        result["dashboard_details"]["live_occurrence_learning"]={"available":False,"reason":"live_occurrence_metadata_unavailable"}
                 from .runtime_parser_overlay import projection as parser_preview_projection
                 try:
                     preview=parser_preview_projection(runtime,sb,source)

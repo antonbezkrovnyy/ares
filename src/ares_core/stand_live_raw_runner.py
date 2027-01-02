@@ -16,7 +16,8 @@ from .stand_family_parser import budget_check
 from .stand_live_parser_queue import OccurrenceQueue
 from .stand_live_lexical import LiveLexicalResearchDomain,lexical_proof
 from .stand_parser_round import ParserRound,op
-from .stand_parser_round_https import _gate,_denied,_provider_quota,ReviewedHTTPSRound
+from .stand_parser_round_https import _gate,_denied,_provider_quota,ReviewedHTTPSRound,_limit_row
+from .stand_live_detached import DetachedRawStand,DetachedOccurrenceQueue,SnapshotRoundPort
 from .live_raw_contract import CATEGORY
 from .provider_egress_gate import BINDING,EgressError,resource
 from .provider_https_transport import ApprovedHTTPSProvider,_load_approval
@@ -32,7 +33,7 @@ from .engine_types import Limits as EngineLimits,EngineWait,EngineError
 from .parser_study import _witness
 
 FORMAT='ares.local.live-raw-candidate/1'
-STATES=('intent','started','staged','blocked','needs_reconcile')
+STATES=('intent','prepared','started','staged','blocked','needs_reconcile')
 SCHEMA='''CREATE TABLE IF NOT EXISTS stand_live_raw_candidate(scope TEXT NOT NULL,stream TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,observation TEXT NOT NULL,attempt INTEGER NOT NULL,receipt TEXT NOT NULL,digest TEXT NOT NULL,rule TEXT,PRIMARY KEY(scope,stream,source,operator_id,observation,attempt))'''
 
 def uid():return str(uuid4())
@@ -45,9 +46,11 @@ class RawCandidateProvider(ApprovedHTTPSProvider):
 
 class LiveRawCandidateRunner:
     def __init__(self,stand):
-        self.stand=stand;self.queue=OccurrenceQueue(stand);self.session=stand.session;self.rounds=ParserRound(stand);self.key=self.queue.key
+        self.stand=stand;self.detached=type(stand) is DetachedRawStand;self.queue=DetachedOccurrenceQueue(stand) if self.detached else OccurrenceQueue(stand);self.session=stand.session;self.rounds=SnapshotRoundPort(stand) if self.detached else ParserRound(stand);self.key=self.queue.key
         self.session.authorize('live.parser.raw_candidate')
-        with self.session.atomic() as db:db.execute(SCHEMA)
+        with self.session.atomic() as db:
+            if self.detached:need(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stand_live_raw_candidate'").fetchone() is not None,'detached_raw_candidate_journal')
+            else:db.execute(SCHEMA)
     def _row(self,db,oid,attempt):
         r=db.execute('SELECT * FROM stand_live_raw_candidate WHERE scope=? AND stream=? AND source=? AND operator_id=? AND observation=? AND attempt=?',(*self.key,oid,attempt)).fetchone()
         if r is None:return None
@@ -62,6 +65,22 @@ class LiveRawCandidateRunner:
     def status(self,oid,attempt=1):
         with self.session.atomic() as db:r=self._row(db,oid,attempt)
         return {'receipt':r[0] if r else None,'publication_authority':False,'activation_authority':False,'raw_persisted_here':False}
+    def mark_detached_lost(self,claim,task_id,*,worker_terminated,authorize):
+        """Owner/supervisor records a verified stopped worker; never retries.
+
+        A caller must first observe worker termination. F04 accounting remains
+        unresolved/retained; no queue slot is implicitly released.
+        """
+        need(not self.detached and worker_terminated is True and authorize is True,'detached_raw_lost_approval')
+        oid=claim['observation_id'];attempt=claim['attempt']
+        with self.session.atomic() as db:
+            old=self._row(db,oid,attempt);j=self.queue._job(db,oid,attempt)
+            need(old is not None and old[0]['execution_mode']=='detached' and old[0]['task_id']==task_id and old[0]['claim_id']==claim['claim_id'],'detached_raw_lost_binding')
+            v=old[0]
+            if v['state']=='needs_reconcile':return self.status(oid,attempt)
+            need(v['state']=='started' and j==claim,'detached_raw_lost_binding')
+            self._save(db,v,state='needs_reconcile',reason='lost_ephemeral_attempt',trace=self._accounting(task_id));self.queue._save(db,j,state='needs_reconcile',reason='claim_requires_review')
+        return self.status(oid,attempt)
     def artifact(self,oid,attempt=1,*,authorize):
         """Owner-local rule proposal only, not K01 or active native authority."""
         need(authorize is True,'live_raw_candidate_approval')
@@ -93,18 +112,35 @@ class LiveRawCandidateRunner:
             tools.append(x)
         trace={**account,'model_calls_recorded':cp['model_calls'],'tool_calls_recorded':cp['tool_calls'],'tools':tools,'feedback_count':sum('feedback' in x for x in tools),'trace_digest':content_digest(witness),'witness_verified':True}
         return task,calls,trace
-    def run(self,claim,budget,secret_directory,*,authorize):
-        """Exactly one claim. First slice holds owner lock; never a concurrent service."""
-        need(authorize is True,'live_raw_candidate_approval');b=budget_check(budget,scripted=False);s=self.stand;oid=claim['observation_id'];attempt=claim['attempt']
+    def prepare(self,claim,budget,*,authorize):
+        need(not self.detached,'detached_raw_prepare_owner');return self.run(claim,budget,None,authorize=authorize,prepare_only=True)
+    def _account(self,gateway,q,ep):
+        if not self.detached:return ReviewedHTTPSRound(self.rounds,self.stand.root)._account(gateway,{'shared_quota':q},ep)
+        # Same actual F04 installation/account caps; atomic first provisioning
+        # or exact readback. A mixed prior account is not silently reset.
+        buckets=(('provider',resource(ep['account_id'])),('tenant',self.stand.scope['tenant_id']),('payer',ep['payer']))
+        with self.session.atomic() as db:
+            rows=[_limit_row(db,gateway,n,k) for n,k in buckets]
+            if all(x is None for x in rows):
+                for n,k in buckets:gateway.set_limits(n,k,Limits(**q),expected_revision=0)
+            else:need(all(x is not None and x['revision']==1 and load_json(x['body'])==q for x in rows),'detached_raw_account_conflict')
+    def run(self,claim,budget,secret_directory,*,authorize,prepare_only=False):
+        """Exactly one claim. Detached workers execute only a durable prepared task."""
+        need(authorize is True and not(self.detached and prepare_only),'live_raw_candidate_approval');b=budget_check(budget,scripted=False);s=self.stand;oid=claim['observation_id'];attempt=claim['attempt']
+        prepared=None
         with self.session.atomic() as db:
             old=self._row(db,oid,attempt)
             if old:
-                # No replay of a lost/memory-only engine. Existing durable attempt remains visible.
-                if old[0]['state'] in ('intent','started'):
-                    v=old[0];j=self.queue._job(db,oid,attempt)
-                    self._save(db,v,state='needs_reconcile',reason='lost_ephemeral_attempt',trace=self._accounting(v['task_id']))
-                    if j and j['state']=='claimed':self.queue._save(db,j,state='needs_reconcile',reason='claim_requires_review')
-                return self.status(oid,attempt)
+                if self.detached and old[0]['state']=='prepared':prepared=old[0]
+                else:
+                    # Do not mark an active detached worker lost just because
+                    # another caller inspected/attempted the same receipt.
+                    if not self.detached and old[0].get('execution_mode','serial')=='serial' and old[0]['state'] in ('intent','started'):
+                        v=old[0];j=self.queue._job(db,oid,attempt)
+                        self._save(db,v,state='needs_reconcile',reason='lost_ephemeral_attempt',trace=self._accounting(v['task_id']))
+                        if j and j['state']=='claimed':self.queue._save(db,j,state='needs_reconcile',reason='claim_requires_review')
+                    return self.status(oid,attempt)
+            need(not self.detached or prepared is not None,'detached_raw_prepared_required')
             job=self.queue._job(db,oid,attempt);cfg=self.queue._policy(db)
             need(job==claim and job['state']=='claimed' and self.queue._active(cfg),'live_raw_candidate_claim')
         raw_binding=self.queue.raw.binding(claim['manifest_digest']);m=raw_binding['manifest'];source=raw_binding['live_source'];rep=raw_binding['representative'];need(m['observation_id']==oid and m['attempt']==attempt and rep['input_digest']==m['input_digest'] and rep['feedback_digest']==m['feedback_digest'],'live_raw_candidate_material')
@@ -113,15 +149,29 @@ class LiveRawCandidateRunner:
         preview=self.rounds.parse_active([{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raws[0]}])['rows'][0];need(preview['outcome']=='unknown_format','live_raw_candidate_already_recognized')
         q=_provider_quota(ep);need(b['max_input_tokens']+b['max_output_tokens']<=ep['plan']['context_tokens'] and b['max_output_tokens']<=ep['plan']['max_completion_tokens'],'live_raw_candidate_budget')
         end=min(m['expires_at_epoch'],claim['expires_at_epoch'],ep['expires_at_ms']//1000,ha['expires_at_ms']//1000,now()+b['lease_seconds']);need(now()+ha['timeout_seconds']+5<end,'live_raw_candidate_deadline')
-        v={'format':FORMAT,**self.queue.identity,'observation_id':oid,'attempt':attempt,'claim_id':claim['claim_id'],'claim_revision':claim['revision'],'manifest_digest':claim['manifest_digest'],'source_policy_digest':m['source_policy_digest'],'provider_policy_digest':m['provider_policy_digest'],'previous_pin':pin,'budget':b,'state':'intent','task_id':None,'candidate_ref':None,'candidate_digest':None,'proof':None,'trace':None,'reason':None}
-        with self.session.atomic() as db:db.execute('INSERT INTO stand_live_raw_candidate VALUES(?,?,?,?,?,?,?,?,NULL)',(*self.key,oid,attempt,js(v),content_digest(v)))
+        v={'format':FORMAT,**self.queue.identity,'observation_id':oid,'attempt':attempt,'claim_id':claim['claim_id'],'claim_revision':claim['revision'],'manifest_digest':claim['manifest_digest'],'source_policy_digest':m['source_policy_digest'],'provider_policy_digest':m['provider_policy_digest'],'previous_pin':pin,'budget':b,'execution_mode':'detached' if prepare_only or self.detached else 'serial','state':'intent','task_id':None,'candidate_ref':None,'candidate_digest':None,'proof':None,'trace':None,'reason':None}
+        if prepared is not None:
+            need(prepared['execution_mode']=='detached' and all(prepared[k]==v[k] for k in ('claim_id','claim_revision','manifest_digest','source_policy_digest','provider_policy_digest','previous_pin','budget')),'detached_raw_prepared_binding')
+            # Atomic claim of ephemeral execution. The losing worker only reads
+            # the winner's receipt; it never dispatches or marks that task lost.
+            with self.session.atomic() as db:
+                old=self._row(db,oid,attempt)
+                if old[0]!=prepared:return self.status(oid,attempt)
+                v=self._save(db,prepared,state='started')
+        else:
+            with self.session.atomic() as db:db.execute('INSERT INTO stand_live_raw_candidate VALUES(?,?,?,?,?,?,?,?,NULL)',(*self.key,oid,attempt,js(v),content_digest(v)))
         try:
             domain=LiveLexicalResearchDomain(s.scope,source=s.source,rule_id='live.raw.'+content_digest({'observation':oid,'attempt':attempt,'manifest':claim['manifest_digest']}),training=raws,competing_rules=rules['parsers'],live_raw_source=source,runtime=s.runtime.binary,prior_rows=prior)
             try:
                 with ResearchMaterial(':memory:',s.scope,live_source=source) as material:
                     f=s.feedback(oid,attempt);need(content_digest(f['feedback_ref'])==rep['feedback_digest'],'live_raw_candidate_feedback');task=s.reconciler.related_task(f['feedback_ref']['entity']['id'],'parser',TaskPlan.for_domain(domain));need(task['state']=='REQUESTED' and task['trigger_ref']==f['feedback_ref'] and task['input_refs']==domain.task_inputs,'live_raw_candidate_task')
+                    if prepare_only:
+                        with self.session.atomic() as db:self._save(db,v,state='prepared',task_id=task['task_id'])
+                        return self.status(oid,attempt)
+                    if self.detached:need(task['task_id']==v['task_id'],'detached_raw_task_binding')
                     task=s.ready_parser(task['task_id'],domain);tid=task['task_id'];tr={'kind':'task','id':tid,'scope':s.scope}
-                    with self.session.atomic() as db:v=self._save(db,v,state='started',task_id=tid)
+                    if not self.detached:
+                        with self.session.atomic() as db:v=self._save(db,v,state='started',task_id=tid)
                     def current():
                         with self.session.atomic() as db:job=self.queue._job(db,oid,attempt);cfg=self.queue._policy(db)
                         need(job==claim and self.queue._active(cfg) and self.rounds.active_parser_pin()==pin and now()<end,'live_raw_candidate_stale')
@@ -138,7 +188,7 @@ class LiveRawCandidateRunner:
                     gate.origin_reader=origin_reader;gate.grant_reader=grant;gate.context_reader=context
                     provider=RawCandidateProvider(gate,material,approval_digest=approval,secret_directory=Path(secret_directory),authorize_https=True)
                     scheduler=Scheduler(self.session,{'research':q['max_concurrent']});key=resource(ep['account_id']);gateway=ModelGateway(self.session,scheduler,providers={key:provider},context_access=provider.access,platform_admin=True,lease_seconds=ha['timeout_seconds']+20)
-                    ReviewedHTTPSRound(self.rounds,s.root)._account(gateway,{'shared_quota':q},ep)
+                    self._account(gateway,q,ep)
                     lim=Limits(1,min(b['model_calls'],q['max_calls']),min(b['model_calls']*b['max_input_tokens'],q['max_input_tokens']),min(b['model_calls']*b['max_output_tokens'],q['max_output_tokens']),q['max_cost'])
                     route=gateway.install_route(RoutePolicy(uid(),'parser',key,ep['model'],ep['route_kind'],ep['payer'],(CATEGORY,),lim,require_redaction=False,customer_authorized=True));workflow=LocalWorkflow(self.session,scheduler,gateway)
                     until=timestamp(datetime.fromtimestamp(end,timezone.utc));material.authorize_live_task(tr,route,'parser',live_source=source,authorize=True,available_until=until)
@@ -177,3 +227,10 @@ class LiveRawCandidateRunner:
                     self._save(db,old[0],state='needs_reconcile',reason='candidate_unconfirmed',trace=self._accounting(old[0]['task_id']))
                     if j['state']=='claimed':self.queue._save(db,j,state='needs_reconcile',reason='claim_requires_review')
         return self.status(oid,attempt)
+
+
+def execute_prepared(root,runtime,claim,budget,secret_directory,previous_pin,*,authorize):
+    """One independently connected worker, no RuntimeStand owner lock."""
+    need(authorize is True,'live_raw_candidate_approval')
+    with DetachedRawStand(root,runtime_binary=runtime,previous_pin=previous_pin) as stand:
+        return LiveRawCandidateRunner(stand).run(claim,budget,secret_directory,authorize=True)

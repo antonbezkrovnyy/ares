@@ -211,9 +211,10 @@ class SQLiteStateStore:
     """
     def __init__(self, path: str | Path, *,
                  policy: Callable[[Json, str, Json | None], bool] | None = None,
-                 neighbors: set[tuple[str, str]] | None = None):
-        self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False,
-                                   timeout=10.0)
+                 neighbors: set[tuple[str, str]] | None = None, existing: bool = False):
+        if type(existing) is not bool:raise StateError("schema.invalid")
+        target=Path(path).resolve(strict=True).as_uri()+"?mode=rw" if existing else str(path)
+        self._db = sqlite3.connect(target,uri=existing,isolation_level=None,check_same_thread=False,timeout=10.0)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._local = threading.local()
@@ -222,9 +223,15 @@ class SQLiteStateStore:
             {('taxonomy', 'normalization'), ('normalization', 'parser')}
             if neighbors is None else neighbors)
         self._db.execute('PRAGMA foreign_keys=ON')
-        self._db.execute('PRAGMA journal_mode=WAL')
+        if existing:
+            try:
+                if self._db.execute('PRAGMA journal_mode').fetchone()[0]!='wal':raise StateError('storage.unavailable')
+                tables={r[0] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {'f02_history','f02_operations','f02_inbox','f02_outbox','f02_edges'}<=tables:raise StateError('storage.unavailable')
+            except BaseException:self._db.close();raise
+        else:self._db.execute('PRAGMA journal_mode=WAL')
         self._db.execute('PRAGMA synchronous=FULL')
-        self._db.executescript(_DDL)
+        if not existing:self._db.executescript(_DDL)
 
     def session(self, scope: Mapping[str, Any], principal_id: str | Mapping[str, Any],
                 *, roles: tuple[str, ...] = ('owner',), domain: str | None = None) -> StateSession:

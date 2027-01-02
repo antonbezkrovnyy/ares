@@ -49,9 +49,18 @@ class ProvisionalPublisher:
         with self.session.atomic() as db:old=self._row(db,oid,attempt)
         if old:return self._export(old)
         a=self.runner.artifact(oid,attempt,authorize=True);receipt=a['receipt'];rule=check_rule(a['rule'])
-        need(receipt['proof']['provisional_eligible'] is True and receipt['proof']['capture_semantics_verified'] is False and receipt['candidate_digest']==content_digest(rule) and receipt['trace']['witness_verified'] is True and receipt['trace']['unsettled_calls']==0,'live_provisional_stage')
+        need(receipt['proof']['capture_semantics_verified'] is False and receipt['candidate_digest']==content_digest(rule) and receipt['trace']['witness_verified'] is True and receipt['trace']['unsettled_calls']==0,'live_provisional_stage')
         task=self.session.get_task(receipt['task_id']);need(task['state']=='SUCCEEDED' and task['result_refs']==[receipt['candidate_ref']] and task.get('evidence_refs'),'live_provisional_task')
         current=self.rounds.active_parser_pin();record=self.rounds._overlay(current);need(current['baseline_pin']==receipt['previous_pin']['baseline_pin']==s.active_pin(),'live_provisional_baseline')
+        common={'format':FORMAT,**self.runner.queue.identity,'observation_id':oid,'attempt':attempt,'candidate_digest':receipt['candidate_digest'],'task_id':receipt['task_id'],'previous_pin':current,'capture_semantics_verified':False,'independent_controls_passed':False}
+        if receipt['proof']['provisional_eligible'] is not True:
+            with self.session.atomic() as db:return self._record(db,{**common,'state':'blocked_not_eligible','pin':current,'parser':None,'proof':receipt['proof']})
+        with self.session.atomic() as db:
+            row=db.execute('SELECT body,digest FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=? AND digest=?',(*self.runner.queue.raw.key,receipt['manifest_digest'])).fetchone()
+            need(row is not None,'live_provisional_manifest')
+            manifest=load_json(row[0]);need(content_digest(manifest)==row[1] and row[1]==receipt['manifest_digest'],'live_provisional_manifest')
+            from .stand_learning import now
+            if now()>=manifest['expires_at_epoch']:return self._record(db,{**common,'state':'blocked_material_expired','pin':current,'parser':None,'proof':None})
         need(not self.rounds._publication_busy(''),'live_provisional_reviewed_busy')
         # Refuse to skip a pending earlier provisional export.
         with s.flow._tx():runtime=runtime_active(s.flow.db,canonical_json(s.scope),s.source)
@@ -62,7 +71,6 @@ class ProvisionalPublisher:
         peers=[check_rule(x) for x in record['rules']['parsers']]
         inputs=[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':x} for x in training]
         actual=_preview(s,record['rules'],inputs);candidate=_preview(s,{'parsers':[rule]},inputs)
-        common={'format':FORMAT,**self.runner.queue.identity,'observation_id':oid,'attempt':attempt,'candidate_digest':receipt['candidate_digest'],'task_id':receipt['task_id'],'previous_pin':current,'capture_semantics_verified':False,'independent_controls_passed':False}
         if any(x['outcome']!='unknown_format' for x in actual):
             matched=[x for x in peers if actual[0].get('parser')==ref(x)]
             ok=(len(matched)==1 and all(x['outcome']=='unique_match' and x['parser']==ref(matched[0]) for x in actual) and all(x['outcome']=='unique_match' and x['parser']==ref(rule) for x in candidate) and matched[0]['capture_schema']==rule['capture_schema'] and all(x['captures']==y['captures'] for x,y in zip(actual,candidate)))

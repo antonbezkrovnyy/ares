@@ -1,0 +1,31 @@
+# Explicit live parser service: one private egress-only worker network.
+# No host ports, no Docker socket, no provider secret in environment/argv.
+services:
+  live-parser:
+    image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+    user: '65532:65532'
+    entrypoint: [python, -m, ares_core.stand_live_service, --root, /var/lib/ares]
+    command: [run, --approve-live-neuraldeep]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    environment:
+      HTTP_PROXY: ''
+      HTTPS_PROXY: ''
+      ALL_PROXY: ''
+      NO_PROXY: ''
+      http_proxy: ''
+      https_proxy: ''
+      all_proxy: ''
+      no_proxy: ''
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+    volumes:
+      - runtime-state:/var/lib/ares
+    networks: [live-provider-egress]
+    restart: unless-stopped
+    stop_grace_period: 3660s
+    logging: {driver: none}
+networks:
+  live-provider-egress:
+    driver: bridge

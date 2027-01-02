@@ -70,3 +70,23 @@ The V2 disk launcher permits explicit live-origin per-occurrence approval
 before the first delivery; old opt-in family-specific collection remains a
 separate legacy memory-only path. Public binding remains explicitly approved.
 Combined actual Docker public-policy/live-origin tests are configured in CI.
+
+## Detached live worker and launch
+
+Owner-side prepare writes an exact durable task intent before releasing the
+owner lock. Each worker uses a separate existing-only SQLite/source port,
+a frozen previous parser pin, task-local memory and the installation's shared
+F04 account. Twelve actual concurrent mock HTTPS calls have been observed
+with intake and owner access still available; real provider reachability is
+not asserted by that test. Each handoff rechecks the owner source authority,
+retained material and exact provider grant.
+
+The opt-in live service is a separate outbound-only Compose container with
+no public port. The installer prompts for NeuralDeep's key once without echo,
+stores it in the local private runtime directory, and never submits sample
+traffic. It sets the explicitly approved Qwen provider's 12 concurrent/120 RPM,
+138000 context/16384 output envelope, 120 model/240 tool calls and 3600 second
+task deadline with 900 second provider timeout; user can set a lower budget.
+The active queue is bounded independently of historical candidate metadata.
+Do not interpret the parser-only provisional overlay as complete normalized
+or taxonomy-mapped output.

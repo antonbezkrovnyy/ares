@@ -11,6 +11,13 @@ class InstallerTests(TestCase):
         subprocess.run(['bash','-n',str(SCRIPT)],check=True)
     def test_default_no_external_data(self):
         p=self.run_plan(); self.assertIn('listen=127.0.0.1',p);self.assertIn('no corpus or model dispatch',p);self.assertIn('No changes made',p)
+    def test_live_provider_is_explicit_and_plan_matches_user_limits(self):
+        plan=self.run_plan('--approve-live-neuraldeep','--vector-listen','192.0.2.1','--approve-public-vector-ingress')
+        for x in ('live_neuraldeep=1','live_parallel=12','live_deadline=3600','live_timeout=900','live_model_calls=120','live_tool_calls=240'):
+            self.assertIn(x,plan)
+        self.run_plan('--approve-live-neuraldeep','--live-parallel','13',ok=False)
+        self.run_plan('--approve-live-neuraldeep','--live-model-timeout','3600',ok=False)
+        self.run_plan('--approve-live-neuraldeep','--live-model-calls','121',ok=False)
     def test_exact_pins_and_directory(self):
         for x in (('--release','latest'),('--source-commit','deadbeef'),('--directory','/tmp/ares'),('--vector-port','65536')):
             self.run_plan(*x,ok=False)

@@ -138,11 +138,22 @@ function render(s){
     }
     agents.append(elem("p","hint","Recorded journal statuses only; this read-only view does not probe model provider, Temporal worker or process liveness."));
   }else unavailable(agents,learn?.reason??"not_provisioned");
+  const occurrence=d.live_occurrence_learning;
+  if(occurrence){
+    heading(agents,"Independent live parser learning");
+    if(occurrence.available){
+      for(const [name,buckets] of [["Observation queue",occurrence.queue],["Agent candidates",occurrence.candidates],["Local publication",occurrence.publication]]){
+        heading(agents,name);outcomes(agents,buckets,total(buckets));
+      }
+      agents.append(elem("p","hint","No content grouping. Queue claims are not provider requests; model accounting is shown separately. Provisional lexical validation is not semantic normalization."));
+    }else unavailable(agents,occurrence.reason??"live_occurrence_metadata_unavailable");
+  }
   const preview=d.parser_preview;
   if(preview){
     heading(agents,"Hot Rust parser overlay");
     if(preview.configured){
       meta(agents,"Parser overlay",mono(preview.overlay_id));
+      meta(agents,"Validation",preview.provisional?"Includes provisional lexical rules":"Reviewed parser rules");
       outcomes(agents,preview.hot_attempts_by_state,total(preview.hot_attempts_by_state));
       agents.append(elem("p","hint","Parser-only native matches. No normalized event completion or taxonomy claim."));
     }else unavailable(agents,preview.reason??"parser_preview_metadata_unavailable");

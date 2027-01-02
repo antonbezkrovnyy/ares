@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
-# Fresh Ubuntu 24.04 amd64 pilot. No example traffic, study or model dispatch.
+# Fresh Ubuntu 24.04 amd64 pilot. Never sends example traffic.
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240
 while (($#)); do
     case "$1" in
-      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir)
+      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls)
         (($# >= 2)) || die "Missing argument: $1"
         case "$1" in
           --release) release=$2;; --source-commit) commit=$2;; --directory) base=$2;;
           --vector-listen) listen=$2;; --vector-port) port=$2;; --web-public-ip) public=$2;;
           --web-bind-ip) bind=$2;; --web-cert-dir) cert=$2;;
+          --live-until-epoch) live_until=$2;; --live-max-jobs) live_jobs=$2;;
+          --live-parallel) live_parallel=$2;; --live-task-deadline) live_deadline=$2;;
+          --live-model-timeout) live_timeout=$2;; --live-model-calls) live_model_calls=$2;;
+          --live-tool-calls) live_tool_calls=$2;;
         esac; shift 2;;
       --approve-fresh-install) approve=1; shift;;
       --approve-persistent-raw-buffer) raw=1; shift;;
       --trusted-private-link) trusted=1; shift;;
       --approve-public-vector-ingress) public_vector=1; shift;;
       --approve-direct-https) https=1; shift;;
+      --approve-live-neuraldeep) live=1; shift;;
       --dry-run) dry=1; shift;;
       *) die "Unknown option: $1";;
     esac
@@ -53,8 +58,15 @@ PY
 [[ "$approve" == 1 && "$raw" == 1 ]] || die 'Explicit fresh-host system upgrade and persistent RAW buffer approvals required.'
 plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
 if ((public_vector)); then plan+=$'\npublic_vector_ingress=1'; fi
+if ((live)); then
+    for v in "$live_until" "$live_jobs" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls"; do
+        [[ "$v" =~ ^[1-9][0-9]{0,15}$ ]] || die 'Invalid positive live learning parameter.'
+    done
+    ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
+    plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
+fi
 if ((dry)); then
-    printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch. No changes made.'
+    printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch during dry run. No changes made.'
     exit 0
 fi
 [[ "$EUID" == 0 ]] || die 'Run with sudo/root.'
@@ -136,7 +148,7 @@ private_file "$D/broker-policy.json"
 phase control-init python3 scripts/stand-control.py init "$D" --collect-poll-seconds 1 --collect-limit 8 --temporal-poll-seconds 3 --max-ticks 64 --activity-timeout-seconds 780 --docker-stop-seconds 900 --retention-seconds 86400 --publish-limit 8 --broker-policy "$D/broker-policy.json" --broker-policy-sha256 "$(sha256sum "$D/broker-policy.json" | cut -d' ' -f1)"
 phase images pilot install "$D" "${flags[@]}"
 phase broker-start stand start "$D"
-phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit
+if ((live)); then phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit --ttl-seconds "$live_deadline"; else phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit; fi
 phase knowledge-provision python3 scripts/stand-k01.py provision "$D" --approve-fresh-k01
 phase temporal-provision python3 scripts/stand-control.py provision "$D" --approve-fresh-temporal
 phase baseline-files stand sample-prepare "$D"
@@ -156,8 +168,38 @@ activate(){
 }
 phase baseline-activate activate
 phase horizon pilot activate-horizon "$D" --delivery-v2 --disk-buffer --delivery-horizon-seconds 600 --clock-skew-seconds 2 --min-completed-age-seconds 120 --max-tombstones 128 --approve-v2-expiring-delivery-horizon --approve-discard-unexported-complete
+if ((live)); then
+    configure_live_origin(){
+        local info="$base/live-origin-info.json" policy="$base/live-origin-policy.json"
+        pilot live-origin-info "$D" "${flags[@]}" > "$info"
+        # Stable owner generation is persisted once, before any input. A
+        # standing provider approval is explicit; there is no expiry guessed
+        # from a source IP, sender text or event content.
+        if [[ ! -e "$policy" ]]; then
+            python3 - "$info" "$policy" "$live_until" "$live_deadline" <<'PYTHON'
+import json,sys,uuid
+from pathlib import Path
+src,dst,expiry,ttl=sys.argv[1:];i=json.loads(Path(src).read_text());p={'format':'ares.runtime.live-origin.policy/1.0.0',**{k:i[k] for k in ('scope','source','operator_id','runtime_stream_id','collector_config_sha256')},'generation_id':str(uuid.uuid4()),'classification':'customer_live_local','expires_at_epoch':int(expiry),'max_raw_ttl_seconds':int(ttl),'local_capture_authorized':True}
+Path(dst).write_text(json.dumps(p,sort_keys=True,separators=(',',':'),ensure_ascii=False))
+PYTHON
+        fi
+        private_file "$policy"
+        pilot approve-live-origin "$D" "${flags[@]}" --policy "$policy" --policy-sha256 "$(sha256sum "$policy"|cut -d' ' -f1)" --approve-local-live-origin --approve-per-occurrence-research
+    }
+    phase live-origin configure_live_origin
+    provision_live(){
+        local key
+        printf 'NeuralDeep API key (input hidden): ' >/dev/tty
+        IFS= read -rs key </dev/tty; printf '\n' >/dev/tty
+        [[ -n "$key" ]] || die 'NeuralDeep API key required.'
+        printf '%s\n' "$key" | pilot provision-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --poll-seconds 1 --parallel "$live_parallel" --expires-at-epoch "$live_until" --max-jobs "$live_jobs"
+        unset key
+    }
+    phase live-provider provision_live
+fi
 # Do not recreate, stop or delete existing services/volumes.
 pilot start "$D" "${flags[@]}"
+if ((live)); then pilot start-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep; fi
 pilot status "$D" "${flags[@]}"
 if ((https)); then
     phase https-image docker pull nginx:1.30.9-alpine-slim

@@ -101,17 +101,21 @@ class ResearchReconciler:
     broker, edits a rule, auto-activates a bundle or invokes a model.
     """
 
-    def __init__(self, session, flow):
+    def __init__(self, session, flow, *, existing=False):
         self.session, self.flow = session, flow
         self.scope, self.key = session.scope, session.scope_key
         self.stream = validate_id(flow.research_stream_id)
         session.require_role("control", "operator", "scheduler")
         session.authorize("research.reconcile")
         with session.atomic() as db:
-            for stmt in _SCHEMA:
-                db.execute(stmt)
-            if isinstance(db,sqlite3.Connection):
-                for stmt in _MODE_SCHEMA:db.execute(stmt)
+            if existing:
+                _check(isinstance(db,sqlite3.Connection),'feedback.occurrence_mode_backend')
+                tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                _check({'k06_cursors','k06_feedback','k06_occurrences','k06_work','k06_publications','k06_requirements','k06_assemblies','k06_source_mode'}<=tables,'feedback.occurrence_mode_fence')
+            else:
+                for stmt in _SCHEMA:db.execute(stmt)
+                if isinstance(db,sqlite3.Connection):
+                    for stmt in _MODE_SCHEMA:db.execute(stmt)
 
     def _authorize(self, action, uid=None, kind="runtime_feedback"):
         self.session.require_role("control", "operator", "scheduler")

@@ -104,7 +104,7 @@ class LiveRawJournal:
         self.stand.collect(limit=limit)
         with self.session.atomic() as db:
             cfg=self._config(db);source=self._source(cfg);p=cfg[0];cursor,decisions=cfg[4:];s=self.stand
-            n=db.execute('SELECT count(*) FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone()[0]
+            n=db.execute("SELECT count(*) FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=? AND json_extract(body,'$.expires_at_epoch')>?",(*self.key,now())).fetchone()[0]
             high=db.execute('SELECT seq FROM k06_cursors WHERE scope=? AND stream=? AND source=?',(self.key[0],self.stream,s.source)).fetchone();high=high[0] if high else 0
             need(cursor<=high,'cursor_integrity')
             for row in s.flow.research_failures(s.scope,s.source,after=cursor,limit=limit):
@@ -147,8 +147,8 @@ class LiveRawJournal:
             return out
     def status(self):
         with self.session.atomic() as db:
-            cfg=self._config(db);n=db.execute('SELECT count(*) FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone()[0];active=False
+            cfg=self._config(db);cfg=self._config(db);n=db.execute('SELECT count(*) FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone()[0];active=False;live_count=db.execute("SELECT count(*) FROM stand_live_raw_manifest WHERE scope=? AND source=? AND operator_id=? AND json_extract(body,'$.expires_at_epoch')>?",(*self.key,now())).fetchone()[0];active=False
             if cfg and not cfg[3] and now()<cfg[0]['expires_at_epoch']:
                 try:self._source(cfg);active=True
                 except LiveRawError:pass
-            return {'configured':cfg is not None,'enabled':active,'policy_digest':cfg[1] if cfg else None,'cursor':cfg[4] if cfg else 0,'decisions':cfg[5] if cfg else 0,'manifests':n,'capacity_reached':bool(cfg and (n>=cfg[0]['max_manifests'] or cfg[5]>=cfg[0]['max_decisions'])),'external_model_authorized':False}
+            return {'configured':cfg is not None,'enabled':active,'policy_digest':cfg[1] if cfg else None,'cursor':cfg[4] if cfg else 0,'decisions':cfg[5] if cfg else 0,'manifests':n,'unexpired_manifests':live_count,'capacity_reached':bool(cfg and (live_count>=cfg[0]['max_manifests'] or cfg[5]>=cfg[0]['max_decisions'])),'external_model_authorized':False}

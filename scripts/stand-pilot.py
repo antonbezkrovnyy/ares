@@ -20,6 +20,7 @@ DIGEST = re.compile(r'timberio/vector@sha256:[a-f0-9]{64}\Z')
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}\Z')
 SERVICES = ('nats', 'dashboard', 'ingress', 'worker', 'vector')
 LIVE_ACTIONS={'live-origin-info','approve-live-origin','revoke-live-origin','approve-live-family','live-family-status','live-family-tick','revoke-live-family'}
+SERVICE_ACTIONS={'provision-live-learning','start-live-learning','live-learning-status','stop-live-learning'}
 SHA256=re.compile(r'[a-f0-9]{64}\Z')
 UUID=re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\Z')
 PRIVATE_NETS = tuple(ipaddress.ip_network(x) for x in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
@@ -426,7 +427,7 @@ def live_container(project,env,compose,*,require=False):
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain',*sorted(LIVE_ACTIONS)):
+    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain',*sorted(LIVE_ACTIONS|SERVICE_ACTIONS)):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
@@ -440,6 +441,13 @@ def parse(argv=None):
         if name in {'revoke-live-origin','revoke-live-family'}:
             q.add_argument('--approve',required=True,action='store_true')
         if name=='live-family-tick':q.add_argument('--limit',type=int,required=True)
+        if name=='provision-live-learning':
+            q.add_argument('--approve-live-neuraldeep',required=True,action='store_true')
+            for k in ('deadline','timeout','model-calls','tool-calls','poll-seconds','parallel','expires-at-epoch','max-jobs'):
+                q.add_argument('--'+k,type=int,required=True)
+        if name=='start-live-learning':q.add_argument('--approve-live-neuraldeep',required=True,action='store_true')
+        if name=='stop-live-learning':q.add_argument('--approve',required=True,action='store_true')
+
         if name=='drain':
             q.add_argument('--approve-sources-quiesced',action='store_true',required=True)
             q.add_argument('--wait-seconds',type=int,required=True)
@@ -474,10 +482,16 @@ def main(argv=None):
     try:
         project, password = installation(root)
         live=live_receipt(root,project)
+        service_marker=root/'pilot-live-service.json';service_configured=False
+        if service_marker.exists() or service_marker.is_symlink():
+            sm=strict_json(read_file(service_marker));need(sm=={'project':project,'source':live['source'] if live else None,'configured':True},'pilot.live_learning_marker')
+            service_configured=True
+
         need((live is None and a.action not in LIVE_ACTIONS) or a.delivery_v2,'pilot.live_origin_v2_required')
+        need(a.action not in SERVICE_ACTIONS or (live is not None and a.delivery_v2 and a.disk_buffer and a.control_profile),'pilot.live_learning_requires_attested_disk_control')
         need(not (a.action in {'approve-live-family','live-family-status','live-family-tick','revoke-live-family'} and (a.disk_buffer or a.control_profile)),'pilot.live_family_v2_memory_only')
         need(live is None or a.action!='activate-horizon','pilot.live_origin_horizon_already_bound')
-        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain','live-origin-info','approve-live-origin','revoke-live-origin'}),'pilot.control_profile_requires_v2_disk_lifecycle')
+        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain','live-origin-info','approve-live-origin','revoke-live-origin',*SERVICE_ACTIONS}),'pilot.control_profile_requires_v2_disk_lifecycle')
         conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
                     else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
                     else (root/'pilot.json',root/'pilot-vector.toml'))
@@ -556,6 +570,8 @@ def main(argv=None):
                        ARES_PILOT_VECTOR_SHUTDOWN_SECONDS=str(disk['vector_shutdown_seconds']),ARES_PILOT_DOCKER_STOP_SECONDS=str(disk['docker_stop_seconds']))
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-disk.yaml')]
             base+=['--profile','disk-tools']
+        if a.action in SERVICE_ACTIONS or service_configured:
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-live-service.yaml')]
         def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
                     combine_stderr=False, ci_diagnostic=False,input_bytes=None):
             return run(base + list(args), env=env, collect=collect, reason=reason,
@@ -591,6 +607,33 @@ def main(argv=None):
                      and status.get('generation_id')==live['generation_id']
                      and status.get('collector_config_sha256')==config_sha,'pilot.live_origin_policy_mismatch')
             return status
+        if a.action in SERVICE_ACTIONS:
+            existing_volume()
+            if a.action in {'provision-live-learning','start-live-learning'}:
+                st=origin_status();need(st.get('active') is True and st.get('research_identity_mode')=='per_occurrence_v1','pilot.live_learning_origin')
+            prefix=('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-m','ares_core.stand_live_service','--root','/var/lib/ares')
+            if a.action=='provision-live-learning':
+                raw=sys.stdin.buffer.read(4097);need(0<len(raw)<=4096,'pilot.live_learning_key')
+                args=[]
+                for name in ('deadline','timeout','model_calls','tool_calls','poll_seconds','parallel','expires_at_epoch','max_jobs'):
+                    args+=['--'+name.replace('_','-'),str(getattr(a,name))]
+                result=strict_json(compose(*prefix,'provision','--approve-live-neuraldeep',*args,input_bytes=raw,collect=True,reason='pilot.live_learning_provision',timeout=180))
+                need(result.get('configured') is True and result.get('provider_calls_added_by_command')==0,'pilot.live_learning_receipt')
+                write_once(service_marker,json_bytes({'project':project,'source':c['source'],'configured':True}))
+            elif a.action=='start-live-learning':
+                result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_not_configured',timeout=180))
+                need(result.get('configured') is True,'pilot.live_learning_not_configured')
+                compose('up','--pull','never','--no-build','--detach','--no-recreate','live-parser',reason='pilot.live_learning_start')
+                need(running('live-parser'),'pilot.live_learning_not_running')
+                result={**result,'service_running':True}
+            elif a.action=='stop-live-learning':
+                need(a.approve,'pilot.live_learning_stop_approval')
+                compose('stop','live-parser',reason='pilot.live_learning_stop',timeout=3700)
+                need(not running('live-parser'),'pilot.live_learning_not_stopped');result={'service_running':False}
+            else:
+                result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_status',timeout=180))
+                result={**result,'service_running':running('live-parser')}
+            print(json.dumps(result,sort_keys=True));return 0
         if a.action in LIVE_ACTIONS:
             existing_volume()
             if a.action=='live-origin-info':
@@ -756,7 +799,7 @@ def main(argv=None):
             print('Services started; dashboard, ingress and published Vector TCP listener verified; '
                   'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
             if c.get('public_vector_ingress'):print('Public Vector TCP/UDP: unauthenticated plaintext; no trusted-origin or external-model authority.')
-            if a.control_profile:print('Persistent K01/Temporal control verified; provider unconfigured.')
+            if a.control_profile:print('Persistent K01/Temporal control verified; live provider '+('configured (separate service)' if service_configured else 'unconfigured')+'.')
             return 0
         if a.action == 'status':
             if disk is not None:
@@ -765,7 +808,7 @@ def main(argv=None):
                 except PilotError:print(json.dumps({'buffer_mode':'disk','metrics':'unavailable'}),flush=True)
             sys.stdout.buffer.write(compose('ps', '-a', '--format',
                                             '{{.Name}} {{.Service}} {{.State}} {{.Health}}',
-                                            *(tuple(x for x in SERVICES if x!='worker') if a.control_profile else SERVICES), collect=True))
+                                            *(tuple(x for x in SERVICES if x!='worker') if a.control_profile else SERVICES), *(['live-parser'] if service_configured else []), collect=True))
             sys.stdout.flush()
             ok=True
             try:
@@ -787,6 +830,7 @@ def main(argv=None):
             return 0
         if a.action == 'stop':
             compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
+            if service_configured and running('live-parser'):compose('stop','live-parser',timeout=3700)
             if a.control_profile:
                 compose('stop','ingress','dashboard');control_script('stand-control.py','stop',root,env)
             else:compose('stop', 'ingress', 'worker', 'dashboard')

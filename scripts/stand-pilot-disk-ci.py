@@ -62,6 +62,17 @@ def main(argv=None):
                 path=root/'test-live-policy.json';raw=json.dumps(policy,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode();path.write_bytes(raw);path.chmod(0o600)
                 approved=json.loads(pilot('approve-live-origin','--policy',str(path),'--policy-sha256',hashlib.sha256(raw).hexdigest(),'--approve-local-live-origin','--approve-per-occurrence-research',capture=True))
                 assert approved['research_identity_mode']=='per_occurrence_v1'
+                # Start the actual service container before any event exists;
+                # no model call is possible and the only key is a test string.
+                provision_cmd=[sys.executable,'scripts/stand-pilot.py','provision-live-learning',str(root),'--delivery-v2','--disk-buffer','--control-profile','--approve-live-neuraldeep','--deadline','100','--timeout','5','--model-calls','8','--tool-calls','16','--poll-seconds','1','--parallel','2','--expires-at-epoch',str(policy['expires_at_epoch']),'--max-jobs','12']
+                proc=subprocess.run(provision_cmd,cwd=REPO,input=b'ci-fixture-no-real-provider-key\n',stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=True)
+                assert json.loads(proc.stdout)['provider_calls_added_by_command']==0
+                state=json.loads(pilot('start-live-learning','--control-profile','--approve-live-neuraldeep',capture=True));assert state['service_running'] is True
+                try:
+                    state=json.loads(pilot('live-learning-status','--control-profile',capture=True));assert state['service_running'] is True and state['queue']['counts']['queued']==0
+                finally:pilot('stop-live-learning','--control-profile','--approve')
+                print('Actual configured live parser service container started and stopped without traffic or provider calls.')
+
             pilot('start')
             token=pilot('url',capture=True).decode().strip().split('#',1)[1]
             project,password=pilot_mod.installation(root)
@@ -87,6 +98,9 @@ def main(argv=None):
                 return subprocess.run(base+list(args),cwd=REPO,env=env,check=True,timeout=240,
                                       stdout=subprocess.PIPE if capture else None,
                                       stderr=subprocess.DEVNULL if capture else None).stdout
+            if a.live_origin_test:
+                test='import sys,unittest; sys.path.insert(0,"/opt/ares/tests"); suite=unittest.defaultTestLoader.loadTestsFromNames(["test_stand_live_detached","test_stand_live_service"]); result=unittest.TextTestRunner(verbosity=1).run(suite); raise SystemExit(not result.wasSuccessful() or bool(result.skipped))'
+                compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',test)
             cid=compose('ps','-a','-q','vector',capture=True).decode().strip()
             assert len(cid)==64
             # This is the disposable test project's exact service. No live or

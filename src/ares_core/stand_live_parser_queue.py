@@ -80,7 +80,7 @@ class OccurrenceQueue:
             cfg=self._policy(db);need(cfg is not None,'policy_missing')
             if not self._active(cfg):return self.status()
             p,d,_,cursor,_,counts=cfg
-            n=db.execute('SELECT count(*) FROM stand_live_parser_job WHERE scope=? AND stream=? AND source=? AND operator_id=?',self.key).fetchone()[0]
+            n=db.execute("SELECT count(*) FROM stand_live_parser_job WHERE scope=? AND stream=? AND source=? AND operator_id=? AND state IN ('queued','claimed','needs_reconcile')",self.key).fetchone()[0]
             for row in self.raw.scan(after=cursor,limit=limit):
                 seq=row['sequence'];oid=row['observation_id'];attempt=row['attempt'];need(type(seq) is int and seq>cursor and attempt==1 and is_digest(row['manifest_digest']) and positive(row['expires_at_epoch']),'manifest_binding');validate_id(oid)
                 old=self._job(db,oid,attempt)
@@ -127,4 +127,4 @@ class OccurrenceQueue:
         with self.session.atomic() as db:
             cfg=self._policy(db);counts=dict.fromkeys(STATES,0);rows=db.execute('SELECT state,count(*) FROM stand_live_parser_job WHERE scope=? AND stream=? AND source=? AND operator_id=? GROUP BY state',self.key).fetchall()
             for k,n in rows:need(k in STATES,'job_integrity');counts[k]=n
-            return {'format':FORMAT,'enabled':self._active(cfg),'cursor':cfg[3] if cfg else 0,'policy_digest':cfg[1] if cfg else None,'counts':counts,'counters':cfg[5] if cfg else dict.fromkeys(COUNTERS,0),'capacity_reached':bool(cfg and sum(counts.values())>=cfg[0]['max_jobs']),'claim_only':True,'provider_calls_added_by_command':0,'actual_provider_slots_unobserved':True}
+            return {'format':FORMAT,'enabled':self._active(cfg),'cursor':cfg[3] if cfg else 0,'policy_digest':cfg[1] if cfg else None,'counts':counts,'counters':cfg[5] if cfg else dict.fromkeys(COUNTERS,0),'capacity_reached':bool(cfg and sum(counts[k] for k in ('queued','claimed','needs_reconcile'))>=cfg[0]['max_jobs']),'claim_only':True,'provider_calls_added_by_command':0,'actual_provider_slots_unobserved':True}
