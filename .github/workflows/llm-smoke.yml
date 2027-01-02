@@ -42,7 +42,7 @@ on:
         required: false
         default: false
       confirm_one_synthetic_embedding_probe:
-        description: Authorize one new fixed tiny synthetic embedding protocol POST; no vectors or model response content retained
+        description: Authorize one NEW documented-minimal synthetic embedding POST (model + input only); no vectors or response content retained
         type: boolean
         required: false
         default: false
@@ -304,7 +304,7 @@ jobs:
           PYTHONPATH=src "$RUNNER_TEMP/ares-provider-protocol-venv/bin/python" scripts/neuraldeep-protocol-probe.py --expected-sha "$GITHUB_SHA" --approve-one-synthetic-stream-probe
 
 
-  embedding-protocol:
+  embedding-protocol-minimal:
     if: >-
       github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
@@ -320,6 +320,7 @@ jobs:
       APPROVED_SHA: ${{ inputs.approved_source_commit }}
       EMBED_PROTOCOL_OWNER_APPROVAL: ${{ inputs.confirm_one_synthetic_embedding_probe }}
       EMBED_PROTOCOL_BUDGET_APPROVAL: ${{ inputs.confirm_included_embedding_one_call }}
+      EMBED_PROTOCOL_REQUEST_SHAPE: neuraldeep-documented-minimal-v1
     steps:
       - name: Exact source and offline embedding protocol tests (no secrets)
         shell: bash
@@ -338,7 +339,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ares-embedding-protocol-venv"
           "$RUNNER_TEMP/ares-embedding-protocol-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema
           PYTHONPATH=src "$RUNNER_TEMP/ares-embedding-protocol-venv/bin/python" -m unittest discover -s scripts/tests -p test_embedding_protocol_probe.py
-      - name: One owner-authorized fixed synthetic embedding protocol POST (no retry)
+      - name: One NEW owner-authorized documented-minimal synthetic embedding POST (no retry)
         shell: bash
         working-directory: ${{ runner.temp }}/ares-embedding-protocol-source
         env:

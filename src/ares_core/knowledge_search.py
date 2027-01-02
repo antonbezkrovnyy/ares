@@ -496,11 +496,13 @@ def _json_pairs(pairs):
 
 # Closed diagnostic projection only. Never return response field names outside
 # the allowlists, arbitrary text, token values, vectors or provider error body.
+EMBEDDING_REQUEST_EXPLICIT='openai-explicit-v1'
+EMBEDDING_REQUEST_NEURALDEEP_MINIMAL='neuraldeep-documented-minimal-v1'
 _PROTOCOL_TOP_FIELDS=frozenset(('object','data','model','usage','error','id','created'))
 _PROTOCOL_USAGE_FIELDS=frozenset(('prompt_tokens','total_tokens','completion_tokens','input_tokens','output_tokens','prompt_tokens_details','completion_tokens_details','input_tokens_details','output_tokens_details'))
 
-def _embedding_protocol_report(profile):
-    return {'request_started':False,'http_status':None,'window_code':None,'body_complete':False,'json_decode_valid':False,
+def _embedding_protocol_report(profile,request_shape=EMBEDDING_REQUEST_EXPLICIT):
+    return {'request_shape':request_shape,'request_started':False,'http_status':None,'window_code':None,'body_complete':False,'json_decode_valid':False,
             'top_level_fields':[],'top_level_unknown_count':0,'usage_fields':[],'usage_unknown_count':0,
             'returned_count':None,'returned_dimension':None,'finite_numeric':False,'nonzero_vector':False,
             'model_exact':False,'index_exact':False,'strict_usage_decode':False,'strict_receipt_decode':False,'strict_vector_decode':False,'strict_decode':False}
@@ -541,7 +543,7 @@ class ProtectedHTTPEmbeddings:
     """
     def __init__(self, profile: EmbeddingProfile, *, endpoint: str, api_key_env: str,
                  gateway: EmbeddingGate | None = None, timeout_seconds: float = 10,
-                 credential_reader=None, global_only=False, protocol_observer=None):
+                 credential_reader=None, global_only=False, protocol_observer=None, request_shape=EMBEDDING_REQUEST_EXPLICIT):
         _require(type(profile) is EmbeddingProfile and (gateway is None or callable(gateway)),
                  "embedding.config_invalid")
         _require(type(endpoint) is str and 1 <= len(endpoint) <= 2048 and
@@ -566,7 +568,14 @@ class ProtectedHTTPEmbeddings:
                  "embedding.config_invalid")
         self._env, self._timeout, self._gate = api_key_env, timeout_seconds, gateway
         self._credential_reader, self._global_only = credential_reader, global_only
+        # The documented minimal request is diagnostic only until an actual
+        # provider response is verified and a new durable deployment/profile
+        # revision is independently approved. Existing caches cannot use it.
+        _require(request_shape in (EMBEDDING_REQUEST_EXPLICIT,EMBEDDING_REQUEST_NEURALDEEP_MINIMAL),'embedding.config_invalid')
+        if request_shape==EMBEDDING_REQUEST_NEURALDEEP_MINIMAL:
+            _require(endpoint=='https://api.neuraldeep.ru/v1/embeddings' and profile.model=='qwen3-embedding-4b' and profile.dimensions==2560 and global_only and credential_reader is not None and protocol_observer is not None,'embedding.config_invalid')
         self._protocol_observer = protocol_observer
+        self._request_shape = request_shape
         self._allowed: set[EmbeddingPin] = set()
         self._lock = RLock()
 
@@ -615,7 +624,7 @@ class ProtectedHTTPEmbeddings:
 
     def _post(self, text, key, current):
         conn = reply = timer = None
-        report = _embedding_protocol_report(self.profile) if self._protocol_observer is not None else None
+        report = _embedding_protocol_report(self.profile,self._request_shape) if self._protocol_observer is not None else None
         deadline = time.monotonic() + self._timeout
         def remaining():
             left = deadline - time.monotonic()
@@ -627,8 +636,9 @@ class ProtectedHTTPEmbeddings:
             if self._global_only:
                 from .provider_https_transport import _global_connect
                 conn._create_connection = lambda *_a, **_kw: _global_connect(self._host, self._port or 443, deadline)
-            body = canonical_json({"model": self.profile.model, "input": [text],
-                                   "dimensions": self.profile.dimensions, "encoding_format": "float"})
+            payload={"model":self.profile.model,"input":[text]}
+            if self._request_shape==EMBEDDING_REQUEST_EXPLICIT:payload.update(dimensions=self.profile.dimensions,encoding_format="float")
+            body=canonical_json(payload)
             # DNS/TLS may have taken time. Recheck before sending ANY credential or
             # input; no retry. A socket idle timeout alone does not bound drip-fed
             # bodies, chunk trailers or response headers.
