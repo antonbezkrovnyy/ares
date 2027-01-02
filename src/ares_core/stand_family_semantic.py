@@ -190,6 +190,32 @@ class FamilySemanticEvidence:
         missing=[o+'.'+role for o in OWNERS for role in QUOTAS if len(chosen[o][role])!=policy['quotas'][role]]
         return ([x for o in OWNERS for role in QUOTAS for x in chosen[o][role]],missing)
 
+    def prepare_from_template(self,family,manifest_digest,template_body,template_sha256,*,authorize):
+        """Apply explicit owner semantics only to enumerated observed family digests."""
+        need(authorize is True and is_digest(family) and is_digest(manifest_digest),'family_semantic_approval')
+        self.session.authorize('family.semantic.template')
+        t=_document(template_body,template_sha256)
+        fields=set('format scope source operator_id family_policy_digest families expires_at_epoch catalog unused_captures quotas'.split())
+        need(type(t) is dict and set(t)==fields and t['format']=='ares.local.stand.family-semantic.template/1.0.0' and all(t[k]==v for k,v in self.identity.items()) and is_digest(t['family_policy_digest']),'family_semantic_template_binding')
+        fs=t['families'];need(type(fs) is list and all(is_digest(x) for x in fs) and len(set(fs))==len(fs) and family in fs,'family_semantic_template_family')
+        rule,_,bind,_,fp,_=self._parser_proof(family,manifest_digest)
+        need(t['family_policy_digest']==content_digest(fp) and len(fs)<=fp['max_families'],'family_semantic_template_binding')
+        p={'format':POLICY,**self.identity,'family':family,'manifest_digest':manifest_digest,'parser_candidate_digest':content_digest(rule),**{k:deepcopy(t[k]) for k in ('expires_at_epoch','catalog','unused_captures','quotas')}}
+        _shape(p,self.identity,family,manifest_digest,content_digest(rule))
+        need(now()<p['expires_at_epoch']<=fp['expires_at_epoch'],'family_semantic_policy_inactive')
+        mapped={f['capture'] for f in p['catalog']['capabilities']['fields']};unused=set(p['unused_captures']);available={c['name'] for c in rule['captures']}
+        if mapped&unused or mapped|unused!=available:
+            return {'format':FORMAT,**self.identity,'family':family,'state':'awaiting_authoritative_mapping','reason':'capture_mapping_incomplete','model_calls':0}
+        from .stand_learning_execution import wire
+        with self.session.atomic() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS stand_family_semantic_template(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,family TEXT NOT NULL,template_sha TEXT NOT NULL,template_digest TEXT NOT NULL,policy_digest TEXT NOT NULL,PRIMARY KEY(scope,source,operator_id,family))')
+            existing=self._row(db,family);need(existing is None or existing[0]==p,'family_semantic_conflict')
+            old=db.execute('SELECT template_sha,template_digest,policy_digest FROM stand_family_semantic_template WHERE scope=? AND source=? AND operator_id=? AND family=?',(*self.key,family)).fetchone()
+            identity=(template_sha256,content_digest(t),content_digest(p))
+            if old:need(tuple(old)==identity,'family_semantic_template_conflict')
+            else:db.execute('INSERT INTO stand_family_semantic_template VALUES(?,?,?,?,?,?,?)',(*self.key,family,*identity))
+        return self.prepare(family,manifest_digest,*wire(p),authorize=True)
+
     def prepare(self,family,manifest_digest,policy_body=None,policy_sha256=None,*,authorize):
         need(authorize is True and is_digest(family) and is_digest(manifest_digest),'family_semantic_approval')
         self.session.authorize('family.semantic.prepare')

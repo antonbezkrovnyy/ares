@@ -1,0 +1,42 @@
+# CI-only disposable synthetic peer and exact coordinator restart proof.
+# Not selected by the owner launcher; no real provider or host port.
+services:
+  stand-control-ci:
+    profiles: [control-ci]
+    image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+    environment:
+      ARES_CI_SYNTHETIC_SUPERVISOR: '1'
+      HTTP_PROXY: ''
+      HTTPS_PROXY: ''
+      FTP_PROXY: ''
+      ALL_PROXY: ''
+      NO_PROXY: ''
+      http_proxy: ''
+      https_proxy: ''
+      ftp_proxy: ''
+      all_proxy: ''
+      no_proxy: ''
+    entrypoint: [python,/opt/ares/tests/stand_control_container_check.py]
+    command: [run]
+    networks: [k01,temporal-control]
+    restart: 'no'
+    stop_grace_period: '${ARES_CONTROL_STOP_SECONDS:?}s'
+    logging: {driver: none}
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_CONTROL_CONFIG:?}'
+        target: /run/ares-control/config.json
+        read_only: true
+        bind: {create_host_path: false}

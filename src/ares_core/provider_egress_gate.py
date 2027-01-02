@@ -238,6 +238,15 @@ class ProviderEgressGate:
                 return {'allowed':False,'reason':'egress.rate_deferred','retry_after_ms':delay,'rate_scope':RATE_SCOPE}
             if self._slots(db,p)>=self._slot_limit(db,p,plan):return {'allowed':False,'reason':'egress.concurrent_deferred','retry_after_ms':None,'rate_scope':RATE_SCOPE}
             return {'allowed':True,'reason':None,'retry_after_ms':0,'rate_scope':RATE_SCOPE}
+    def _dispatch_row(self,db,r,p,now):
+        f=db.execute('SELECT * FROM f04_call WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone()
+        need(f is not None and f['state']=='dispatched' and f['operation_id']==r.operation_id and f['task_id']==r.task_ref['id'] and f['attempt_id']==r.attempt_id and f['epoch']==r.epoch and f['provider']==resource(p['account_id']) and f['installation']==self.installation and load_json(f['request'])==_wire(r) and f['request_digest']==content_digest({'actor':self.session.principal,'request':_wire(r)}),'dispatch_binding')
+        need(now<_deadline_ms(f['lease_expires_at']),'dispatch_lease_expired')
+        adm=db.execute('SELECT task,attempt,epoch,state,expires FROM f04_admission WHERE scope=? AND id=?',
+                       (self.key[0],f['admission_id'])).fetchone()
+        need(adm is not None and (adm['task'],adm['attempt'],adm['epoch'],adm['state'])==
+             (r.task_ref['id'],r.attempt_id,r.epoch,'granted') and now<_deadline_ms(adm['expires']),'dispatch_binding')
+        return f
     @_closed
     def record_handoff(self,r,payload_digest):
         """Trusted after actual F04 DISPATCHED, immediately before mock/real transport handoff.
@@ -247,19 +256,31 @@ class ProviderEgressGate:
         with self.session.atomic() as db:
             p,plan,d,b,a,now=self._request(db,r)
             need(not db.execute('SELECT 1 FROM provider_egress_handoff WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone(),'duplicate_handoff')
-            f=db.execute('SELECT * FROM f04_call WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone()
-            need(f is not None and f['state']=='dispatched' and f['operation_id']==r.operation_id and f['task_id']==r.task_ref['id'] and f['attempt_id']==r.attempt_id and f['epoch']==r.epoch and f['provider']==resource(p['account_id']) and f['installation']==self.installation and load_json(f['request'])==_wire(r) and f['request_digest']==content_digest({'actor':self.session.principal,'request':_wire(r)}),'dispatch_binding')
-            need(now<_deadline_ms(f['lease_expires_at']),'dispatch_lease_expired')
-            adm=db.execute('SELECT task,attempt,epoch,state,expires FROM f04_admission WHERE scope=? AND id=?',
-                           (self.key[0],f['admission_id'])).fetchone()
-            need(adm is not None and (adm['task'],adm['attempt'],adm['epoch'],adm['state'])==
-                 (r.task_ref['id'],r.attempt_id,r.epoch,'granted') and now<_deadline_ms(adm['expires']),'dispatch_binding')
+            self._dispatch_row(db,r,p,now)
             need(self._slots(db,p)<=self._slot_limit(db,p,plan),'account_concurrency')
             need(self._rate(db,p,plan,a,now)==0,'rate_denied');self._budget(db,p,d,r)
             h={'format':RECEIPT,'installation':self.installation,'account_id':p['account_id'],'scope':self.scope,'source':self.identity['source'],'case_id':b['case_id'],'task_id':r.task_ref['id'],'call_id':r.call_id,'operation_id':r.operation_id,'policy_digest':d,'binding_digest':content_digest(b),'payload_digest':payload_digest,'recorded_at_ms':now,'estimated_input_tokens':r.estimated_input_tokens,'estimated_output_tokens':r.estimated_output_tokens,'estimated_max_cost':r.estimated_max_cost}
             digest=content_digest(h);db.execute('INSERT INTO provider_egress_handoff VALUES(?,?,?,?,?,?,?,?)',(self.installation,p['account_id'],self.key[0],r.call_id,d,now,scope_key(h),digest))
             db.execute('UPDATE provider_egress_account SET highwater_ms=? WHERE installation=? AND account_id=?',(now,self.installation,p['account_id']))
         return {'receipt_digest':digest,'possible_handoff':True,'rate_scope':RATE_SCOPE,'call_id':r.call_id}
+    @_closed
+    def confirm_handoff(self,r,payload_digest,receipt_digest):
+        """Readback only: recheck the exact committed possible receipt before one local handoff."""
+        need(is_digest(payload_digest) and is_digest(receipt_digest),'payload_digest')
+        self.session.authorize('egress.handoff_confirm')
+        with self.session.atomic() as db:
+            p,plan,d,b,a,now=self._request(db,r)
+            self._dispatch_row(db,r,p,now)
+            row=db.execute('SELECT * FROM provider_egress_handoff WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone()
+            need(row is not None,'handoff_missing')
+            h=self._receipt(row)
+            need(row['digest']==receipt_digest and h['payload_digest']==payload_digest
+                 and h['binding_digest']==content_digest(b) and h['policy_digest']==d
+                 and h['account_id']==p['account_id'] and h['task_id']==r.task_ref['id']
+                 and h['operation_id']==r.operation_id,'handoff_binding')
+            need(self._slots(db,p)<=self._slot_limit(db,p,plan),'account_concurrency')
+        return True
+
     @_closed
     def mock_handoff(self,r,payload_digest,*,sink,authorize_mock):
         """Trusted local test double receives only safe metadata; no sockets/credentials/payload."""

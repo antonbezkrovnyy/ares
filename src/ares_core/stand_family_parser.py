@@ -4,6 +4,7 @@ Trusted local scripted callback only; never network, K01 publication, F07 activa
 from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import asdict
 from datetime import datetime,timezone
 from uuid import uuid4
 from .contracts import content_digest,canonical_json,load_json
@@ -27,6 +28,8 @@ from .stand_family_evidence import FamilyEvidenceJournal
 from .stand_learning import need,js,now,is_digest,LearningError
 FORMAT='ares.local.stand.family-parser/1.0.0'
 STATES=('intent','prepared','started','staged','blocked','needs_reconcile')
+SCRIPT_RESOURCE='family-scripted-local'
+SCRIPT_PAYER='ares'
 BUDGET=set('model_calls tool_calls max_steps max_input_tokens max_output_tokens context_results context_evidence max_corrections lease_seconds'.split())
 
 def uid():return str(uuid4())
@@ -44,6 +47,43 @@ class FamilyParserBridge:
         self.session.authorize('family.parser.journal')
         with self.session.atomic() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS stand_family_parser(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,family TEXT NOT NULL,document TEXT NOT NULL,document_digest TEXT NOT NULL,receipt TEXT NOT NULL,receipt_digest TEXT NOT NULL,PRIMARY KEY(scope,source,operator_id,family))''')
+    def _shared_buckets(self,gateway):
+        return [('provider',SCRIPT_RESOURCE),('tenant',self.stand.scope['tenant_id']),('payer',SCRIPT_PAYER)]
+    def _shared_rows(self,db,gateway):
+        return [db.execute('SELECT revision,body FROM f04_limit WHERE installation=? AND dimension=? AND bucket=?',
+                           (gateway.installation,n,gateway._bucket(n,k))).fetchone() for n,k in self._shared_buckets(gateway)]
+    def configure_scripted_quota(self,limits,*,authorize):
+        """Explicit immutable total account quota; never resets or enlarges an existing bucket."""
+        need(authorize is True and type(limits) is Limits and limits.max_cost=={'currency':'USD','amount':'0'},'family_parser_shared_quota_approval')
+        self.session.authorize('family.parser.shared_quota')
+        gateway=ModelGateway(self.session,Scheduler(self.session,{'research':1}),platform_admin=True)
+        body=asdict(limits)
+        with self.session.atomic() as db:
+            rows=self._shared_rows(db,gateway)
+            if all(r is None for r in rows):
+                for n,k in self._shared_buckets(gateway):gateway.set_limits(n,k,limits,expected_revision=0)
+            else:
+                need(all(r is not None and r['revision']==1 and load_json(r['body'])==body for r in rows),'family_parser_shared_quota_conflict')
+            # This marker distinguishes deliberately approved family-account caps
+            # from an unrelated pre-existing tenant or payer bucket.
+            db.execute('CREATE TABLE IF NOT EXISTS stand_family_parser_quota(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,source,operator_id))')
+            old=db.execute('SELECT body,digest FROM stand_family_parser_quota WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone()
+            if old:need(load_json(old['body'])==body and old['digest']==content_digest(body),'family_parser_shared_quota_conflict')
+            else:db.execute('INSERT INTO stand_family_parser_quota VALUES(?,?,?,?,?)',(*self.key,js(body),content_digest(body)))
+        return {'quota_digest':content_digest(body),'limits':body}
+    def _account(self,gateway,default):
+        with self.session.atomic() as db:
+            exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stand_family_parser_quota'").fetchone()
+            row=db.execute('SELECT body,digest FROM stand_family_parser_quota WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone() if exists else None
+        if row is None:
+            # Historical single-case approval may initialize a fresh account
+            # once; pre-existing unrelated caps require explicit owner action.
+            with self.session.atomic() as db:need(all(r is None for r in self._shared_rows(db,gateway)),'family_parser_shared_quota_conflict')
+            self.configure_scripted_quota(default,authorize=True)
+            return
+        body=load_json(row['body']);need(row['digest']==content_digest(body),'family_parser_shared_quota_conflict')
+        with self.session.atomic() as db:
+            need(all(r is not None and r['revision']==1 and load_json(r['body'])==body for r in self._shared_rows(db,gateway)),'family_parser_shared_quota_conflict')
     def _row(self,db,family):
         r=db.execute('SELECT * FROM stand_family_parser WHERE scope=? AND source=? AND operator_id=? AND family=?',(*self.key,family)).fetchone()
         if r is None:return None
@@ -149,11 +189,11 @@ class FamilyParserBridge:
                     self._live(p);need(now()<deadline,'family_parser_evidence_expired')
                     return decision
                 provider=ResearchScriptProvider(material,checked);scheduler=Scheduler(self.session,{'research':1})
-                resource='family-scripted-local';gateway=ModelGateway(self.session,scheduler,providers={resource:provider},context_access=provider.access,platform_admin=True)
+                resource=SCRIPT_RESOURCE;gateway=ModelGateway(self.session,scheduler,providers={resource:provider},context_access=provider.access,platform_admin=True)
                 lim=Limits(1,b['model_calls'],b['model_calls']*b['max_input_tokens'],b['model_calls']*b['max_output_tokens'],{'currency':'USD','amount':'0'})
-                with self.session.atomic():
-                    for dim,key in (('provider',resource),('tenant',stand.scope['tenant_id']),('payer',provider.config.payer)):gateway.set_limits(dim,key,lim,expected_revision=0)
-                    route=gateway.install_route(RoutePolicy(uid(),'parser',resource,provider.config.model,provider.config.route_kind,provider.config.payer,('synthetic',),lim))
+                need(provider.config.payer==SCRIPT_PAYER,'family_parser_shared_quota_conflict')
+                self._account(gateway,lim)
+                route=gateway.install_route(RoutePolicy(uid(),'parser',resource,provider.config.model,provider.config.route_kind,provider.config.payer,('synthetic',),lim))
                 workflow=LocalWorkflow(self.session,scheduler,gateway)
                 material.authorize_task(task_ref,route,'parser',synthetic_authorized=True,available_until=timestamp(datetime.fromtimestamp(deadline,timezone.utc)))
                 try:

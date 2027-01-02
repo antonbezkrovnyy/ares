@@ -23,6 +23,16 @@ on:
       - 'tests/test_stand_delivery_horizon.py'
       - 'compose.stand-pilot-ci.yaml'
       - 'compose.stand-k01.yaml'
+      - 'compose.stand-control.yaml'
+      - 'compose.stand-control-nats.yaml'
+      - 'compose.stand-control-ci.yaml'
+      - 'deploy/temporal-stand-schema.sh'
+      - 'deploy/temporal-stand.yaml'
+      - 'scripts/stand-control*.py'
+      - 'scripts/tests/test_stand_control.py'
+      - 'src/ares_core/stand_temporal_compose.py'
+      - 'tests/stand_control_container_check.py'
+      - 'tests/test_stand_temporal_compose.py'
       - 'compose.stand-supervisor.yaml'
       - 'compose.stand-supervisor-ci.yaml'
       - 'scripts/stand-supervisor*.py'
@@ -194,3 +204,25 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/tests -p test_stand_supervisor.py
           python3 scripts/stand-supervisor-ci.py
+
+  persistent-control:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-persistent-control-ci"
+          cd "$RUNNER_TEMP/ares-persistent-control-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Persistent private Temporal and coordinator synthetic restart
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-persistent-control-ci
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_control.py
+          python3 scripts/stand-control-ci.py

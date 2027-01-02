@@ -16,10 +16,20 @@ class Lost(BaseException):pass
 
 @skipUnless(runtime_binary(),'actual native Rust required')
 class FamilyPublicationTests(TestCase):
-    def setUp(self):
+    def setUp(self,*,max_families=2,shared_calls=None):
         f=fixture.FamilySemanticTests('test_owner_semantics_actual_downstream_and_native_gate')
         f.setUp();self.addCleanup(f.doCleanups);self.f=f
-        target,md,candidate=f.prepare_family();policy=f.semantic_policy(target,md,candidate);self.family=target
+        f.policy['max_families']=max_families
+        if shared_calls is not None:
+            from ares_core.gateway import Limits
+            from ares_core.stand_family_parser import FamilyParserBridge
+            with f.open() as s:FamilyParserBridge(s).configure_scripted_quota(Limits(1,shared_calls,shared_calls*65536,shared_calls*2048,{'currency':'USD','amount':'0'}),authorize=True)
+        target,md,candidate=f.prepare_family();self.family=target
+        self.policy,self.scratch_refs,self.family_literal=self.candidate_policy(target,md,candidate,'publication-scratch')
+        with f.open() as s:
+            self.pin=s.active_pin();self.assertFalse((s.root/'research'/'knowledge.db').exists())
+    def candidate_policy(self,target,md,candidate,scratch_name):
+        f=self.f;policy=f.semantic_policy(target,md,candidate)
         calls={o:[] for o in ('normalization','taxonomy')};artifacts=[]
         with f.open() as s:
             evidence=FamilySemanticEvidence(s);receipt=evidence.prepare(target,md,*wire(policy),authorize=True)
@@ -43,12 +53,12 @@ class FamilyPublicationTests(TestCase):
                 if last=='preview':return tool('test',slot=0)
                 if last=='test':return tool('stage',slot=0)
                 self.assertEqual(last,'stage');return {'action':'finish','slot':0}
-            result=run_semantic_fixture(evidence,target,semantic_md,f.folder/'publication-scratch',decide,{o:f.budget() for o in calls},authorize=True,candidate_sink=artifacts.append)
+            result=run_semantic_fixture(evidence,target,semantic_md,f.folder/scratch_name,decide,{o:f.budget() for o in calls},authorize=True,candidate_sink=artifacts.append)
             self.assertEqual(result['state'],'verified_scratch_only',result);self.assertEqual(len(artifacts),1)
             self.assertEqual([len(calls[o]) for o in calls],[7,7])
-            self.scratch_refs=result['sandbox_dependencies']
-            self.policy={'format':POLICY,**{k:policy[k] for k in ('scope','source','operator_id')},'artifact':artifacts[0],'expires_at_epoch':policy['expires_at_epoch'],'max_replays':3}
-            self.pin=s.active_pin();self.assertFalse((s.root/'research'/'knowledge.db').exists())
+            literal=frozen['parser_rule']['discriminators']['family']
+            approved={'format':POLICY,**{k:policy[k] for k in ('scope','source','operator_id')},'artifact':artifacts[0],'expires_at_epoch':policy['expires_at_epoch'],'max_replays':3}
+            return approved,result['sandbox_dependencies'],literal
     def test_real_publication_crash_readback_cas_and_bounded_replay(self):
         f=self.f;family=self.family
         with f.open() as s:

@@ -1,0 +1,10 @@
+# Explicit optional publisher only; never raw telemetry or provider access.
+services:
+  stand-control:
+    networks: [stand]
+    volumes:
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/nats'
+        target: /run/temporal/nats
+        read_only: true
+        bind: {create_host_path: false}

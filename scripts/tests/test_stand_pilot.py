@@ -38,6 +38,9 @@ class LauncherTests(unittest.TestCase):
         self.disk_volume = Path(t.name)/'disk-volume'
         self.disk_initialized = Path(t.name)/'disk-initialized'
         self.disk_bad = Path(t.name)/'disk-bad'
+        self.owner = Path(t.name)/'running-owner'
+        self.horizon = Path(t.name)/'horizon-active'
+        self.vector_running = Path(t.name)/'vector-running'
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.addCleanup(self.listener.close)
         self.listener.bind(('127.0.0.1',0))
@@ -51,6 +54,11 @@ dv=Path({str(self.disk_volume)!r});di=Path({str(self.disk_initialized)!r});dbad=
 assert 'MODEL_API_KEY' not in os.environ
 with open({str(self.log)!r},'a') as f:f.write(json.dumps(a)+'\\n')
 p={PROJECT!r}; image={IMAGE!r}; imageid={IMAGE_ID!r}
+horizon=Path({str(self.horizon)!r})
+if any('approve-v2-expiring-delivery-horizon' in v for v in a):horizon.touch()
+vr=Path({str(self.vector_running)!r})
+if a[:1]==['compose'] and 'up' in a and a[-1]=='vector':vr.touch()
+if a[:1]==['compose'] and 'stop' in a and a[-1]=='vector':vr.unlink(missing_ok=True)
 if a[:2]==['context','show']:print('default')
 elif a[:2]==['context','inspect']:print('unix:///var/run/docker.sock')
 elif a[:1]==['info']:
@@ -86,6 +94,9 @@ elif a[:2]==['volume','inspect']:
   else:raise AssertionError(a)
  else:print(p if 'com.docker.compose.project' in a[-1] else 'runtime-state')
 elif a[:3]==['compose','version','--short']:print('2.38.1')
+elif a[:1]==['ps']:
+ owner=Path({str(self.owner)!r});service=next(x.rsplit('=',1)[1] for x in a if x.startswith('label=com.docker.compose.service='))
+ if owner.exists() and owner.read_text()==service:print('a'*12)
 elif a[:1]==['compose']:
  assert os.environ['COMPOSE_PROJECT_NAME']==p
  assert os.environ['ARES_STAND_NATS_PASSWORD']=={PASSWORD!r}
@@ -93,7 +104,7 @@ elif a[:1]==['compose']:
  assert a[a.index('--project-name')+1]==p
  assert 'wrong-project' not in a
  if 'operator' in a and 'run' in a and (a[-1]=='status' or 'allow_unconfigured_horizon=True' in a[-1]):
-  with open({str(self.log)!r}) as f:activated=any('approve-v2-expiring-delivery-horizon' in ' '.join(json.loads(line)) for line in f)
+  activated=horizon.exists()
   st={{'source':'synthetic.audit','active':{{'bundle_id':'yes'}},'capacity':{{'max_batch':100,'max_input_bytes':4096}},'runtime':{{'accepted':0}},'scope':{{'installation_id':'test','tenant_id':'test','environment_id':'test'}},'operator_id':'test','format':'ares.local.stand/3.0.0' if activated else 'ares.local.stand/1.0.0'}}
   if activated:st['runtime']['delivery_horizon']={{'configured':True}}
   print(json.dumps(st))
@@ -108,9 +119,7 @@ elif a[:1]==['compose']:
  elif a[-1]=='--print-url':print('http://127.0.0.1:8765/#'+'X'*43)
  elif 'port' in a:print(os.environ['ARES_PILOT_LISTEN']+':'+os.environ['ARES_PILOT_PORT'])
  elif 'ps' in a and '-q' in a:
-  with open({str(self.log)!r}) as f:
-   running=any(json.loads(line)[-2:]==['worker','vector'] for line in f)
-  if running:print({CID!r})
+  if vr.exists():print({CID!r})
  elif 'ps' in a:print('fake state')
 elif a[:1]==['update']:raise AssertionError(a)
 else:raise AssertionError(a)
@@ -327,6 +336,48 @@ else:raise AssertionError(a)
         self.disk_volume.unlink();self.cli('start',*flags,success=False)
         self.cli('install',*flags,success=False)
         self.assertEqual(sum(a[:2]==['volume','create'] for a in self.calls()),1)
+
+    def test_explicit_control_profile_no_implicit_worker_switch(self):
+        flags=['--delivery-v2','--disk-buffer'];control=flags+['--control-profile']
+        self.cli('configure',*self.disk_opts());self.cli('install',*flags)
+        self.cli('activate-horizon',*flags,'--delivery-horizon-seconds','20','--clock-skew-seconds','2','--min-completed-age-seconds','3','--max-tombstones','40','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+        (self.root/'k01-secrets').mkdir(mode=0o700)
+        cfg=self.root/'control-config.json';cfg.write_text('{}');cfg.chmod(0o600)
+        for owner,opts in [('worker',control),('stand-control',flags),('k01-supervisor',control)]:
+            self.log.write_text('');self.owner.write_text(owner);self.cli('start',*opts,success=False)
+            self.assertFalse(any('up' in c or 'stop' in c or 'build' in c for c in self.calls()))
+        self.owner.unlink();self.log.write_text('');self.cli('start','--control-profile',success=False);self.assertEqual(self.calls(),[])
+        def child(name,action,root,env,**kwargs):
+            self.assertNotIn('MODEL_API_KEY',env)
+            self.assertEqual(root,self.root)
+            with self.log.open('a') as f:f.write(json.dumps([name,action])+'\n')
+            return b'{"provider_mode":"local_provider_unconfigured"}\n'
+        self.log.write_text('')
+        with patch.dict(os.environ,self.env,clear=True),patch.object(pilot,'control_script',side_effect=child):
+            self.assertEqual(pilot.main(['start',str(self.root),*control]),0)
+        conn,_=self.listener.accept()
+        with conn:self.assertEqual(conn.recv(1),b'')
+        calls=self.calls()
+        i=calls.index(['stand-k01.py','start']);j=next(n for n,c in enumerate(calls) if 'up' in c and c[-1]=='nats')
+        k=next(n for n,c in enumerate(calls) if 'up' in c and c[-2:]==['dashboard','ingress'])
+        l=calls.index(['stand-control.py','start']);m=next(n for n,c in enumerate(calls) if 'up' in c and c[-1]=='vector')
+        self.assertTrue(i<j<k<l<m)
+        self.assertFalse(any('up' in c and 'worker' in c[ c.index('up')+1:] for c in calls))
+        self.assertFalse(any('stop' in c or 'down' in c for c in calls))
+        def unready(name,action,root,env,**kwargs):
+            if name=='stand-control.py' and action=='start':raise pilot.PilotError('synthetic_control_unready')
+            return child(name,action,root,env,**kwargs)
+        self.log.write_text('')
+        with patch.dict(os.environ,self.env,clear=True),patch.object(pilot,'control_script',side_effect=unready):
+            self.assertEqual(pilot.main(['start',str(self.root),*control]),1)
+        self.assertFalse(any('up' in c and c[-1]=='vector' for c in self.calls()))
+        self.assertFalse(any('stop' in c or 'down' in c for c in self.calls()))
+        self.log.write_text('')
+        with patch.dict(os.environ,self.env,clear=True),patch.object(pilot,'control_script',side_effect=child):
+            self.assertEqual(pilot.main(['stop',str(self.root),*control]),0)
+        calls=self.calls();self.assertIn(['stand-control.py','stop'],calls)
+        self.assertTrue(any(c[-4:]==['stop','--timeout','30','vector'] for c in calls))
+        self.assertFalse(any('down' in c or '--volumes' in c or ('stop' in c and 'worker' in c[c.index('stop')+1:]) for c in calls))
 
     def test_tampered_config_fails_before_docker(self):
         self.cli('configure',*self.opts);f=self.root/'pilot-vector.toml'

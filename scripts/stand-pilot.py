@@ -258,6 +258,11 @@ def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=
     return p.stdout if collect else None
 
 
+def control_script(name,action,root,env,*,timeout=None):
+    return run([sys.executable,str(REPO/'scripts'/name),action,str(root)],env=env,collect=True,
+               reason='pilot.'+name.removesuffix('.py').replace('-','_')+'_'+action+'_failed',timeout=timeout)
+
+
 def engine(env):
     need(sys.platform.startswith('linux') and not os.getenv('DOCKER_HOST')
          and not os.getenv('DOCKER_CONTEXT'), 'pilot.local_linux_docker')
@@ -351,6 +356,7 @@ def parse(argv=None):
         q.add_argument('installation', type=Path)
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
         q.add_argument('--disk-buffer',action='store_true',help='select explicitly approved V2 persistent raw-bearing queue')
+        q.add_argument('--control-profile',action='store_true',help='select opt-in persistent K01/Temporal control instead of standalone collector')
         if name=='drain':
             q.add_argument('--approve-sources-quiesced',action='store_true',required=True)
             q.add_argument('--wait-seconds',type=int,required=True)
@@ -383,6 +389,7 @@ def main(argv=None):
     root = a.installation
     try:
         project, password = installation(root)
+        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain'}),'pilot.control_profile_requires_v2_disk_lifecycle')
         conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
                     else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
                     else (root/'pilot.json',root/'pilot-vector.toml'))
@@ -411,6 +418,16 @@ def main(argv=None):
         allow = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'}
         env = {k: v for k, v in os.environ.items() if k in allow}
         engine(env)
+        def running(service):
+            return bool(run(['docker','ps','--filter','label=com.docker.compose.project='+project,
+                             '--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}'],env=env,collect=True).strip())
+        other_owners=('worker','k01-supervisor','stand-control-ci') if a.control_profile else ('stand-control','k01-supervisor','stand-control-ci')
+        if a.action in {'start','stop'}:
+            need(not any(running(service) for service in other_owners),'pilot.existing_owner_must_be_stopped_explicitly')
+        if a.control_profile and a.action=='install':
+            need(not any(running(service) for service in ('worker','k01-supervisor','stand-control-ci','stand-control')),'pilot.existing_owner_must_be_stopped_explicitly')
+        if a.control_profile and a.action in {'install','start'}:
+            private_dir(root/'k01-secrets');read_file(root/'control-config.json',private=False)
         if disk is not None:
             version=run(['docker','compose','version','--short'],env=env,collect=True).decode().strip()
             m=re.match(r'v?(\d+)\.(\d+)\.(\d+)',version)
@@ -468,6 +485,8 @@ def main(argv=None):
                 disk_container(project,env,compose)
                 disk_volume(root,project,disk,env,compose,install=True,headroom=True)
             compose(*validate, reason='pilot.vector_validate')
+            if a.control_profile:
+                control_script('stand-k01.py','install',root,env);control_script('stand-control.py','install',root,env)
             print('Images installed; exact Vector configuration validated.')
             return 0
         storage_info=None
@@ -504,6 +523,7 @@ def main(argv=None):
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')
             diagnostics = a.ci_synthetic_startup_diagnostics
+            need(not a.control_profile or not diagnostics,'pilot.control_profile_no_ci_diagnostics')
             need(disk is None or not diagnostics,'pilot.disk_no_diagnostic_logging')
             if diagnostics:
                 # The actual CI creates a fresh synthetic stand and sends no
@@ -519,18 +539,20 @@ def main(argv=None):
             compose(*validate, reason='pilot.vector_validate', ci_diagnostic=diagnostics)
             up = ('up', '--pull', 'never', '--no-build', '--detach', '--wait', '--wait-timeout', '180')
             # Keep a pre-existing NATS process running (no implicit recreate).
+            if a.control_profile:control_script('stand-k01.py','start',root,env)
             compose(*up, '--no-recreate', 'nats')
-            compose(*up, 'dashboard', 'ingress')
+            compose(*up, *(['--no-recreate'] if a.control_profile else []), 'dashboard', 'ingress')
             wait_command(*dashboard('--check'))
             wait_command('exec', '-T', 'ingress', 'python', '-c',
                          'import http.client; c=http.client.HTTPConnection("127.0.0.1",5515,timeout=4); '
                          'c.request("GET","/health"); r=c.getresponse(); assert r.status==200; c.close()')
+            if a.control_profile:control_script('stand-control.py','start',root,env)
             try:
                 if diagnostics:
                     base[base.index('--profile'):base.index('--profile')] = [
                         '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
                     compose('config','--quiet',reason='pilot.ci_overlay_invalid',ci_diagnostic=True)
-                compose(*up, *(['--no-recreate'] if disk is not None else []), 'worker', 'vector', ci_diagnostic=diagnostics)
+                compose(*up, *(['--no-recreate'] if disk is not None else []), *(['vector'] if a.control_profile else ['worker','vector']), ci_diagnostic=diagnostics)
                 if disk is not None:disk_container(project,env,compose,require=True)
                 vector_ready(compose, env, c)
             except PilotError:
@@ -546,6 +568,7 @@ def main(argv=None):
                 raise
             print('Services started; dashboard, ingress and published Vector TCP listener verified; '
                   'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
+            if a.control_profile:print('Persistent K01/Temporal control verified; provider unconfigured.')
             return 0
         if a.action == 'status':
             if disk is not None:
@@ -554,26 +577,32 @@ def main(argv=None):
                 except PilotError:print(json.dumps({'buffer_mode':'disk','metrics':'unavailable'}),flush=True)
             sys.stdout.buffer.write(compose('ps', '-a', '--format',
                                             '{{.Name}} {{.Service}} {{.State}} {{.Health}}',
-                                            *SERVICES, collect=True))
+                                            *(tuple(x for x in SERVICES if x!='worker') if a.control_profile else SERVICES), collect=True))
             sys.stdout.flush()
+            ok=True
             try:
                 sys.stdout.buffer.write(operator('observe'))
                 sys.stdout.flush()
             except PilotError:
-                print('pilot.snapshot_unavailable; retry at quiescent moment.')
-                return 1
-            return 0
+                print('pilot.snapshot_unavailable; retry at quiescent moment.');ok=False
+            if a.control_profile:
+                try:sys.stdout.buffer.write(control_script('stand-control.py','status',root,env));sys.stdout.flush()
+                except PilotError:print('pilot.control_snapshot_unavailable');ok=False
+            return 0 if ok else 1
         if a.action == 'url':
             sys.stdout.buffer.write(compose(*dashboard('--print-url'), collect=True))
             return 0
         if a.action == 'logs':
             sys.stdout.buffer.write(compose('logs', '--no-color', '--tail', '50',
-                                            'ingress', 'worker', collect=True))
+                                            *(['ingress'] if a.control_profile else ['ingress','worker']), collect=True))
+            if a.control_profile:sys.stdout.buffer.write(control_script('stand-control.py','status',root,env));sys.stdout.flush()
             return 0
         if a.action == 'stop':
             compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
-            compose('stop', 'ingress', 'worker', 'dashboard')
-            print('Pilot stopped; NATS and all named volumes retained.')
+            if a.control_profile:
+                compose('stop','ingress','dashboard');control_script('stand-control.py','stop',root,env)
+            else:compose('stop', 'ingress', 'worker', 'dashboard')
+            print('Pilot stopped; NATS, K01, Temporal and all named volumes retained.')
             return 0
     except (PilotError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         print(str(e) if isinstance(e, PilotError) else 'pilot.failed_closed', file=sys.stderr)

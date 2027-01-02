@@ -1,0 +1,157 @@
+# Explicit persistent private Temporal control plane. No host ports/default provider.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  FTP_PROXY: ''
+  ALL_PROXY: ''
+  NO_PROXY: ''
+  http_proxy: ''
+  https_proxy: ''
+  ftp_proxy: ''
+  all_proxy: ''
+  no_proxy: ''
+x-private: &private
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+  environment: *no-proxy
+  restart: 'no'
+  logging: {driver: none}
+services:
+  temporal-db:
+    profiles: [control]
+    image: '${ARES_CONTROL_PG_IMAGE:?Explicit install first}'
+    environment:
+      <<: *no-proxy
+      POSTGRES_DB: postgres
+      POSTGRES_USER: temporal_admin
+      POSTGRES_PASSWORD_FILE: /run/temporal/admin
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256'
+    command: [postgres,'-c','password_encryption=scram-sha-256','-c','log_statement=none','-c','log_min_error_statement=panic','-c','log_error_verbosity=terse']
+    volumes:
+      - temporal-db-state:/var/lib/postgresql/data
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/admin'
+        target: /run/temporal/admin
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD,pg_isready,'-h','127.0.0.1','-U',temporal_admin,'-d',postgres]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [temporal-pg]
+    restart: unless-stopped
+    logging: {driver: none}
+  temporal-bootstrap:
+    <<: *private
+    profiles: [control]
+    entrypoint: [python,-m,ares_core.stand_temporal_compose,bootstrap]
+    networks: [temporal-pg]
+    volumes:
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/admin'
+        target: /run/temporal/admin
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/runtime'
+        target: /run/temporal/runtime
+        read_only: true
+        bind: {create_host_path: false}
+  temporal-schema:
+    profiles: [control]
+    image: '${ARES_CONTROL_ADMIN_IMAGE:?Explicit install first}'
+    environment: *no-proxy
+    entrypoint: ['/bin/sh','/stand/temporal-schema.sh']
+    networks: [temporal-pg]
+    restart: 'no'
+    logging: {driver: none}
+    volumes:
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/runtime'
+        target: /run/temporal/runtime
+        read_only: true
+        bind: {create_host_path: false}
+      - ./deploy/temporal-stand-schema.sh:/stand/temporal-schema.sh:ro
+  temporal:
+    profiles: [control]
+    image: '${ARES_CONTROL_SERVER_IMAGE:?Explicit install first}'
+    environment:
+      <<: *no-proxy
+      DB: postgres12
+      DB_PORT: '5432'
+      POSTGRES_USER: temporal
+      POSTGRES_SEEDS: temporal-db
+      BIND_ON_IP: 0.0.0.0
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig/stand.yaml
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        export POSTGRES_PWD="$$(cat /run/temporal/runtime)"
+        exec /etc/temporal/entrypoint.sh
+    command: []
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    volumes:
+      - type: bind
+        source: '${ARES_CONTROL_SECRET_DIR:?}/runtime'
+        target: /run/temporal/runtime
+        read_only: true
+        bind: {create_host_path: false}
+      - ./deploy/temporal-stand.yaml:/etc/temporal/config/dynamicconfig/stand.yaml:ro
+    networks: [temporal-pg,temporal-control]
+    healthcheck:
+      test: [CMD,nc,'-z','127.0.0.1','7233']
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 15s
+    restart: unless-stopped
+    logging: {driver: none}
+  temporal-namespace:
+    <<: *private
+    profiles: [control]
+    entrypoint: [python,-m,ares_core.stand_temporal_compose]
+    command: [namespace-verify]
+    networks: [temporal-control]
+    volumes:
+      - type: bind
+        source: '${ARES_CONTROL_CONFIG:?}'
+        target: /run/ares-control/config.json
+        read_only: true
+        bind: {create_host_path: false}
+  stand-control:
+    <<: *private
+    profiles: [control]
+    entrypoint: [python,-m,ares_core.stand_temporal_compose]
+    command: [run]
+    networks: [k01,temporal-control]
+    restart: unless-stopped
+    stop_grace_period: '${ARES_CONTROL_STOP_SECONDS:?}s'
+    logging: {driver: local,options: {max-size: '4m',max-file: '2'}}
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_CONTROL_CONFIG:?}'
+        target: /run/ares-control/config.json
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  temporal-pg: {internal: true}
+  temporal-control: {internal: true}
+volumes:
+  temporal-db-state:
