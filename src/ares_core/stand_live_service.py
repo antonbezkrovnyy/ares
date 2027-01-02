@@ -160,5 +160,9 @@ def main(argv=None):
                 cfg=read_config(s);result={'configured':True,'parallel':cfg['parallel'],'queue':OccurrenceQueue(s).status(),'provider_calls_added_by_command':0}
             print(canonical_json(result).decode(),flush=True)
         return 0
-    except Exception:print('{"error":"live_service.failed_closed"}',flush=True);return 1
+    except Exception as exc:
+        # Closed stable reasons only; never raw, provider body or key.
+        code=str(exc)
+        safe=code if re.fullmatch(r'(?:learning[.]live_service_[a-z_]+|egress[.][a-z_]+|feedback[.][a-z_]+|live_raw[.][a-z_]+|live_parser_queue[.][a-z_]+|stand[.][a-z_]+|learning[.]family_parser_[a-z_]+)',code) else 'live_service.failed_closed'
+        print(canonical_json({'error':safe,'error_class':type(exc).__name__}).decode(),flush=True);return 1
 if __name__=='__main__':raise SystemExit(main())

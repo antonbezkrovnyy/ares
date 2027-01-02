@@ -33,6 +33,11 @@ class LauncherTests(unittest.TestCase):
         args=pilot.parse(['approve-live-origin','/tmp/stand','--delivery-v2','--disk-buffer','--control-profile','--policy','/tmp/policy.json','--policy-sha256','a'*64,'--approve-local-live-origin','--approve-per-occurrence-research'])
         self.assertTrue(args.delivery_v2 and args.disk_buffer and args.control_profile and args.approve_per_occurrence_research)
 
+    def test_subprocess_stdin_closed_unless_exact_payload(self):
+        with patch.object(pilot.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'')) as call:
+            pilot.run(['docker','info'],collect=True);self.assertEqual(call.call_args.kwargs['stdin'],subprocess.DEVNULL);self.assertNotIn('input',call.call_args.kwargs)
+            pilot.run(['docker','compose','run'],collect=True,input_bytes=b'fixture-private-test-key');self.assertEqual(call.call_args.kwargs['input'],b'fixture-private-test-key');self.assertNotIn('stdin',call.call_args.kwargs)
+
     def test_explicit_public_vector_configuration(self):
         c={'source':'synthetic.audit','listen':'192.0.2.1','port':5514,'trusted_private_link':False,
            'batch_rows':1,'frame_bytes':4096,'vector_events':8,'idle_seconds':1,

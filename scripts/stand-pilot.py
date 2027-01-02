@@ -257,7 +257,7 @@ def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=
     try:
         p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect or ci_failure_password else subprocess.DEVNULL,
                            stderr=subprocess.STDOUT if combine_stderr or ci_failure_password else subprocess.DEVNULL,
-                           check=False, timeout=timeout,input=input_bytes)
+                           check=False, timeout=timeout,**({'stdin':subprocess.DEVNULL} if input_bytes is None else {'input':input_bytes}))
     except subprocess.TimeoutExpired as e:
         if ci_failure_password:
             ci_diagnostic_output(e.stdout, ci_failure_password)
@@ -480,6 +480,11 @@ def main(argv=None):
     a = parse(argv)
     root = a.installation
     try:
+        # Consume this explicitly approved secret before any Docker subprocess
+        # can inherit the pipe. All other child stdin is closed.
+        raw_key=None
+        if a.action=='provision-live-learning':
+            raw_key=sys.stdin.buffer.read(4097);need(0<len(raw_key)<=4096,'pilot.live_learning_key')
         project, password = installation(root)
         live=live_receipt(root,project)
         service_marker=root/'pilot-live-service.json';service_configured=False
@@ -589,7 +594,7 @@ def main(argv=None):
         def live_admin(module,*args):
             cmd=base+['run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator',
                       '-m',module,'--root','/var/lib/ares',*args]
-            try:result=subprocess.run(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=False)
+            try:result=subprocess.run(cmd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=False)
             except subprocess.TimeoutExpired:raise PilotError('pilot.live_admin_unavailable') from None
             if result.returncode:
                 # A closed exact lock-busy response is safe to distinguish;
@@ -613,11 +618,18 @@ def main(argv=None):
                 st=origin_status();need(st.get('active') is True and st.get('research_identity_mode')=='per_occurrence_v1','pilot.live_learning_origin')
             prefix=('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-m','ares_core.stand_live_service','--root','/var/lib/ares')
             if a.action=='provision-live-learning':
-                raw=sys.stdin.buffer.read(4097);need(0<len(raw)<=4096,'pilot.live_learning_key')
+                raw=raw_key;need(raw is not None,'pilot.live_learning_key')
                 args=[]
                 for name in ('deadline','timeout','model_calls','tool_calls','poll_seconds','parallel','expires_at_epoch','max_jobs'):
                     args+=['--'+name.replace('_','-'),str(getattr(a,name))]
-                result=strict_json(compose(*prefix,'provision','--approve-live-neuraldeep',*args,input_bytes=raw,collect=True,reason='pilot.live_learning_provision',timeout=180))
+                proc=subprocess.run(base+list(prefix)+['provision','--approve-live-neuraldeep',*args],env=env,input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=False)
+                if proc.returncode:
+                    try:
+                        err=strict_json(proc.stdout);code=err.get('error','');kind=err.get('error_class','')
+                        need(isinstance(code,str) and re.fullmatch(r'[a-z_]+(?:[.][a-z_]+)+',code) is not None and isinstance(kind,str) and re.fullmatch(r'[A-Za-z]+',kind) is not None,'pilot.live_learning_provision')
+                    except (ValueError,TypeError,AttributeError):raise PilotError('pilot.live_learning_provision') from None
+                    raise PilotError('pilot.live_learning_provision:'+code+':'+kind)
+                result=strict_json(proc.stdout)
                 need(result.get('configured') is True and result.get('provider_calls_added_by_command')==0,'pilot.live_learning_receipt')
                 write_once(service_marker,json_bytes({'project':project,'source':c['source'],'configured':True}))
             elif a.action=='start-live-learning':

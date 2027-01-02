@@ -65,7 +65,11 @@ def main(argv=None):
                 # Start the actual service container before any event exists;
                 # no model call is possible and the only key is a test string.
                 provision_cmd=[sys.executable,'scripts/stand-pilot.py','provision-live-learning',str(root),'--delivery-v2','--disk-buffer','--control-profile','--approve-live-neuraldeep','--deadline','100','--timeout','5','--model-calls','8','--tool-calls','16','--poll-seconds','1','--parallel','2','--expires-at-epoch',str(policy['expires_at_epoch']),'--max-jobs','12']
-                proc=subprocess.run(provision_cmd,cwd=REPO,input=b'ci-fixture-no-real-provider-key\n',stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=True)
+                proc=subprocess.run(provision_cmd,cwd=REPO,input=b'ci-fixture-no-real-provider-key\n',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180,check=False)
+                if proc.returncode:
+                    reason=proc.stderr.decode().strip()
+                    if reason.startswith('pilot.') and len(reason)<128:print('Closed live provision diagnostic:',reason,flush=True)
+                    raise RuntimeError('pilot.live_service_provision_failed')
                 assert json.loads(proc.stdout)['provider_calls_added_by_command']==0
                 state=json.loads(pilot('start-live-learning','--control-profile','--approve-live-neuraldeep',capture=True));assert state['service_running'] is True
                 try:
