@@ -245,7 +245,7 @@ def main(argv=None):
             p=CONFIRMED_CHAT_PLAN;b={'model_calls':a.model_calls,'tool_calls':a.tool_calls,'max_steps':a.model_calls+a.tool_calls,'max_input_tokens':p.context_tokens-p.max_completion_tokens,'max_output_tokens':p.max_completion_tokens,'context_results':CONTEXT_RESULT_LIMIT,'context_evidence':64,'max_corrections':TASK_CORRECTION_LIMIT,'lease_seconds':a.deadline}
             semantic_factory=search_factory=index_tick=None
             if a.enable_live_embedding:
-                from .postgres_live_embedding import for_claim as semantic_factory,index_tick,policy as embedding_policy
+                from .postgres_live_embedding import for_claim as semantic_factory,index_tick,active_policy as embedding_policy
                 with factory() as store:
                     d,_,q=verify_binding(a.root,store);ep=embedding_policy(q,d)
                     require(ep is not None and now()*1000<ep['expires_at_ms'],'embedding_policy_inactive')

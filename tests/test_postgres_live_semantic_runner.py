@@ -90,7 +90,7 @@ class PGEmbeddingParserTests(unittest.TestCase):
                 budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':45}
                 receipt=run_claim(f.root,store,claim,budget,authorize=True,semantic_factory=for_claim)
                 self.assertEqual(len(posts),6);self.assertTrue(receipt['proof']['passed']);self.assertTrue(any(x['tool']=='parser.search' and x['status']=='success' for x in receipt['trace']['tools']))
-                self.assertEqual(len(wire),2);self.assertTrue(all(x['dimensions']==2560 for x in wire));self.assertNotIn('PRIVATE_RAW',json.dumps(wire));self.assertNotIn('BODY_ONLY_NEVER_SEND',json.dumps(wire))
+                self.assertEqual(len(wire),2);self.assertTrue(all(set(x)=={'model','input'} for x in wire));self.assertNotIn('PRIVATE_RAW',json.dumps(wire));self.assertNotIn('BODY_ONLY_NEVER_SEND',json.dumps(wire))
             with q.session._native_occurrence_atomic() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM k08_grant_v1 WHERE receipt IS NOT NULL').fetchone()[0],2)
                 self.assertEqual(db.execute("SELECT count(*) FROM f04_call WHERE state='settled'").fetchone()[0],8)
@@ -100,4 +100,4 @@ class PGEmbeddingParserTests(unittest.TestCase):
             with psycopg.connect(app,autocommit=True) as db:
                 self.assertFalse(db.execute('SELECT has_schema_privilege(current_user,%s,\'CREATE\')',(schema,)).fetchone()[0])
                 with self.assertRaises(psycopg.Error):db.execute(sql.SQL('DELETE FROM {}.k08_grant_v1').format(sql.Identifier(schema)))
-            self.assertEqual(f.local_business_counts(),(0,0,0,0));self.assertFalse((f.root/'embedding-pg'/'material.db').exists())
+            self.assertEqual(f.local_business_counts(),(0,0,0,0));self.assertFalse((f.root/'embedding-pg-v2'/'material.db').exists())

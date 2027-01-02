@@ -113,7 +113,7 @@ def main(argv=None):
         embedding_path=root/'pg-live-embedding.json';embedding=None
         if os.path.lexists(embedding_path):
             embedding=P.strict_json(P.read_file(embedding_path))
-            need(embedding=={'project':project,'configured':True,'authority':'postgresql','dimensions':2560,'model':'qwen3-embedding-4b'},'embedding_receipt')
+            need(embedding=={'project':project,'configured':True,'authority':'postgresql','dimensions':2560,'model':'qwen3-embedding-4b','request_shape':'neuraldeep-documented-minimal-v1','model_revision':'neuraldeep-minimal-2560-v2'},'embedding_receipt')
         search_path=root/'pg-live-search.json'; search=None
         if os.path.lexists(search_path):
             search=P.strict_json(P.read_file(search_path))
@@ -212,7 +212,7 @@ def main(argv=None):
         if a.action=='provision-embedding':
             need(not state('pg-live-parser')['running'] and (not os.path.lexists(active_override) or embedding is not None),'fresh_worker_required')
             result=one('pg-live-admin','provision-embedding','--approve-live-embedding','--expires-at-epoch',str(d['expires_at_epoch']),'--timeout-seconds',str(d['timeout']),'--lease-seconds',str(d['deadline']),input_bytes=key);key=None
-            r=P.strict_json(result);expected={'configured':True,'authority':'postgresql','dimensions':2560,'model':'qwen3-embedding-4b'}
+            r=P.strict_json(result);expected={'configured':True,'authority':'postgresql','dimensions':2560,'model':'qwen3-embedding-4b','request_shape':'neuraldeep-documented-minimal-v1','model_revision':'neuraldeep-minimal-2560-v2'}
             need(all(r.get(k)==v for k,v in expected.items()),'embedding_policy_receipt')
             P.write_once(embedding_path,P.json_bytes({'project':project,**expected}));output(result);return 0
         if a.action=='provision-search':

@@ -99,6 +99,11 @@ jobs:
       inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    env:
+      APPROVED_SHA: ${{ inputs.approved_source_commit }}
+      PG_REAL_SYNTHETIC_APPROVAL: ${{ inputs.confirm_synthetic_live_provider }}
+      PG_REAL_INCLUDED_APPROVAL: ${{ inputs.confirm_included_chat_plan }}
+      PG_REAL_BUDGET_APPROVAL: ${{ inputs.confirm_campaign_budget }}
     steps:
       - name: Validate exact owner intent (no checkout or secrets)
         shell: bash
@@ -121,17 +126,17 @@ jobs:
           (umask 022; git -C "$src" checkout --quiet --detach FETCH_HEAD)
           [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
           cd "$src"
-          python3 -m unittest discover -s scripts/tests -p test_stand_live_neuraldeep_ci.py
-          python3 scripts/stand-live-neuraldeep-ci.py dry-run
-      - name: Actual private persistent stand + network-disabled native/fake-provider preflight (no secrets)
+          python3 -m unittest discover -s scripts/tests -p test_stand_pg_real_campaign.py
+          python3 scripts/stand-pg-real-campaign.py dry-run
+      - name: Actual installed PG/Vector/Rust + offline fake preflight (no secrets)
         id: prepare
         shell: bash
         working-directory: ${{ runner.temp }}/ares-real-live-source
         run: |
           set -euo pipefail
           umask 077
-          python3 scripts/stand-live-neuraldeep-ci.py prepare --workspace "$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
-      - name: Actual owner-authorized NeuralDeep synthetic live campaign (no retry)
+          python3 scripts/stand-pg-real-campaign.py prepare --workspace "$RUNNER_TEMP/ares-pg-real-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
+      - name: Actual owner-authorized installed PostgreSQL learning campaign (no retry)
         id: provider
         shell: bash
         working-directory: ${{ runner.temp }}/ares-real-live-source
@@ -144,26 +149,27 @@ jobs:
           umask 077
           # Python removes all secrets from child environments; only explicit
           # owner provisioning receives the key on stdin. No raw/model logs.
-          python3 scripts/stand-live-neuraldeep-ci.py execute --workspace "$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA" --approve-real-synthetic-neuraldeep
-      - name: Retain closed successful aggregate only
-        if: steps.provider.outcome == 'success'
+          python3 scripts/stand-pg-real-campaign.py execute --workspace "$RUNNER_TEMP/ares-pg-real-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
+      - name: Retain closed campaign aggregate only
+        if: always() && steps.provider.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: real-live-parser-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ares-live-e2e-${{ github.run_id }}-1/aggregate.json
+          name: real-pg-learn-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ares-pg-real-${{ github.run_id }}-1/aggregate.json
           retention-days: 3
-          if-no-files-found: error
-      - name: Stop only this disposable project's services (no volume deletion, no secrets)
+          if-no-files-found: warn
+      - name: Stop only this disposable PG project (no volume deletion, no secrets)
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/ares-real-live-source"
-          workspace="$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1"
-          if [[ -f "$workspace/owned.json" && -f "$src/scripts/stand-live-neuraldeep-ci.py" ]]; then
+          workspace="$RUNNER_TEMP/ares-pg-real-$GITHUB_RUN_ID-1"
+          if [[ -f "$workspace/owned.json" && -f "$src/scripts/stand-pg-real-campaign.py" ]]; then
             cd "$src"
-            python3 scripts/stand-live-neuraldeep-ci.py cleanup --workspace "$workspace" --expected-sha "$GITHUB_SHA"
+            python3 scripts/stand-pg-real-campaign.py cleanup --workspace "$workspace" --expected-sha "$GITHUB_SHA"
           fi
+
 
   real-pg-embedding:
     if: >-

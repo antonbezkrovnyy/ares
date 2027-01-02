@@ -26,7 +26,7 @@ def main():
         from ares_core.f07_pilot import runtime_binary
         if not runtime_binary():raise ValueError('native_required')
         from test_postgres_live_embedding import PGEmbeddingTests
-        expected={'format':'ares.pg.embedding.ci.preflight/1','sha':sha,'run':run,'requests':2,'dimensions':2560}
+        expected={'format':'ares.pg.embedding.ci.preflight/2','sha':sha,'run':run,'requests':2,'dimensions':2560,'request_shape':'neuraldeep-documented-minimal-v1','model_revision':'neuraldeep-minimal-2560-v2'}
         if a.mode=='preflight':
             if any(values.values()):raise ValueError('preflight_secret_present')
             t=PGEmbeddingTests('test_scoped_app_role_empty_and_index_query_actual_pg_receipts')
@@ -44,7 +44,7 @@ def main():
         if a.mode=='preflight':
             fd=os.open(a.receipt,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
             with os.fdopen(fd,'w') as f:json.dump(expected,f)
-        print(json.dumps({'status':'success','authority':'postgresql','phase':a.mode,'model':'qwen3-embedding-4b','dimensions':2560,'settled':2,'chat_requests':0,'raw_egress':False}))
+        print(json.dumps({'status':'success','authority':'postgresql','phase':a.mode,'model':'qwen3-embedding-4b','dimensions':2560,'request_shape':'neuraldeep-documented-minimal-v1','model_revision':'neuraldeep-minimal-2560-v2','settled':2,'chat_requests':0,'raw_egress':False}))
         return 0
     except BaseException:
         # Never print a test traceback, wire body, credential, provider response,

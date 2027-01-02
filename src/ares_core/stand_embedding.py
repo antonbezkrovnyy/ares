@@ -15,7 +15,7 @@ from ._f04 import timestamp, ControlError
 from .embedding_gateway import EmbeddingDeployment, EmbeddingGateway, EmbeddingMaterial
 from .gateway import Limits, RoutePolicy, _limits
 from .knowledge_search import (EmbeddingProfile, KnowledgeSearch, SQLiteVectors, MAX_INDEX,
-                               _metadata_text, _text, SearchError)
+                               _metadata_text, _text, SearchError, EMBEDDING_REQUEST_EXPLICIT)
 from .parser_research import FrozenParserQuery
 from .provider_https_transport import _key
 from .runtime_stand import RuntimeStand, _private_dir
@@ -38,7 +38,7 @@ def deployment(p):
     return EmbeddingDeployment(EmbeddingProfile('embedding.'+p['account_id'],p['model'],p['model_revision'],p['dimensions']),
             p['endpoint'],'ARES_UNUSED_EMBEDDING_KEY','customer','customer_provider',p['currency'],
             p['input_price_per_million'],p['reserve_input_tokens'],p['timeout_seconds'],
-            p['included_plan_authorized'],p['secret_version'])
+            p['included_plan_authorized'],p['secret_version'],request_shape=p.get('request_shape',EMBEDDING_REQUEST_EXPLICIT))
 
 class PinnedCatalog:
     """Only these exact owner-approved metadata projections, still live K01 ACL."""

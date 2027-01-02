@@ -2,7 +2,7 @@
 import os,io,json,secrets,unittest,time,http.client
 from contextlib import contextmanager
 from types import SimpleNamespace
-from ares_core.contracts import canonical_json
+from ares_core.contracts import canonical_json,content_digest
 from pathlib import Path
 from unittest.mock import patch
 from threading import Event
@@ -12,7 +12,7 @@ from ares_core.f07_pilot import runtime_binary
 from ares_core.postgres import PostgreSQLStateStore
 from ares_core.postgres_control_binding import configure,verify_binding
 from ares_core.postgres_live_https import provision as chat_provision
-from ares_core.postgres_live_embedding import provision,for_claim,index_tick
+from ares_core.postgres_live_embedding import provision,for_claim,index_tick,policy,active_policy,FORMAT,LEGACY_FORMAT,DIR
 from ares_core.postgres_f07_bridge import scan_once
 from ares_core.knowledge_registry import PostgreSQLKnowledgeRegistry,migrate_knowledge_postgres
 from ares_core.stand_pg_occurrence_compose import TABLES,INSERTS,UPDATES,DELETES,SEQUENCE
@@ -52,8 +52,7 @@ def guarded_embedding(wire,key,*,real=False):
             if real:super().connect()
             else:self.sock=FakeSock()
         def request(self,method,path,body=None,headers=None,**kwargs):
-            expect={'model':'qwen3-embedding-4b','input':[(DOCUMENT,QUERY)[self.ordinal]],
-                    'dimensions':2560,'encoding_format':'float'}
+            expect={'model':'qwen3-embedding-4b','input':[(DOCUMENT,QUERY)[self.ordinal]]}
             if (method,path,body,headers)!=( 'POST','/v1/embeddings',canonical_json(expect),
                     {'Authorization':'Bearer '+key.decode(),'Content-Type':'application/json','Accept':'application/json'}) or len(wire)!=self.ordinal:
                 raise RuntimeError('synthetic_egress_denied')
@@ -109,7 +108,7 @@ class PGEmbeddingTests(unittest.TestCase):
             wire=[]
             with patch('ares_core.stand_pg_compose.dsn',return_value=kapp),patch('ares_core.stand_pg_compose.SCHEMA',ks),guarded_embedding(wire,embedding_key,real=real) as started:
                 args={'expires_at_epoch':expiry,'timeout_seconds':15 if real else 3,'lease_seconds':55,'authorize':True}
-                got=provision(f.root,store,embedding_key,**args);self.assertEqual(got['catalog_through'],0);self.assertEqual(started,[])
+                got=provision(f.root,store,embedding_key,**args);self.assertEqual(got['catalog_through'],0);self.assertEqual(started,[]);self.assertEqual(got['request_shape'],'neuraldeep-documented-minimal-v1');self.assertEqual(got['model_revision'],'neuraldeep-minimal-2560-v2');self.assertEqual(policy(q,d)['format'],FORMAT)
                 self.assertEqual(got,provision(f.root,store,embedding_key,**args));self.assertEqual(index_tick(f.root,store,Event()),0);self.assertEqual(started,[])
                 c=owner.stage(kind='component',id='fixture-clock',version='1.0.0',title='Synthetic metadata',description='Fixture',tags=('fixture',),content={'type':'timestamp','private':'BODY_ONLY_NEVER_SEND'},operation_id=uid());owner.publish(c,operation_id=uid())
                 through=index_tick(f.root,store,Event());self.assertEqual(through,1);self.assertEqual(index_tick(f.root,store,Event(),through),through);self.assertEqual(len(wire),1)
@@ -117,7 +116,7 @@ class PGEmbeddingTests(unittest.TestCase):
                 v=for_claim(f.root,store,q,'name=PRIVATE_RAW',claim)
                 try:self.assertTrue(v.dispatch(uid(),current=lambda:True,until=timestamp(datetime.now(timezone.utc)+timedelta(seconds=30))))
                 finally:v.close()
-                self.assertEqual(started,[0,1]);self.assertEqual(len(wire),2);self.assertTrue(all(x['dimensions']==2560 for x in wire));self.assertNotIn('PRIVATE_RAW',json.dumps(wire));self.assertNotIn('BODY_ONLY_NEVER_SEND',json.dumps(wire))
+                self.assertEqual(started,[0,1]);self.assertEqual(len(wire),2);self.assertTrue(all(set(x)=={'model','input'} for x in wire));self.assertNotIn('PRIVATE_RAW',json.dumps(wire));self.assertNotIn('BODY_ONLY_NEVER_SEND',json.dumps(wire))
             with q.session._native_occurrence_atomic() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM k08_grant_v1 WHERE receipt IS NOT NULL').fetchone()[0],2)
                 self.assertEqual(db.execute("SELECT count(*) FROM f04_call WHERE state='settled'").fetchone()[0],2)
@@ -127,4 +126,22 @@ class PGEmbeddingTests(unittest.TestCase):
             with psycopg.connect(app,autocommit=True) as db:
                 self.assertFalse(db.execute('SELECT has_schema_privilege(current_user,%s,\'CREATE\')',(schema,)).fetchone()[0])
                 with self.assertRaises(psycopg.Error):db.execute(sql.SQL('DELETE FROM {}.k08_grant_v1').format(sql.Identifier(schema)))
-            self.assertEqual(f.local_business_counts(),(0,0,0,0));self.assertFalse((f.root/'embedding-pg'/'material.db').exists())
+            self.assertEqual(f.local_business_counts(),(0,0,0,0));self.assertFalse((f.root/DIR/'material.db').exists())
+
+    def test_legacy_policy_readback_but_no_dispatch_or_silent_reprovision(self):
+        from ares_core.postgres_live_https import current_route
+        from ares_core.state import StateError
+        from ares_core.stand_embedding_auto import DIMENSIONS,CONTEXT
+        f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp();d=configure(f.root,f.store,**f.kw);expiry=f.f.policy['expires_at_epoch']
+        chat_provision(f.root,f.store,b'pg-chat-fixture-key',timeout=5,expires_at_epoch=expiry,max_provider_handoffs=2,authorize=True);_,q,gate_,chat,_,_=current_route(f.root,f.store)
+        legacy={'format':LEGACY_FORMAT,**{k:d[k] for k in ('scope','source','operator_id','runtime_stream_id','binding_id')},'k01_binding':{'format':'ares.stand.k01-backend/1','scope':q.scope,'source':q.source,'operator_id':q.operator,'schema':'fixture_k01','binding_id':uid()},'account_id':uid(),'secret_version':uid(),'endpoint':'https://api.neuraldeep.ru/v1/embeddings','model':'qwen3-embedding-4b','model_revision':'neuraldeep-advertised-2560-v1','dimensions':DIMENSIONS,'timeout_seconds':5,'reserve_input_tokens':CONTEXT,'included_plan_authorized':True,'input_price_per_million':'0','currency':'USD','lease_seconds':55,'expires_at_ms':expiry*1000,'chat_policy_digest':content_digest(chat),'group_account_id':chat['account_id']}
+        with q.session._native_occurrence_atomic() as db:db.execute('INSERT INTO p4_embedding_policy VALUES(%s,%s,%s,%s,%s,%s)',(*q.key,canonical_json(legacy).decode(),content_digest(legacy)))
+        old=f.root/'embedding-pg';old.mkdir(mode=0o700);marker=old/'old-cache-sentinel';marker.write_bytes(b'old profile local fixture')
+        self.assertEqual(policy(q,d),legacy)
+        with patch('ares_core.knowledge_search.http.client.HTTPSConnection',side_effect=AssertionError('no external request')) as http:
+            with self.assertRaisesRegex(StateError,'embedding_legacy_profile_requires_migration'):active_policy(q,d)
+            with self.assertRaisesRegex(StateError,'embedding_legacy_profile_requires_migration'):index_tick(f.root,f.store,Event())
+            with self.assertRaisesRegex(StateError,'embedding_legacy_profile_requires_migration'):for_claim(f.root,f.store,q,'private fixture',{'claim_id':uid()})
+            with self.assertRaisesRegex(StateError,'embedding_legacy_profile_requires_migration'):provision(f.root,f.store,b'pg-embedding-fixture-key',expires_at_epoch=expiry,timeout_seconds=5,lease_seconds=55,authorize=True)
+            http.assert_not_called()
+        self.assertEqual(policy(q,d),legacy);self.assertEqual(marker.read_bytes(),b'old profile local fixture');self.assertFalse((f.root/DIR).exists())

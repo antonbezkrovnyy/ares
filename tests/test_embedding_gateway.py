@@ -120,6 +120,14 @@ class MeteredTests(unittest.TestCase):
             def close(self): pass
         self.http.return_value.getresponse.side_effect = lambda: Response(self.response)
 
+    def test_legacy_deployment_digest_remains_exact(self):
+        from dataclasses import asdict
+        from ares_core.knowledge_search import EMBEDDING_REQUEST_EXPLICIT
+        cfg=self.lab.config;self.assertEqual(cfg.request_shape,EMBEDDING_REQUEST_EXPLICIT)
+        d=asdict(cfg)
+        for k in ('request_shape','shared_resource_key','data_category','included_plan_authorized','credential_version'):d.pop(k)
+        self.assertEqual(self.lab.s._deployment,content_digest(d))
+
     def test_real_k01_search_index_and_query_only_once_offline_reuse(self):
         h = self.lab
         ref = h.record()

@@ -1,4 +1,4 @@
-"""Actual isolated PostgreSQL observer roles + real Rust P3 + HTTP readback."""
+"""Actual isolated PostgreSQL observer roles + real Rust P3–P7 + HTTP readback."""
 import json,os,unittest
 from pathlib import Path
 from unittest import mock
@@ -75,7 +75,7 @@ class PGWebResults(unittest.TestCase):
         # F03/F04 calls, provisional publication and Rust overlay re-use.
         with mock.patch.object(fixture,"DSN",control("migrate")),mock.patch.object(publication,"DSN",control("migrate")),mock.patch.object(fixture.P2Postgres,"setUp",prep):
             if incomplete:publication.PublicationPostgres.test_actual_unapproved_taxonomy_proposal_without_complete_upstream(self)
-            else:publication.PublicationPostgres.test_actual_stage_publish_cache_and_known_preview(self)
+            else:publication.PublicationPostgres.test_actual_neutral_catalog_observed_action_enum_native_taxonomy(self)
         f=captured["fixture"];root=f.root
         # Match the actual isolated base schemas/database roles; production
         # constants are fixed by the Compose deployment.
@@ -86,9 +86,13 @@ class PGWebResults(unittest.TestCase):
             for which,make in (("control",control),("knowledge",knowledge)):
                 setup_role(make("admin"),make("migrate"),make("observer"),which,identity,marker)
                 verify_role(make("observer"),which)
-            with psycopg.connect(control("observer")) as c:
-                with self.assertRaises(psycopg.Error):
-                    c.execute(sql.SQL("SELECT rule FROM {}.p3_candidate").format(sql.Identifier(f.schema)))
+            # Observer can read only granted metadata views, never the rule or
+            # compiled P7 cache artifacts in authoritative application tables.
+            with psycopg.connect(control("observer"),autocommit=True) as c:
+                for name,column in (("p3_candidate","rule"),("p5_norm_draft_execution","rule"),
+                                    ("p6_tax_draft_execution","rule"),("p7_chain_cache","body")):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        c.execute(sql.SQL("SELECT {} FROM {}.{}").format(sql.Identifier(column),sql.Identifier(f.schema),sql.Identifier(name)))
             with psycopg.connect(knowledge("observer")) as c:
                 with self.assertRaises(psycopg.Error):
                     c.execute(sql.SQL("SELECT content FROM {}.k01_candidates").format(sql.Identifier(kschema)))
@@ -124,9 +128,11 @@ class PGWebResults(unittest.TestCase):
             self.assertNotIn("pg-fixture-key",json.dumps(r))
             with server(root,runtime_binary()) as (_,port,token):
                 self.assertEqual(request(port,"/api/results")[0],403)
+                self.assertEqual(request(port,"/api/snapshot")[0],403)
                 st,_,raw=request(port,"/api/results",token)
                 self.assertEqual(st,200,raw)
                 actual=json.loads(raw)["results"];self.assertTrue(actual["overlay"]["available"])
+                results_wire=raw
                 st,_,raw=request(port,"/api/snapshot",token)
                 self.assertEqual(st,200,raw)
                 runtime=json.loads(raw)["snapshot"]
@@ -137,6 +143,28 @@ class PGWebResults(unittest.TestCase):
                 self.assertTrue(parser_preview["configured"],parser_preview)
                 self.assertTrue(parser_preview["provisional"])
                 self.assertGreater(sum(parser_preview["hot_attempts_by_state"].values()),0)
+                # The actual P7 native runtime has evaluated fresh observations,
+                # but no provisional classification is an official complete.
+                chain=runtime["dashboard_details"]["pg_chain_preview"]
+                self.assertEqual(set(chain),{"configured","provisional","normalization_authority", "taxonomy_authority",
+                    "semantic_ground_truth_verified","cache_digest","generation","parser_overlay_id","chain_count","hot_attempts_by_state"})
+                self.assertTrue(chain["configured"],chain)
+                self.assertTrue(chain["provisional"])
+                self.assertFalse(chain["normalization_authority"])
+                self.assertFalse(chain["taxonomy_authority"])
+                self.assertFalse(chain["semantic_ground_truth_verified"])
+                self.assertEqual(chain["parser_overlay_id"],parser_preview["overlay_id"])
+                self.assertEqual(chain["chain_count"],1)
+                self.assertEqual(chain["generation"],1 if incomplete else 2)
+                self.assertEqual(chain["hot_attempts_by_state"], {"provisional_normalized":3} if incomplete else
+                    {"provisional_normalized":1,"provisional_classified":3,"provisional_taxonomy_error":1})
+                self.assertEqual(runtime["runtime"]["latest_outcomes"]["complete"],0)
+                self.assertGreaterEqual(runtime["runtime"]["latest_outcomes"]["unknown_format"],sum(chain["hot_attempts_by_state"].values()))
+                for browser_wire in (results_wire,raw):
+                    for private in (b"isolated-private-sample",b"independent-later-value",b"pg-fixture-key",b"fixture-original-actor",
+                        b"fixture-original-target",b"fixture-later-actor",b"fixture-later-target",b"p7-later-private-sensor",
+                        b"p7-later-private-target",b"p7-final-private-sensor",b"p7-final-private-target",b"UNOBSERVED"):
+                        self.assertNotIn(private,browser_wire)
                 snap=json.loads((root/SNAPSHOT).read_bytes())
                 # A valid but expired snapshot cannot appear as zero or stale data.
                 old=snapshot_body(identity,marker,k,snap["observed_at_epoch"]-100,snap["results"])

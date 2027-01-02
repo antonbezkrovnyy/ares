@@ -498,6 +498,13 @@ def _json_pairs(pairs):
 # the allowlists, arbitrary text, token values, vectors or provider error body.
 EMBEDDING_REQUEST_EXPLICIT='openai-explicit-v1'
 EMBEDDING_REQUEST_NEURALDEEP_MINIMAL='neuraldeep-documented-minimal-v1'
+NEURALDEEP_MINIMAL_REVISION='neuraldeep-minimal-2560-v2'
+
+def embedding_wire_body(profile,text,request_shape):
+    _require(request_shape in (EMBEDDING_REQUEST_EXPLICIT,EMBEDDING_REQUEST_NEURALDEEP_MINIMAL),'embedding.config_invalid')
+    payload={'model':profile.model,'input':[text]}
+    if request_shape==EMBEDDING_REQUEST_EXPLICIT:payload.update(dimensions=profile.dimensions,encoding_format='float')
+    return canonical_json(payload)
 _PROTOCOL_TOP_FIELDS=frozenset(('object','data','model','usage','error','id','created'))
 _PROTOCOL_USAGE_FIELDS=frozenset(('prompt_tokens','total_tokens','completion_tokens','input_tokens','output_tokens','prompt_tokens_details','completion_tokens_details','input_tokens_details','output_tokens_details'))
 
@@ -568,12 +575,14 @@ class ProtectedHTTPEmbeddings:
                  "embedding.config_invalid")
         self._env, self._timeout, self._gate = api_key_env, timeout_seconds, gateway
         self._credential_reader, self._global_only = credential_reader, global_only
-        # The documented minimal request is diagnostic only until an actual
-        # provider response is verified and a new durable deployment/profile
-        # revision is independently approved. Existing caches cannot use it.
+        # The documented minimal wire profile was independently observed
+        # returning a strict 2560-dimensional response. Production requires
+        # a separately versioned profile; legacy explicit caches stay distinct.
         _require(request_shape in (EMBEDDING_REQUEST_EXPLICIT,EMBEDDING_REQUEST_NEURALDEEP_MINIMAL),'embedding.config_invalid')
         if request_shape==EMBEDDING_REQUEST_NEURALDEEP_MINIMAL:
-            _require(endpoint=='https://api.neuraldeep.ru/v1/embeddings' and profile.model=='qwen3-embedding-4b' and profile.dimensions==2560 and global_only and credential_reader is not None and protocol_observer is not None,'embedding.config_invalid')
+            diagnostic=protocol_observer is not None and credential_reader is not None
+            deployed=profile.revision==NEURALDEEP_MINIMAL_REVISION and (credential_reader is not None or gateway is None)
+            _require(endpoint=='https://api.neuraldeep.ru/v1/embeddings' and profile.model=='qwen3-embedding-4b' and profile.dimensions==2560 and global_only and (diagnostic or deployed),'embedding.config_invalid')
         self._protocol_observer = protocol_observer
         self._request_shape = request_shape
         self._allowed: set[EmbeddingPin] = set()
@@ -636,9 +645,7 @@ class ProtectedHTTPEmbeddings:
             if self._global_only:
                 from .provider_https_transport import _global_connect
                 conn._create_connection = lambda *_a, **_kw: _global_connect(self._host, self._port or 443, deadline)
-            payload={"model":self.profile.model,"input":[text]}
-            if self._request_shape==EMBEDDING_REQUEST_EXPLICIT:payload.update(dimensions=self.profile.dimensions,encoding_format="float")
-            body=canonical_json(payload)
+            body=embedding_wire_body(self.profile,text,self._request_shape)
             # DNS/TLS may have taken time. Recheck before sending ANY credential or
             # input; no retry. A socket idle timeout alone does not bound drip-fed
             # bodies, chunk trailers or response headers.

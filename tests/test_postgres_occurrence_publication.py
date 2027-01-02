@@ -29,8 +29,19 @@ class PublicationPostgres(unittest.TestCase):
         self._actual_review(disagree=False,incomplete=True)
     def test_actual_neutral_catalog_observed_action_enum_native_taxonomy(self):
         self._actual_review(disagree=False,neutral=True)
-    def _actual_review(self,disagree,incomplete=False,neutral=False):
-        f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp()
+    def test_actual_provisional_chain_100_events_10eps(self):
+        self._actual_review(disagree=False,neutral=True,load=True)
+
+    def _actual_review(self,disagree,incomplete=False,neutral=False,load=False):
+        f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups)
+        if load:
+            from dataclasses import replace
+            from ares_core.runtime_flow import BufferLimit
+            original=fixture.live_fixture.provision
+            cap=BufferLimit(128,128*4096)
+            def capacity(root,policy):return original(root,replace(policy,installation=cap,tenant=cap,source=cap,max_observations=128))
+            with mock.patch.object(fixture.live_fixture,'provision',side_effect=capacity):f.setUp()
+        else:f.setUp()
         configure(f.root,f.store,**f.kw)
         self.raw=canonical_json({'kind':'pg-live-wire','sensor':'isolated-private-sample','reading':17,'time':'2031-04-15T11:22:33Z','verb':'READ' if neutral else 'read','actor':'fixture-original-actor','target':'fixture-original-target'}).decode();raw=self.raw;model='qwen4-unlim-xl';src=f.f.policy['source'];posts=[]
         f.send(raw.encode());self.assertEqual(scan_once(f.root,f.store)['processed'],1)
@@ -283,6 +294,58 @@ class PublicationPostgres(unittest.TestCase):
                 f.send(canonical_json(later));self.assertEqual(scan_once(f.root,f.store)['processed'],1)
                 with local_read(f.root,'runtime.db') as native_db:
                     self.assertEqual(chain_projection(native_db,canonical_json(q.scope),q.source)['hot_attempts_by_state']['provisional_classified'],3)
+            if load:
+                with local_read(f.root,'runtime.db') as native_db:
+                    before=chain_projection(native_db,canonical_json(q.scope),q.source)
+                    initial_count=native_db.execute('SELECT count(*) FROM obs').fetchone()[0]
+                cache_bytes=(f.root/CHAIN_CACHE).read_bytes()
+                latencies=[];observation_ids=[];started=time.monotonic()
+                # Two actual F07 attachments, no PG even at restart. Existing
+                # native subprocess adapter, no model/network, no compiler.
+                with mock.patch('ares_core.postgres._connect',side_effect=AssertionError('PG opened in hot path')),mock.patch('ares_core.postgres._PostgreSQLSession._native_occurrence_atomic',side_effect=AssertionError('PG transaction in hot path')),mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=AssertionError('provider hot path')),mock.patch('ares_core.postgres_provisional_chain_cache.compile_normalization_preview',side_effect=AssertionError('hot compile')):
+                    for offset in (0,50):
+                        with RuntimeIngressStand.open(f.root,runtime_binary=runtime_binary(),busy_timeout_seconds=1) as ingress:
+                            binding=origin.bind(ingress.flow,ingress.scope,ingress.source,ingress.operator_id,f.f.pd,'a'*64)
+                            for i in range(offset,offset+50):
+                                time.sleep(max(0,started+i/10-time.monotonic()))
+                                raw_load=canonical_json({**later,'reading':i,'target':'p7-load-private-'+str(i)})
+                                delivery=event(now(),raw_load);t=time.monotonic()
+                                got=ingress.ingest_bytes(delivery['id'],0,raw_load,delivery_time_ms=delivery['received_at_ms'],live_context=binding)
+                                latencies.append(time.monotonic()-t)
+                                self.assertTrue(got['ack']);self.assertFalse(got['duplicate']);self.assertEqual(got['outcome'],'unknown_format')
+                                self.assertEqual(got['parser_stage']['state'],'unique_match');observation_ids.append(got['observation_id'])
+                elapsed=time.monotonic()-started
+                self.assertEqual(len(set(observation_ids)),100);self.assertEqual((f.root/CHAIN_CACHE).read_bytes(),cache_bytes)
+                total=0
+                while True:
+                    scan=scan_once(f.root,f.store)
+                    total+=scan['processed']
+                    if not scan['processed']:break
+                self.assertEqual(total,100)
+                with local_read(f.root,'runtime.db') as native_db:
+                    after=chain_projection(native_db,canonical_json(q.scope),q.source)
+                    self.assertEqual(after['hot_attempts_by_state']['provisional_classified']-before['hot_attempts_by_state']['provisional_classified'],100)
+                    self.assertEqual(after['generation'],cache['generation']);self.assertEqual(after['cache_digest'],cache['cache_digest'])
+                    self.assertFalse(after['normalization_authority']);self.assertFalse(after['taxonomy_authority'])
+                    counts=native_db.execute('SELECT count(*) AS n,count(raw) AS retained,coalesce(sum(CASE WHEN raw IS NOT NULL THEN size ELSE 0 END),0) AS bytes,max(expires) AS expiry FROM obs').fetchone()
+                    self.assertEqual(counts['n'],initial_count+100);self.assertLessEqual(counts['n'],128);self.assertLessEqual(counts['retained'],128);self.assertLessEqual(counts['bytes'],128*4096)
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM pg_chain_cache_artifact').fetchone()[0],1)
+                    self.assertEqual(native_db.execute("SELECT count(*) FROM obs WHERE outcome='complete'").fetchone()[0],0)
+                    self.assertNotIn('p7-load-private-',str(native_db.execute('SELECT body FROM pg_chain_preview_attempt').fetchall()))
+                # Deterministic expiry boundary through actual F07 method;
+                # no clock alteration of delivery or provider authority.
+                with RuntimeIngressStand.open(f.root,runtime_binary=runtime_binary(),busy_timeout_seconds=1) as ingress:
+                    original_clock=ingress.flow.clock
+                    try:ingress.flow.clock=lambda:counts['expiry']+1;ingress.flow.expire()
+                    finally:ingress.flow.clock=original_clock
+                with local_read(f.root,'runtime.db') as native_db:
+                    self.assertEqual(native_db.execute('SELECT count(raw) FROM obs').fetchone()[0],0)
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM obs').fetchone()[0],counts['n'])
+                    self.assertEqual(chain_projection(native_db,canonical_json(q.scope),q.source),after)
+                print(canonical_json({'p7_actual_f07_load':True,'target_eps':10,'events':100,'elapsed_seconds_ms':round(elapsed*1000),
+                    'observed_eps_milli':round(100/elapsed*1000),'latency_p50_us':round(sorted(latencies)[49]*1000000),'latency_p95_us':round(sorted(latencies)[94]*1000000),
+                    'latency_max_us':round(max(latencies)*1000000),'raw_count_before_expiry':counts['retained'],'raw_bytes_before_expiry':counts['bytes'],
+                    'raw_count_after_expiry':0,'metadata_count_after_expiry':counts['n'],'metadata_cap':128,'official_complete':0,'new_provider_handoffs':0}).decode(),flush=True)
             self.assertEqual(q.status()['counts'],{'staged':1})
             with q.session._native_occurrence_atomic() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],19)

@@ -22,7 +22,8 @@ from ._f04 import ControlError, check_time, timestamp, token, uid
 from .contracts import canonical_json, content_digest, digest_bytes, load_json, validate_contract, validate_id
 from .gateway import ContextAccess, ModelGateway, ModelRequest, ProviderResult
 from .knowledge_search import (EmbeddingPin, EmbeddingProfile, EmbeddingReceipt, ProtectedHTTPEmbeddings,
-                               SearchError, _metadata_text, _pin, _text)
+                               SearchError, _metadata_text, _pin, _text, embedding_wire_body,
+                               EMBEDDING_REQUEST_EXPLICIT, EMBEDDING_REQUEST_NEURALDEEP_MINIMAL, NEURALDEEP_MINIMAL_REVISION)
 from .orchestration import LocalWorkflow
 
 
@@ -64,6 +65,7 @@ class EmbeddingDeployment:
     credential_version: str | None = None
     shared_resource_key: str | None = None
     data_category: str = "synthetic"
+    request_shape: str = EMBEDDING_REQUEST_EXPLICIT
 
     def __post_init__(self):
         _need(type(self.profile) is EmbeddingProfile and type(self.timeout_seconds) is int
@@ -80,6 +82,9 @@ class EmbeddingDeployment:
         if self.credential_version is not None: validate_id(self.credential_version)
         if self.shared_resource_key is not None: token(self.shared_resource_key)
         _need(self.data_category in ("synthetic","live_raw_teaching") and (self.data_category=="synthetic" or (self.route_kind=="customer_provider" and self.credential_version is not None and self.shared_resource_key is not None)),"embedding.config_invalid")
+        _need(self.request_shape in (EMBEDDING_REQUEST_EXPLICIT,EMBEDDING_REQUEST_NEURALDEEP_MINIMAL),"embedding.config_invalid")
+        if self.request_shape==EMBEDDING_REQUEST_NEURALDEEP_MINIMAL:
+            _need(self.profile.revision==NEURALDEEP_MINIMAL_REVISION and self.route_kind=="customer_provider" and self.credential_version is not None and self.included_plan_authorized and Decimal(self.input_price_per_million)==0,"embedding.config_invalid")
         self.transport(None)  # validate literal HTTPS, env variable NAME, timeout; no key access or I/O
         host = urlsplit(self.endpoint).hostname
         rate = Decimal(self.input_price_per_million)
@@ -95,8 +100,7 @@ class EmbeddingDeployment:
         # Supported profiles have a byte-fallback tokenizer with at most 64 fixed
         # wrapper tokens. Count *all* outbound serialized bytes (including JSON
         # escapes), not characters, as a conservative bound before any reservation.
-        wire = canonical_json({"model": self.profile.model, "input": [text],
-                               "dimensions": self.profile.dimensions, "encoding_format": "float"})
+        wire = embedding_wire_body(self.profile,text,self.request_shape)
         _need(len(wire) + 64 <= self.reserve_input_tokens, "embedding.gateway_denied")
 
     def check_credential(self, credential_reader=None):
@@ -114,7 +118,7 @@ class EmbeddingDeployment:
     def transport(self, gate, credential_reader=None):
         return ProtectedHTTPEmbeddings(self.profile, endpoint=self.endpoint, api_key_env=self.api_key_env,
                                        timeout_seconds=self.timeout_seconds, gateway=gate, credential_reader=credential_reader,
-                                       global_only=self.credential_version is not None and self.route_kind == "customer_provider")
+                                       global_only=self.credential_version is not None and self.route_kind == "customer_provider",request_shape=self.request_shape)
 
 
 @dataclass(frozen=True)
@@ -237,6 +241,9 @@ class EmbeddingGateway:
         self._credential_reader = credential_reader
         self._before_intent = before_intent
         d = asdict(deployment)
+        # Existing explicit profile receipts were hashed before this field. Do
+        # not invalidate legacy readback or silently bind it to a new shape.
+        if d['request_shape']==EMBEDDING_REQUEST_EXPLICIT:d.pop('request_shape')
         if d['shared_resource_key'] is None: d.pop('shared_resource_key')
         if d['data_category']=='synthetic':d.pop('data_category')
         if not d['included_plan_authorized'] and d['credential_version'] is None:

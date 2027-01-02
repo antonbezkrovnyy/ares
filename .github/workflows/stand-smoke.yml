@@ -1,6 +1,13 @@
 name: Persistent local stand acceptance
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Select changed acceptance contour; final release uses all
+        type: choice
+        required: true
+        default: all
+        options: [all, pg, foundation, installed]
   push:
     branches: [main]
     paths:
@@ -101,7 +108,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stand:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -120,7 +127,7 @@ jobs:
         working-directory: ${{ runner.temp }}/ares-stand
         run: sh scripts/stand-ci.sh
   vector-pilot:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -142,7 +149,7 @@ jobs:
           python3 scripts/stand-pilot-ci.py
 
   k01-postgres:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -164,7 +171,7 @@ jobs:
           python3 scripts/stand-k01-ci.py
 
   vector-pilot-v2:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -184,7 +191,7 @@ jobs:
         run: python3 scripts/stand-pilot-ci.py --delivery-v2
 
   vector-pilot-live-family:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -204,7 +211,7 @@ jobs:
         run: python3 scripts/stand-live-family-ci.py
 
   vector-pilot-v2-disk:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -243,7 +250,7 @@ jobs:
           fi
 
   k01-supervisor:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -265,7 +272,7 @@ jobs:
           python3 scripts/stand-supervisor-ci.py
 
   persistent-control:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -287,7 +294,7 @@ jobs:
           python3 scripts/stand-control-ci.py --resume-test
 
   unified-pilot-control:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -309,7 +316,7 @@ jobs:
           python3 scripts/stand-pilot-control-ci.py
 
   postgres-occurrence-p1:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     services:
@@ -354,7 +361,7 @@ jobs:
           PY
 
   postgres-v2-foundations:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '' || inputs.suite == 'pg' || inputs.suite == 'foundation')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -386,7 +393,7 @@ jobs:
           "${compose[@]}" run --rm --no-deps -e PYTHONPATH=/opt/ares/tests test python -m unittest -v test_stand_live_chain.LiveFullChainTests.test_actual_complete_chain_restart_no_redispatch
 
   fresh-postgres-pilot:
-    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '' || inputs.suite == 'pg' || inputs.suite == 'installed')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
