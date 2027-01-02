@@ -125,6 +125,19 @@ function render(s){
        j.current_case?.feedback_resolution_recorded===true?"Recorded":j.current_case?.feedback_resolution_recorded===false?"Not recorded":"—"]));
     agents.append(elem("p","hint","Worker handoff is the last worker disposition; current owner progress is separately read from the existing case. No automatic publication or activation."));
   }else unavailable(agents,w?.reason??"not_provisioned");
+  heading(agents,"Learning control · recorded evidence");
+  const learn=d.learning;
+  if(learn?.available){
+    meta(agents,"Supervisor authority",label(learn.supervisor_authority));
+    meta(agents,"Last execution receipt",label(learn.execution));
+    meta(agents,"Last activation receipt",label(learn.activation));
+    meta(agents,"Semantic manifests",fmt(learn.semantic_manifests));
+    meta(agents,"Temporal policy bindings",fmt(learn.temporal_policy_bindings));
+    for(const [name,buckets] of [["Learning work",learn.learning_work],["Family evidence",learn.family_evidence],["Family parser",learn.family_parser],["Temporal ticks",learn.temporal_ticks]]){
+      if(buckets){heading(agents,name);outcomes(agents,buckets,total(buckets));}
+    }
+    agents.append(elem("p","hint","Recorded journal statuses only; this read-only view does not probe model provider, Temporal worker or process liveness."));
+  }else unavailable(agents,learn?.reason??"not_provisioned");
   const obHeads=["Observation","Received","Outcome","Attempt","Retention","Bytes","Bundle"];
   const obRows=arr=>arr.map(x=>[mono(x.observation_id),time(x.received_at_epoch),pill(x.outcome),fmt(x.active_attempt),
     label(x.availability)+(x.recoverable_by_retention===false?" / not recoverable":""),bytes(x.size_bytes),mono(x.bundle_id)]);

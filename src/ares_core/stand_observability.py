@@ -284,6 +284,10 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
                         "daemon_lock":_lock_observation(root)}
                 except (sqlite3.Error,ValueError,KeyError,TypeError,OSError):
                     result["dashboard_details"]["stand_worker"]={"available":False,"reason":"worker_metadata_unavailable","liveness":"not_probed"}
+                from .stand_learning_observer import projection
+                try:result["dashboard_details"]["learning"]=projection(state,key,source,operator)
+                except (sqlite3.Error,ValueError,KeyError,TypeError):
+                    result["dashboard_details"]["learning"]={"available":False,"reason":"learning_metadata_unavailable","liveness":"not_probed"}
             canonical_json(result);return result
     except (StandError,ObservationError):raise
     except Exception:raise ObservationError("observe.unavailable") from None

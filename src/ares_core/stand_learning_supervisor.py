@@ -115,8 +115,20 @@ class LearningSupervisor:
         else:phase="awaiting_evidence"
         return {"format":FORMAT,**self.identity,"enabled":phase in ACTIVE,"phase":phase,"policy_digest":b["envelope_digest"],"revoked":revoked,"learning":{"enabled":l["enabled"],"queue_states":l["queue_states"],"capacity_reached":l["capacity_reached"],"cursor":l["cursor"]},"execution":e["receipt"],"activation":a["receipt"],"active_pin":a["active_pin"],"operator_reconcile_required":reconcile,"liveness":"not_probed"}
 
-    def tick(self):
+    def tick(self,*,temporal_operation=None):
         st=self.status()
+        # An immutable Temporal binding is a control-mode fence, not just a
+        # process lock. Direct local supervisor ticks must not bypass an
+        # unresolved durable outer claim after a coordinator restart.
+        if st['phase'] in ACTIVE:
+            with self.session.atomic() as db:
+                table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stand_supervisor_temporal_binding'").fetchone()
+                bound=table is not None and db.execute("SELECT 1 FROM stand_supervisor_temporal_binding WHERE scope=? AND source=? AND operator_id=? AND policy_digest=?",(*self.key,st['policy_digest'])).fetchone() is not None
+                if bound:
+                    need(type(temporal_operation) is str,'supervisor_temporal_control_required')
+                    claim=db.execute("SELECT 1 FROM stand_supervisor_temporal_ticks WHERE scope=? AND source=? AND operator_id=? AND policy_digest=? AND operation_id=? AND state='claimed'",(*self.key,st['policy_digest'],temporal_operation)).fetchone()
+                    need(claim is not None,'supervisor_temporal_control_required')
+                else:need(temporal_operation is None,'supervisor_temporal_control_required')
         if st["phase"]=="awaiting_evidence":
             with self.session.atomic() as db:b=self._row(db)[0]
             self.learning.tick(limit=b["collect_limit"])

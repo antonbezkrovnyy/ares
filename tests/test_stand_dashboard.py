@@ -133,6 +133,9 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(data["bundle"]["executable"],"matches_config")
             self.assertEqual(data["external_observations"]["nats"],"not_probed")
             d=data["dashboard_details"]
+            self.assertTrue(d["learning"]["available"])
+            self.assertEqual(d["learning"]["supervisor_authority"],"not_recorded")
+            self.assertEqual(d["learning"]["liveness"],"not_probed")
             self.assertTrue(d["recent_observations"]["available"])
             obs={x["observation_id"]:x for x in d["recent_observations"]["rows"]}
             self.assertEqual(set(obs),{self.known["observation_id"],self.unknown["observation_id"]})
