@@ -33,8 +33,9 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, extras]
     # Each lane gets actual independent PG/NATS/Temporal services and the exact
-    # native image. Keep the prior timeout as safety headroom, not a task cap.
-    timeout-minutes: 65
+    # native image. User's hard automatic CI job ceiling; timeout is failure,
+    # never omitted coverage or a successful partial result.
+    timeout-minutes: 10
     steps:
       - name: Check out public commit and verify Linux scripts under Windows-style Git conversion
         shell: bash
@@ -135,9 +136,9 @@ jobs:
       fail-fast: false
       matrix:
         case: [GraphChain, FullMatrix]
-    # These independent extended cases previously ran serially. Preserve each
-    # complete test and run them on separate runners; measure remaining cost.
-    timeout-minutes: 60
+    # Independent extended cases run on separate runners under the same hard
+    # automatic job ceiling. Any timeout fails the required coverage gate.
+    timeout-minutes: 10
     steps:
       - name: Check out exact public source for long synthetic acceptance
         shell: bash
@@ -190,9 +191,9 @@ jobs:
   coordinated_http:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    # Actual local 18-role HTTP chain took ~607s under concurrent load.
-    # Allow native build, dependencies and CI variance; not a model/task budget.
-    timeout-minutes: 50
+    # Exact 18-role HTTP regression is not truncated to meet the ceiling;
+    # the complete chain must pass, otherwise the required gate fails.
+    timeout-minutes: 10
     steps:
       - name: Check out exact public source for coordinated HTTP acceptance
         shell: bash

@@ -24,7 +24,7 @@ jobs:
   monitoring:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

@@ -25,7 +25,7 @@ jobs:
   internal-search:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - name: Fetch exact public source
         shell: bash

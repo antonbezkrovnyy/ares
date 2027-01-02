@@ -9,7 +9,7 @@ from ares_core.postgres_occurrence_queue import _KEYS
 from stand_pg_installed_fixture import factory,snapshot
 
 MARKER='PRIVATE_SYNTHETIC_PG_CAMPAIGN_'
-MAX_HANDOFFS=1440
+MAX_HANDOFFS=48
 
 def need(ok,reason):
     if not ok:raise RuntimeError('pg_real_campaign.'+reason)
@@ -19,8 +19,8 @@ def report():
     with factory() as store:
         d,o,q=verify_binding(ROOT,store)
         _,_,_,p,h,_=current_route(ROOT,store)
-        need(d['source']=='synthetic.audit' and o['classification']=='synthetic_live_test' and d['max_parallel']==12 and p['max_handoffs']==MAX_HANDOFFS,'owner_binding')
-        need(p['model']=='qwen4-unlim-xl' and p['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions' and h['timeout_seconds']==900 and p['plan']==asdict(CONFIRMED_CHAT_PLAN) and p['included_plan_authorized'] is True and p['input_rate']==p['output_rate']=='0','provider_binding')
+        need(d['source']=='synthetic.audit' and o['classification']=='synthetic_live_test' and d['max_parallel']==2 and p['max_handoffs']==MAX_HANDOFFS,'owner_binding')
+        need(p['model']=='qwen4-unlim-xl' and p['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions' and h['timeout_seconds']==45 and p['plan']==asdict(CONFIRMED_CHAT_PLAN) and p['included_plan_authorized'] is True and p['input_rate']==p['output_rate']=='0','provider_binding')
         with q.session._native_occurrence_atomic() as db:
             tables={r[0] for r in db.execute('SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()').fetchall()}
             def count(table):

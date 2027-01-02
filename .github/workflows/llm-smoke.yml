@@ -7,7 +7,7 @@ on:
         type: string
         required: false
       confirm_synthetic_live_provider:
-        description: Authorize only 12 independently authored synthetic live unknown occurrences (two distinct formats), no original/customer corpus
+        description: Authorize at most six independently authored synthetic occurrences (two distinct formats); no original/customer corpus
         type: boolean
         required: false
         default: false
@@ -17,7 +17,7 @@ on:
         required: false
         default: false
       confirm_campaign_budget:
-        description: 12 concurrent, 120 RPM, 138k context/16384 output; 12 tasks each up to 120 model/240 tool calls and 3600s, no automatic retry
+        description: Ten-minute end-to-end PG smoke only; two concurrent tasks, 120s per task, 8 model/16 tool calls, max48 model handoffs, no retry
         type: boolean
         required: false
         default: false
@@ -98,7 +98,7 @@ jobs:
       inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false &&
       inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 10
     env:
       APPROVED_SHA: ${{ inputs.approved_source_commit }}
       PG_REAL_SYNTHETIC_APPROVAL: ${{ inputs.confirm_synthetic_live_provider }}
@@ -111,6 +111,7 @@ jobs:
           APPROVED_SHA: ${{ inputs.approved_source_commit }}
         run: |
           set -euo pipefail
+          printf 'PG_REAL_JOB_START_EPOCH=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
           [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
           [[ "$GITHUB_REPOSITORY" == 'antonbezkrovnyy/ares' && "$GITHUB_REF" == 'refs/heads/integration/next-acceptance' && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
           [[ "$GITHUB_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_TRIGGERING_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
@@ -122,13 +123,13 @@ jobs:
           src="$RUNNER_TEMP/ares-real-live-source"
           git init -q "$src"
           git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
-          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          timeout --kill-after=3s 40s git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
           (umask 022; git -C "$src" checkout --quiet --detach FETCH_HEAD)
           [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
           cd "$src"
-          python3 -m unittest discover -s scripts/tests -p test_stand_pg_real_campaign.py
-          python3 scripts/stand-pg-real-campaign.py dry-run
-      - name: Actual installed PG/Vector/Rust + offline fake preflight (no secrets)
+          timeout --kill-after=2s 15s python3 -m unittest discover -s scripts/tests -p test_stand_pg_real_campaign.py
+          timeout --kill-after=2s 10s python3 scripts/stand-pg-real-campaign.py dry-run
+      - name: Verify exact prior successful installed PG/Vector/Rust fake CI (no secrets)
         id: prepare
         shell: bash
         working-directory: ${{ runner.temp }}/ares-real-live-source
@@ -136,7 +137,7 @@ jobs:
           set -euo pipefail
           umask 077
           python3 scripts/stand-pg-real-campaign.py prepare --workspace "$RUNNER_TEMP/ares-pg-real-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
-      - name: Actual owner-authorized installed PostgreSQL learning campaign (no retry)
+      - name: Owner-authorized bounded installed PostgreSQL smoke (no retry)
         id: provider
         shell: bash
         working-directory: ${{ runner.temp }}/ares-real-live-source
@@ -150,14 +151,6 @@ jobs:
           # Python removes all secrets from child environments; only explicit
           # owner provisioning receives the key on stdin. No raw/model logs.
           python3 scripts/stand-pg-real-campaign.py execute --workspace "$RUNNER_TEMP/ares-pg-real-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
-      - name: Retain closed campaign aggregate only
-        if: always() && steps.provider.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: real-pg-learn-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ares-pg-real-${{ github.run_id }}-1/aggregate.json
-          retention-days: 3
-          if-no-files-found: warn
       - name: Stop only this disposable PG project (no volume deletion, no secrets)
         if: always()
         shell: bash
@@ -171,6 +164,14 @@ jobs:
           fi
 
 
+      - name: Retain closed campaign aggregate only
+        if: always() && steps.provider.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: real-pg-learn-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ares-pg-real-${{ github.run_id }}-1/aggregate.json
+          retention-days: 3
+          if-no-files-found: warn
   real-pg-embedding:
     if: >-
       github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
@@ -180,7 +181,7 @@ jobs:
       inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_provider_capability_probe == false && inputs.confirm_one_synthetic_stream_probe == false && inputs.confirm_included_embedding_two_calls == true &&
       inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     env:
       APPROVED_SHA: ${{ inputs.approved_source_commit }}
       EMBED_OWNER_APPROVAL: ${{ inputs.confirm_synthetic_pg_embedding }}
