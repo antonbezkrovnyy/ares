@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod candidate_index;
 mod parser_graph;
+mod evaluate_stream;
 mod normalization_primitives;
 mod normalization_chain;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
@@ -1425,6 +1426,14 @@ fn run() -> Res<V> {
     }
 }
 fn main() {
+    // Keep cold commands and their established JSON/stdout contract unchanged.
+    if std::env::args_os().nth(1).is_some_and(|a|a=="evaluate-stream") {
+        if let Err(e)=evaluate_stream::cli() {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     match run() {
         Ok(v) => println!("{}", v),
         Err(e) => {

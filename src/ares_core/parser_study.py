@@ -24,7 +24,7 @@ from .orchestration import LocalWorkflow
 from .parser_controls import evaluate_parser, parser_publication_gate, run_parser
 from .parser_research import ParserResearchDomain
 from .research_gateway import ResearchBridge, ResearchScriptProvider
-from .research_material import ResearchMaterial
+from .research_material import ResearchMaterial,HISTORY_WINDOW
 from .scheduler import Scheduler
 from .state import SQLiteStateStore
 
@@ -249,9 +249,9 @@ def _stage(writer, rule, proof, description):
                         evidence=[proof], operation_id=_uid())
 
 
-def _witness(owner, domain, material, route, task_ref, checkpoint):
+def _witness(owner, domain, material, route, task_ref, checkpoint, *, history_limit=HISTORY_WINDOW):
     """Verify every displayed tool result against its actual F02 effect + exact owner digest."""
-    acts = material._history(task_ref, route)
+    acts = material._history(task_ref, route, limit=history_limit)
     by_step = {a["step_id"]: a for a in acts}
     descriptors = {t.tool_id: t for t in domain.descriptor.tools}
     results = []

@@ -58,3 +58,44 @@ Python and Rust parser-preview implementations. This is an evidence-oracle
 and durability test, not a demonstration of an automatically generated rule.
 The next boundary is explicit task-plan admission and a separate independent
 full runtime gate; no such authority is granted here.
+
+## Parser-only F03 bridge (local scripted test double)
+
+`FamilyParserBridge` connects one frozen manifest to the existing K06
+feedback occurrence, K03 `ParserResearchDomain` tools, F02 task, F03 engine,
+F04 accounting and K05 protected material/trace. A separate explicit
+trusted caller approves preparation (one durable REQUESTED task), then a
+one-shot scripted run with explicit bounded budgets. There is deliberately
+no CLI accepting arbitrary callback code or external provider route.
+Current script configuration requires fresh installation-level F04 budget
+buckets; existing budgets are never overwritten. This is an isolated
+synthetic stand proof, not shared production budget provisioning.
+
+Only the approved schema and selected teaching observations are given to
+the domain. Validation is available as existing aggregate tool outcomes;
+blind samples are not present in the domain or callback view. The existing
+script provider is an in-process decision test double, **not an LLM**. The
+test proposes an overbroad JSON rule from teaching data, observes its
+cross-family negative failure, and repairs it using the actual
+discriminator observed in teaching. It does not get a reference answer
+or the independently selected controls. It then verifies the resulting
+candidate against a new held-out sample.
+
+A terminal F03 success is not sufficient. The bridge independently
+re-materializes the exact frozen manifest and rechecks validation and
+blind evidence using the actual Rust parser-preview implementation and
+the owner Python oracle, including candidate-alone rejection of negatives
+and unchanged behavior on the prior active parser's frozen examples.
+A blind failure blocks the candidate even if F03 validated the draft.
+`staged` in the receipt means local parser proof only, not K01 publication
+or F07 bundle admission. No normalization/taxonomy semantics are invented,
+no runtime pin is changed, and no existing observation is replayed.
+
+The task and start receipt are pinned before effects. The material grant
+and local script lease cannot outlast the approved family policy and
+selected evidence deadlines; access is revoked when execution returns
+or unwinds. Exact terminal/uncertain run receipts are read back without
+redispatch after reopening. Lost terminal receipt requires reconciliation,
+even when the underlying task reached SUCCEEDED. The existing private
+K03/K05/F02/F04 stores preserve actual tool/effect/call receipts, while the
+bridge stores bounded trace summaries and independent proof digests.
