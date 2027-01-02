@@ -19,6 +19,12 @@ class InstallerTests(TestCase):
         self.run_plan('--vector-listen','0.0.0.0','--trusted-private-link',ok=False)
         self.run_plan('--vector-listen','8.8.8.8','--trusted-private-link',ok=False)
         self.assertIn('listen=10.1.2.3',self.run_plan('--vector-listen','10.1.2.3','--trusted-private-link'))
+    def test_public_listener_explicit(self):
+        self.run_plan('--vector-listen','192.0.2.1',ok=False)
+        self.assertIn('public_vector_ingress=1',self.run_plan('--vector-listen','192.0.2.1','--approve-public-vector-ingress'))
+        for value in ('0.0.0.0','127.0.0.1','224.1.1.1','169.254.1.1'):
+            self.run_plan('--vector-listen',value,'--approve-public-vector-ingress',ok=False)
+        self.run_plan('--vector-listen','10.1.2.3','--trusted-private-link','--approve-public-vector-ingress',ok=False)
     def test_direct_https_explicit(self):
         self.run_plan('--web-public-ip','192.0.2.1','--web-bind-ip','10.1.2.3',ok=False)
         self.run_plan('--approve-direct-https',ok=False)

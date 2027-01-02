@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 dry=0
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0
 while (($#)); do
     case "$1" in
       --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir)
@@ -16,6 +16,7 @@ while (($#)); do
       --approve-fresh-install) approve=1; shift;;
       --approve-persistent-raw-buffer) raw=1; shift;;
       --trusted-private-link) trusted=1; shift;;
+      --approve-public-vector-ingress) public_vector=1; shift;;
       --approve-direct-https) https=1; shift;;
       --dry-run) dry=1; shift;;
       *) die "Unknown option: $1";;
@@ -24,15 +25,15 @@ done
 [[ "$release" =~ ^v[0-9][A-Za-z0-9._-]{0,80}$ && "$commit" =~ ^[a-f0-9]{40}$ ]] || die 'Exact release tag and source commit required.'
 [[ "$base" =~ ^/opt/[a-zA-Z0-9_-]+$ ]] || die 'Choose a dedicated /opt/name directory.'
 [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)) || die 'Invalid Vector port.'
-[[ "$listen" == 127.0.0.1 || "$trusted" == 1 ]] || die 'Non-loopback Vector requires an explicitly trusted private link.'
+[[ "$listen" == 127.0.0.1 || "$trusted" == 1 || "$public_vector" == 1 ]] || die 'Non-loopback requires explicit private-link or public listener approval.'
 if [[ -n "$public$bind$cert" || "$https" == 1 ]]; then
     [[ "$https" == 1 && -n "$public" && -n "$bind" ]] || die 'Direct HTTPS needs both IPs and explicit approval.'
     [[ -z "$cert" || "$cert" =~ ^/[a-zA-Z0-9_./-]+$ ]] || die 'Invalid certificate directory.'
 fi
 # Validate addresses without relying on packages that will be installed below.
-python3 - "$listen" "$trusted" "$public" "$bind" <<'PY'
+python3 - "$listen" "$trusted" "$public" "$bind" "$public_vector" <<'PY'
 import ipaddress,sys
-v,t,p,b=sys.argv[1:]
+v,t,p,b,x=sys.argv[1:]
 def parse(x):
     a=ipaddress.IPv4Address(x)
     if str(a)!=x:raise ValueError()
@@ -40,7 +41,9 @@ def parse(x):
 try:
     a=parse(v)
     nets=[ipaddress.IPv4Network(x) for x in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')]
-    if v!='127.0.0.1' and not (t=='1' and any(a in n for n in nets)):raise ValueError()
+    if x=='1':
+        if t=='1' or a.is_unspecified or a.is_multicast or a.is_loopback or a.is_link_local or a.is_reserved:raise ValueError()
+    elif v!='127.0.0.1' and not (t=='1' and any(a in n for n in nets)):raise ValueError()
     if p or b:
         for x in (p,b):
             a=parse(x)
@@ -49,6 +52,7 @@ except ValueError:raise SystemExit('Installer: invalid IPv4 address or private V
 PY
 [[ "$approve" == 1 && "$raw" == 1 ]] || die 'Explicit fresh-host system upgrade and persistent RAW buffer approvals required.'
 plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
+if ((public_vector)); then plan+=$'\npublic_vector_ingress=1'; fi
 if ((dry)); then
     printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch. No changes made.'
     exit 0
@@ -82,7 +86,7 @@ fresh_packages(){
     done
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
-    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg git python3 python3-venv openssl util-linux
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg git python3 python3-venv openssl util-linux iproute2
     install -d -m0755 /etc/apt/keyrings
     local key; key=$(mktemp "$base/docker-key.XXXXXX")
     curl -fsSL --proto '=https' https://download.docker.com/linux/ubuntu/gpg -o "$key"
@@ -119,7 +123,7 @@ cd "$src"
 stand(){ sh scripts/stand.sh "$@"; }
 pilot(){ python3 scripts/stand-pilot.py "$@"; }
 flags=(--delivery-v2 --disk-buffer --control-profile)
-vector_flags=(); ((trusted==0)) || vector_flags+=(--trusted-private-link)
+vector_flags=(); ((trusted==0)) || vector_flags+=(--trusted-private-link); ((public_vector==0)) || vector_flags+=(--approve-public-vector-ingress)
 phase stand-init stand init "$D"
 phase collector-config pilot configure "$D" --delivery-v2 --disk-buffer --source synthetic.audit --listen "$listen" --port "$port" "${vector_flags[@]}" --batch-rows 8 --frame-bytes 4096 --idle-seconds 10 --http-timeout-seconds 300 --retry-attempts 20 --vector-disk-bytes 536870912 --disk-headroom-bytes 1073741824 --vector-shutdown-seconds 60 --docker-stop-seconds 75 --approve-local-processing --approve-persistent-raw-buffer
 phase knowledge-init python3 scripts/stand-k01.py init "$D"

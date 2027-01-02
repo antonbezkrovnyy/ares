@@ -24,6 +24,17 @@ CID = 'e'*64
 
 
 class LauncherTests(unittest.TestCase):
+    def test_explicit_public_vector_configuration(self):
+        c={'source':'synthetic.audit','listen':'192.0.2.1','port':5514,'trusted_private_link':False,
+           'batch_rows':1,'frame_bytes':4096,'vector_events':8,'idle_seconds':1,
+           'http_timeout_seconds':60,'retry_attempts':20,'local_processing_authorized':True}
+        with self.assertRaises(pilot.PilotError):pilot.validated(c)
+        c['public_vector_ingress']=True
+        self.assertEqual(pilot.validated(c),c)
+        for value in ('0.0.0.0','127.0.0.1','224.1.1.1','169.254.1.1'):
+            with self.assertRaises(pilot.PilotError):pilot.validated({**c,'listen':value})
+        with self.assertRaises(pilot.PilotError):pilot.validated({**c,'trusted_private_link':True})
+
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)

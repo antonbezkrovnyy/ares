@@ -49,7 +49,19 @@ authorized non-sensitive test data. No customer data or credentials in the pilot
 Default Vector TCP/UDP binds to `127.0.0.1:5514`; to receive authorized traffic
 from an actual **trusted private link** add, for example,
 `--vector-listen 10.1.2.3 --trusted-private-link` with the VPS's assigned private IP
-and optionally `--vector-port PORT`. There is no public plaintext Vector listener.
+and optionally `--vector-port PORT`. To receive deliberately open internet
+TCP/UDP use `--vector-listen VPS_ASSIGNED_IPV4 --approve-public-vector-ingress`.
+This binds only the selected host address and port, not database, broker or
+backend. The chosen IPv4 must be assigned to the host before startup; for a
+NATed VPS use its actual private interface address and configure forwarding
+in the owner-controlled network. This public listener accepts every source
+and is unauthenticated plaintext (UDP senders can be spoofed). Existing frame,
+batch, disk, delivery horizon and backpressure bounds apply; it is not proof
+of sender identity or authority to submit data to any external provider.
+Cloud firewall must permit the chosen TCP/UDP port if the owner chooses
+open internet intake. This installer does not change firewall rules.
+Existing immutable installs must not be silently reconfigured; use a fresh
+installation or a separate owner-approved migration.
 The dashboard default remains loopback. For direct HTTPS without an SSH tunnel,
 add e.g.:
 

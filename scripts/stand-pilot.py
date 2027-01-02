@@ -95,16 +95,21 @@ def validated(c):
     keys = {'source', 'listen', 'port', 'trusted_private_link', 'batch_rows', 'frame_bytes',
             'vector_events', 'idle_seconds', 'http_timeout_seconds', 'retry_attempts',
             'local_processing_authorized'}
-    need(type(c) is dict and set(c) == keys, 'pilot.configuration')
+    need(type(c) is dict and set(c) in (keys, keys | {'public_vector_ingress'}), 'pilot.configuration')
     need(type(c['source']) is str and re.fullmatch(r'[a-z][a-z0-9_.-]{0,95}', c['source']),
          'pilot.source')
     need(type(c['listen']) is str, 'pilot.listen')
     addr = ipaddress.IPv4Address(c['listen'])
     need(str(addr) == c['listen'], 'pilot.listen')
-    need(type(c['trusted_private_link']) is bool and (
-        addr == ipaddress.IPv4Address('127.0.0.1') or
-        (c['trusted_private_link'] and any(addr in n for n in PRIVATE_NETS))
-    ), 'pilot.private_bind_only')
+    if 'public_vector_ingress' in c:
+        need(c['public_vector_ingress'] is True and c['trusted_private_link'] is False
+             and not (addr.is_unspecified or addr.is_loopback or addr.is_multicast
+                      or addr.is_link_local or addr.is_reserved), 'pilot.public_bind_policy')
+    else:
+        need(type(c['trusted_private_link']) is bool and (
+            addr == ipaddress.IPv4Address('127.0.0.1') or
+            (c['trusted_private_link'] and any(addr in n for n in PRIVATE_NETS))
+        ), 'pilot.private_bind_only')
     # No silent production capacity choices. Policy is caller-provided.
     for k in ('port', 'batch_rows', 'frame_bytes', 'vector_events', 'idle_seconds',
               'http_timeout_seconds', 'retry_attempts'):
@@ -448,6 +453,7 @@ def parse(argv=None):
             q.add_argument('--listen', default='127.0.0.1')
             q.add_argument('--port', type=int, required=True)
             q.add_argument('--trusted-private-link', action='store_true')
+            q.add_argument('--approve-public-vector-ingress', action='store_true')
             q.add_argument('--approve-local-processing', action='store_true')
             q.add_argument('--vector-events',type=int)
             q.add_argument('--approve-persistent-raw-buffer',action='store_true')
@@ -476,12 +482,14 @@ def main(argv=None):
         need(a.action!='drain' or a.disk_buffer,'pilot.disk_explicit_required')
         if a.action == 'configure':
             need(a.vector_events is None if a.disk_buffer else a.vector_events is not None,'pilot.buffer_mode_limits')
+            need(not a.approve_public_vector_ingress or (a.delivery_v2 and a.disk_buffer and live is None),'pilot.public_bind_v2_disk_only')
             c = validated({'source': a.source, 'listen': a.listen, 'port': a.port,
                            'trusted_private_link': a.trusted_private_link, 'batch_rows': a.batch_rows,
                            'frame_bytes': a.frame_bytes, 'vector_events': a.batch_rows if a.disk_buffer else a.vector_events,
                            'idle_seconds': a.idle_seconds, 'http_timeout_seconds': a.http_timeout_seconds,
                            'retry_attempts': a.retry_attempts,
-                           'local_processing_authorized': a.approve_local_processing})
+                           'local_processing_authorized': a.approve_local_processing,
+                           **({'public_vector_ingress':True} if a.approve_public_vector_ingress else {})})
             disk=disk_policy(root,project,a)
             rendered=render(c,v2=a.delivery_v2,disk=disk)
             if live is not None:
@@ -493,6 +501,14 @@ def main(argv=None):
             return 0
         disk=disk_policy(root,project,a)
         c = validated(strict_json(read_file(conf)))
+        if c.get('public_vector_ingress'):
+            need(a.delivery_v2 and a.disk_buffer and live is None,'pilot.public_bind_v2_disk_only')
+            if a.action=='start':
+                local=run(['ip','-j','address','show'],env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C'},collect=True,reason='pilot.public_address_unavailable')
+                interfaces=strict_json(local)
+                need(type(interfaces) is list and any(addr.get('family')=='inet' and addr.get('local')==c['listen']
+                    for interface in interfaces for addr in interface.get('addr_info',[])),'pilot.public_address_unassigned')
+
         need(disk is None or c['source']==disk['source'],'pilot.disk_policy')
         rendered=read_file(vf,private=False)
         need(rendered == render(c,v2=a.delivery_v2,disk=disk), 'pilot.vector_configuration_changed')
@@ -734,6 +750,7 @@ def main(argv=None):
                 raise
             print('Services started; dashboard, ingress and published Vector TCP listener verified; '
                   'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
+            if c.get('public_vector_ingress'):print('Public Vector TCP/UDP: unauthenticated plaintext; no trusted-origin or external-model authority.')
             if a.control_profile:print('Persistent K01/Temporal control verified; provider unconfigured.')
             return 0
         if a.action == 'status':
