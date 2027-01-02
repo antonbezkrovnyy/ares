@@ -133,57 +133,88 @@ class ApprovedHTTPSProvider(LocalFixtureProvider):
     def _decode_response(self,raw):
         return _sse_reply(raw,self.config.model) if self._settings['streaming'] else super()._decode_response(raw)
 
-def _sse_reply(raw,model):
-    def fail():raise TransportUnknown(provenance('response_decode','response_invalid')) from None
-    if type(raw) is not bytes:fail()
+def _sse_reply(raw,model,*,diagnostic=None):
+    """Strict complete SSE, including metered terminal single-choice frames.
+
+    Compatible with providers which attach usage to the terminal choice (or a
+    neutral adjacent frame) rather than an OpenAI-style empty-choices trailer.
+    No generated material after usage, duplicate finish/usage or missing DONE
+    is accepted. Reasoning is discarded; only content becomes a decision.
+    `diagnostic` is an optional trusted local protocol-probe sink for fixed
+    labels, never provider text or a new transport/accounting disposition.
+    """
+    def fail(code):
+        if diagnostic is not None:
+            try:diagnostic(code)
+            except Exception:pass
+        raise TransportUnknown(provenance('response_decode','response_invalid')) from None
+    if type(raw) is not bytes:fail('wire_type')
     chunks=[];data=[];finish=None;usage=None;rid=None;done=False;refusal=False;tool=False;content_bytes=0
     def event(value):
         nonlocal finish,usage,rid,done,refusal,tool,content_bytes
-        if done:fail()
+        if done:fail('data_after_done')
         if value==b'[DONE]':
-            if finish is None or usage is None:fail()
+            if finish is None:fail('finish_missing')
+            if usage is None:fail('usage_missing')
             done=True;return
         try:x=load_json(value)
-        except Exception:fail()
-        if type(x) is not dict or x.get('model')!=model or type(x.get('id')) is not str or not x['id']:fail()
+        except Exception:fail('invalid_event_json')
+        if type(x) is not dict:fail('event_not_object')
+        if x.get('model')!=model:fail('model_mismatch')
+        if type(x.get('id')) is not str or not x['id']:fail('id_missing')
         if rid is None:rid=x['id']
-        if x['id']!=rid:fail()
+        if x['id']!=rid:fail('id_changed')
         choices=x.get('choices');u=x.get('usage')
-        if type(choices) is not list:fail()
+        if type(choices) is not list:fail('choices_type')
         if u is not None:
-            if usage is not None or type(u) is not dict:fail()
-            usage=u
+            if usage is not None:fail('usage_duplicate')
+            if type(u) is not dict:fail('usage_type')
         if not choices:
-            if u is None or finish is None:fail()
-            return
-        if len(choices)!=1 or finish is not None:fail()
+            if u is None or finish is None:fail('empty_choices_not_terminal_usage')
+            usage=u;return
+        if len(choices)!=1:fail('choices_count')
         c=choices[0]
-        if type(c) is not dict or type(c.get('index')) is not int or c['index']!=0 or 'finish_reason' not in c:fail()
+        if type(c) is not dict or type(c.get('index')) is not int or c['index']!=0:fail('choice_index')
+        fr=c.get('finish_reason')
+        if fr is not None and (type(fr) is not str or not fr):fail('finish_type')
         d=c.get('delta')
-        if type(d) is not dict or not set(d)<= {'role','content','reasoning_content','refusal','tool_calls','function_call'}:fail()
-        if 'role' in d and d['role'] not in (None,'assistant'):fail()
+        # A null delta carries no material, but is allowed only on an explicit
+        # terminal marker or its usage trailer. Ordinary content chunks still
+        # require a typed object. Missing delta on a terminal frame is neutral.
+        if d is None and (fr is not None or u is not None):d={}
+        if type(d) is not dict:fail('delta_type')
+        if not set(d)<= {'role','content','reasoning_content','refusal','tool_calls','function_call'}:fail('delta_fields')
+        if 'role' in d and d['role'] not in (None,'','assistant'):fail('role_invalid')
         for k in ('content','reasoning_content','refusal'):
-            if d.get(k) is not None and type(d[k]) is not str:fail()
-        if d.get('tool_calls') is not None and type(d['tool_calls']) is not list:fail()
-        if d.get('function_call') is not None and type(d['function_call']) is not dict:fail()
+            if d.get(k) is not None and type(d[k]) is not str:fail('delta_text_type')
+        if d.get('tool_calls') is not None and type(d['tool_calls']) is not list:fail('delta_tool_type')
+        if d.get('function_call') is not None and type(d['function_call']) is not dict:fail('delta_function_type')
+        active=any(bool(d.get(k)) for k in ('content','reasoning_content','refusal','tool_calls','function_call'))
+        if finish is not None:
+            # Some OpenAI-compatible servers emit final usage with a neutral
+            # single choice rather than choices:[]. It is strictly metadata.
+            if u is None or fr is not None or active:fail('data_after_finish')
+            usage=u;return
+        if usage is not None:
+            # A usage-bearing final content chunk can be followed by exactly
+            # one explicit neutral finish marker. Never accept further output.
+            if fr is None or active:fail('data_after_usage')
         text=d.get('content') or '';content_bytes+=len(text.encode('utf-8'))
         if content_bytes>MAX_WIRE:raise TransportUnknown(provenance('response_body','response_too_large'))
         chunks.append(text);refusal=refusal or bool(d.get('refusal'));tool=tool or bool(d.get('tool_calls') or d.get('function_call'))
-        fr=c['finish_reason']
-        if fr is not None:
-            if type(fr) is not str or not fr:fail()
-            finish=fr if fr in ('stop','length','content_filter','tool_calls','function_call') else 'unknown'
-        if u is not None and finish is None:fail()
+        if fr is not None:finish=fr if fr in ('stop','length','content_filter','tool_calls','function_call') else 'unknown'
+        if u is not None:usage=u
     for line in raw.split(b'\n')[:-1]:
         if line.endswith(b'\r'):line=line[:-1]
-        if b'\r' in line:fail()
+        if b'\r' in line:fail('embedded_cr')
         if not line:
             if data:event(b'\n'.join(data));data=[]
         elif line.startswith(b':'):continue
         elif line.startswith(b'data:'):
             part=line[5:];data.append(part[1:] if part.startswith(b' ') else part)
-        else:fail()
-    if not raw.endswith(b'\n') or data or not done:fail()
+        else:fail('line_type')
+    if not raw.endswith(b'\n') or data:fail('unterminated_event')
+    if not done:fail('done_missing')
     msg={'content':''.join(chunks)}
     if refusal:msg['refusal']=True
     if tool:msg['tool_calls']=[{}]

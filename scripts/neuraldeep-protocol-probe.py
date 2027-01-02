@@ -36,7 +36,7 @@ def framing(raw):
     separately reported acceptance gate. Arbitrary names only increase counts.
     """
     out={k:0 for k in ('events','json_events','invalid_json_events','other_line_count','comments','crlf_lines','done_count','data_after_done_count','content_events','reasoning_events','refusal_events','tool_events','empty_choices_events','usage_events','model_exact_events','model_mismatch_events','model_missing_events','id_missing_events','unknown_top_fields','unknown_choice_fields','unknown_delta_fields','unknown_usage_fields')}
-    out.update(final_newline=raw.endswith(b'\n'),unterminated_data=False,model_labels_consistent=None,id_labels_consistent=None,fields={'top':[],'choice':[],'delta':[],'usage':[]},finish={})
+    out.update(final_newline=raw.endswith(b'\n'),unterminated_data=False,usage_frame_shapes={},choice_shapes={},model_labels_consistent=None,id_labels_consistent=None,fields={'top':[],'choice':[],'delta':[],'usage':[]},finish={})
     sets={k:set() for k in out['fields']};models=set();ids=set();data=[];done=False
     def observe(layer,value,allowed):
         if type(value) is not dict:return
@@ -62,12 +62,22 @@ def framing(raw):
         choices=x.get('choices')
         if type(choices) is not list:return
         if not choices:out['empty_choices_events']+=1
+        if usage is not None:
+            c=choices[0] if len(choices)==1 and type(choices[0]) is dict else {}
+            d=c.get('delta');fr=c.get('finish_reason')
+            shape='empty_choices' if not choices else ('one_choice' if len(choices)==1 else 'multiple_choices')
+            shape+=':finish' if fr is not None else ':no_finish'
+            shape+=':material' if type(d) is dict and any(bool(d.get(k)) for k in ('content','reasoning_content','refusal','tool_calls','function_call')) else ':neutral'
+            out['usage_frame_shapes'][shape]=out['usage_frame_shapes'].get(shape,0)+1
         for c in choices:
             if type(c) is not dict:continue
             observe('choice',c,CHOICE);finish=c.get('finish_reason')
             if finish is not None:
                 code=finish if type(finish) is str and finish in FINISH else 'unknown';out['finish'][code]=out['finish'].get(code,0)+1
             d=c.get('delta')
+            role=d.get('role') if type(d) is dict else None
+            shape=('index0' if type(c.get('index')) is int and c['index']==0 else 'index_other')+':'+('finish_missing' if 'finish_reason' not in c else 'finish_null' if finish is None else 'finish_set')+':'+('delta_object' if type(d) is dict else 'delta_null' if d is None else 'delta_other')+':'+('role_assistant' if role=='assistant' else 'role_empty' if role=='' else 'role_null' if role is None else 'role_other')
+            out['choice_shapes'][shape]=out['choice_shapes'].get(shape,0)+1
             if type(d) is not dict:continue
             observe('delta',d,DELTA)
             if type(d.get('content')) is str and d['content']:out['content_events']+=1
@@ -91,7 +101,7 @@ def framing(raw):
 class ProbeTransport(OpenAIProposalProvider):
     def __init__(self):
         super().__init__(SimpleNamespace(endpoint=ENDPOINT),None)
-        self.out={'http_status':None,'tls_connected':False,'possible_handoffs':0,'content_type':'unobserved','content_encoding':'unobserved','stream':None,'strict_sse_decoder_passed':False,'strict_usage_passed':False,'synthetic_target_matched':False,'transport_provenance':None,'retry_authorized':False}
+        self.out={'http_status':None,'tls_connected':False,'possible_handoffs':0,'content_type':'unobserved','content_encoding':'unobserved','stream':None,'strict_sse_decoder_passed':False,'strict_sse_decoder_rule':None,'strict_usage_passed':False,'synthetic_target_matched':False,'transport_provenance':None,'retry_authorized':False}
     def _connection(self,url,timeout,deadline):
         if url.scheme!='https' or url.hostname!=HOST or url.path!='/v1/chat/completions':raise ValueError('route')
         conn=http.client.HTTPSConnection(HOST,url.port,timeout=timeout,context=ssl.create_default_context())
@@ -113,7 +123,7 @@ class ProbeTransport(OpenAIProposalProvider):
         ApprovedHTTPSProvider._check_response_headers(self,response)
     def _decode_response(self,raw):
         self.out['stream']=framing(raw)
-        reply=_sse_reply(raw,MODEL);self.out['strict_sse_decoder_passed']=True
+        reply=_sse_reply(raw,MODEL,diagnostic=lambda rule:self.out.__setitem__('strict_sse_decoder_rule',rule));self.out['strict_sse_decoder_passed']=True
         checked_usage(reply,MODEL,check_total=True);self.out['strict_usage_passed']=True
         try:self.out['synthetic_target_matched']=load_json(reply['choices'][0]['message']['content'])=={'ok':True}
         except Exception:pass

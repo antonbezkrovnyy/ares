@@ -29,6 +29,30 @@ class HTTPSDecoderTests(TestCase):
              wire(rows)+b'data: [DONE]\n\n',wire(rows)[:-2],wire(rows[:1]+[chunk(delta={'role':'user'})]+rows[2:]),b'event: x\n'+wire(rows)]
         for i,b in enumerate(bad):
             with self.subTest(i=i),self.assertRaises(TransportUnknown):_sse_reply(b,'synthetic-model')
+    def test_observed_single_choice_terminal_usage_variants(self):
+        from ares_core.transport_provenance import checked_usage
+        usage={**USAGE,'completion_tokens_details':{'reasoning_tokens':1},'prompt_tokens_details':{'cached_tokens':0}}
+        # Closed observed live shape: 30 JSON events, 26 reasoning, 2 content,
+        # one finish, one usage, no empty choice. No actual provider body used.
+        prefix=[chunk(delta={'role':'assistant' if i==0 else '', 'reasoning_content':'PRIVATE_REASONING'}) for i in range(26)]+[chunk(delta={'content':'{"ok":'}),chunk(delta={'content':'true}'})]
+        variants=[prefix+[chunk(finish='stop'),chunk(usage=usage,delta={'role':'','content':None,'reasoning_content':None})],
+                  prefix+[chunk(finish='stop'),{**chunk(usage=usage),'choices':[{'index':0,'delta':None,'finish_reason':None}]}],
+                  prefix+[{**chunk(usage=usage),'choices':[{'index':0,'delta':None,'finish_reason':None}]},chunk(finish='stop')],
+                  prefix[:-1]+[chunk(delta={'content':'true}'},usage=usage),chunk(finish='stop')],
+                  prefix+[{**chunk(usage=usage,finish='stop'),'choices':[{'index':0,'delta':None,'finish_reason':'stop'}]}]]
+        for rows in variants:
+            with self.subTest(count=len(rows)):
+                r=_sse_reply(wire(rows),'synthetic-model');self.assertEqual(r['choices'][0]['message']['content'],'{"ok":true}');self.assertNotIn('PRIVATE_REASONING',str(r));self.assertEqual(checked_usage(r,'synthetic-model',check_total=True),(5,2));self.assertEqual(r['usage'],usage)
+    def test_terminal_compatibility_still_rejects_output_or_duplicate_after_accounting(self):
+        from ares_core.transport_provenance import checked_usage
+        base=events()[:3];u=chunk(usage=USAGE);finish=chunk(finish='stop')
+        bad=[base+[u,chunk(delta={'content':'extra'}),finish],base+[u,chunk(delta={'reasoning_content':'extra'}),finish],base+[u,chunk(),finish],base+[finish,chunk(usage=USAGE,delta={'content':'extra'})],base+[finish,chunk(usage=USAGE,delta={'reasoning_content':'extra'})],base+[finish,chunk(usage=USAGE,finish='stop')],base+[u,chunk(usage=USAGE,finish='stop')],base+[u],base+[finish,u,u],base+[finish,chunk(delta={'role':'assistant'})],base+[chunk(delta={'role':'user'}),finish,u]]
+        for rows in bad:
+            diagnostic=[]
+            with self.subTest(rows=len(rows)),self.assertRaises(TransportUnknown):_sse_reply(wire(rows),'synthetic-model',diagnostic=diagnostic.append)
+            self.assertEqual(len(diagnostic),1);self.assertRegex(diagnostic[0],r'^[a-z_]+$')
+        r=_sse_reply(wire(base+[finish,chunk(usage={**USAGE,'total_tokens':99})]),'synthetic-model')
+        with self.assertRaises(TransportUnknown):checked_usage(r,'synthetic-model',check_total=True)
     def test_numeric_global_only(self):
         global_=(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',('8.8.8.8',443))
         private=(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',('127.0.0.1',443))
