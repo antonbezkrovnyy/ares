@@ -272,10 +272,12 @@ jobs:
           reports = [json.loads(f.read_text()) for f in files]
           assert {r['shard_index'] for r in reports} == set(range(10))
           first = reports[0]
-          shared = ('format','plan_digest','shard_count','total','unique_ids','discovered_total','duplicate_occurrences','shard_counts','selection_digests')
+          shared = ('format','plan_digest','shard_count','total','unique_ids','discovered_total','duplicate_occurrences','shard_counts','timing_digest','estimated_ms','selection_digests')
           assert first['format'] == 'ares.acceptance.shard/1' and first['shard_count'] == 10
           assert re.fullmatch(r'[0-9a-f]{64}',first['plan_digest'])
-          assert len(first['shard_counts']) == len(first['selection_digests']) == 10
+          assert len(first['shard_counts']) == len(first['selection_digests']) == len(first['estimated_ms']) == 10
+          assert re.fullmatch(r'[0-9a-f]{64}',first['timing_digest'])
+          assert all(type(v) is int and v>0 for v in first['estimated_ms'])
           assert all(type(n) is int and n > 0 for n in first['shard_counts'])
           assert len(set(first['selection_digests'])) == 10 and all(re.fullmatch(r'[0-9a-f]{64}',d) for d in first['selection_digests'])
           assert sum(first['shard_counts']) == first['total'] == first['unique_ids']
@@ -292,5 +294,5 @@ jobs:
           durations.update({r['lane']:r['elapsed_seconds'] for r in lanes})
           assert all(type(v) is int and v>=0 for v in durations.values())
           max_duration=max(durations.values())
-          print(json.dumps({'max_lane_seconds':max_duration,'target_600_seconds_met':max_duration<=600,'lane_seconds':durations,'passed':True,'tests_run':first['total'],'discovered_total':first['discovered_total'],'duplicate_occurrences_removed':first['duplicate_occurrences'],'shards':first['shard_counts'],'plan_digest':first['plan_digest'],'all_extras_and_long_lanes_passed':True},sort_keys=True))
+          print(json.dumps({'max_lane_seconds':max_duration,'target_600_seconds_met':max_duration<=600,'lane_seconds':durations,'passed':True,'tests_run':first['total'],'discovered_total':first['discovered_total'],'duplicate_occurrences_removed':first['duplicate_occurrences'],'shards':first['shard_counts'],'estimated_shard_ms':first['estimated_ms'],'plan_digest':first['plan_digest'],'all_extras_and_long_lanes_passed':True},sort_keys=True))
           PY

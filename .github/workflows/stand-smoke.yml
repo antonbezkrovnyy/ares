@@ -110,7 +110,7 @@ jobs:
   stand:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no model or other secrets)
         shell: bash
@@ -129,7 +129,7 @@ jobs:
   vector-pilot:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -151,7 +151,7 @@ jobs:
   k01-postgres:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -173,7 +173,7 @@ jobs:
   vector-pilot-v2:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -193,7 +193,7 @@ jobs:
   vector-pilot-live-family:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -213,7 +213,7 @@ jobs:
   vector-pilot-v2-disk:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -252,7 +252,7 @@ jobs:
   k01-supervisor:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -274,7 +274,7 @@ jobs:
   persistent-control:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -296,7 +296,7 @@ jobs:
   unified-pilot-control:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -318,7 +318,7 @@ jobs:
   postgres-occurrence-p1:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:17.12-bookworm
@@ -363,7 +363,7 @@ jobs:
   postgres-v2-foundations:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '' || inputs.suite == 'pg' || inputs.suite == 'foundation')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: Fetch exact revision
         shell: bash
@@ -395,7 +395,7 @@ jobs:
   fresh-postgres-pilot:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == '' || inputs.suite == 'pg' || inputs.suite == 'installed')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash

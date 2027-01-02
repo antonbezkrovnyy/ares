@@ -3,6 +3,7 @@ import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
+from pathlib import Path
 import sys
 import unittest
 
@@ -24,8 +25,35 @@ def _digest(value):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def partition(suite, count):
-    """Deterministic count-balanced whole-module partition of exact discovery.
+def _timing_weights(timing, groups):
+    if timing is None:
+        return {module: len(group) for module, group in groups.items()}, None
+    if (type(timing) is not dict or timing.get("format") != "ares.acceptance.historical-timing/1"
+            or type(timing.get("fallback_per_case_ms")) is not int or timing["fallback_per_case_ms"] <= 0
+            or type(timing.get("modules")) is not dict):
+        raise ValueError("timing_fixture")
+    fallback = timing["fallback_per_case_ms"]
+    measured = timing["modules"]
+    for module, row in measured.items():
+        if (type(module) is not str or type(row) is not dict or set(row) != {"cases", "duration_ms"}
+                or type(row["cases"]) is not int or row["cases"] <= 0
+                or type(row["duration_ms"]) is not int or row["duration_ms"] <= 0):
+            raise ValueError("timing_fixture")
+    weights = {}
+    for module, group in groups.items():
+        previous = measured.get(module)
+        if previous is None:
+            weights[module] = len(group) * fallback
+        else:
+            # Keep the measured module cost conservatively if its count shrank;
+            # estimate newly added cases with max(historical mean, observed p90).
+            per_case = max(fallback, (previous["duration_ms"] + previous["cases"] - 1) // previous["cases"])
+            weights[module] = previous["duration_ms"] + max(0, len(group) - previous["cases"]) * per_case
+    return weights, _digest(timing)
+
+
+def partition(suite, count, *, timing=None):
+    """Deterministic weighted whole-module partition of exact discovery.
 
     All cases from the same canonical unittest module stay together, preserving
     module/class fixture affinity. Original discovery order is retained within
@@ -56,11 +84,14 @@ def partition(suite, count):
     if count > len(groups):
         raise ValueError("shard_count_exceeds_modules")
     sizes = [0] * count
+    work = [0] * count
+    weights, timing_digest = _timing_weights(timing, groups)
     assignment = {}
-    for module, group in sorted(groups.items(), key=lambda row: (-len(row[1]), row[0])):
-        i = min(range(count), key=lambda x: (sizes[x], x))
+    for module, group in sorted(groups.items(), key=lambda row: (-weights[row[0]], -len(row[1]), row[0])):
+        i = min(range(count), key=lambda x: (work[x], sizes[x], x))
         assignment[module] = i
         sizes[i] += len(group)
+        work[i] += weights[module]
     shards = [[] for _ in range(count)]
     for t in tests:
         shards[assignment[type(t).__module__]].append(t)
@@ -75,12 +106,13 @@ def partition(suite, count):
         seen.update(ids)
         plan_rows.append({"index": i, "count": len(ids),
                           "modules": sorted(m for m, k in assignment.items() if k == i),
+                          "estimated_ms": work[i] if timing_digest else None,
                           "selection_digest": _digest(ids)})
     if actual != expected or sum(sizes) != len(tests) or sizes != [len(s) for s in shards]:
         raise ValueError("shard_coverage")
     plan = {"format": PLAN_FORMAT, "total": len(tests), "unique_ids": len(expected),
             "discovered_total": len(discovered), "duplicate_occurrences": len(discovered) - len(tests),
-            "shards": plan_rows}
+            "timing_digest": timing_digest, "shards": plan_rows}
     plan["digest"] = _digest(plan)
     return plan, shards
 
@@ -122,7 +154,9 @@ def main(argv=None):
     plan = None
     if args.shard_count is not None:
         try:
-            plan, shards = partition(suite, args.shard_count)
+            timing_file = Path("tests/acceptance-timing.json")
+            timing = json.loads(timing_file.read_text()) if args.pattern == "test*.py" and timing_file.is_file() else None
+            plan, shards = partition(suite, args.shard_count, timing=timing)
         except ValueError as exc:
             print(f"Container acceptance invalid partition: {exc}.", file=sys.stderr)
             return 1
@@ -148,6 +182,7 @@ def main(argv=None):
                   "total": plan["total"], "unique_ids": plan["unique_ids"],
                   "discovered_total": plan["discovered_total"], "duplicate_occurrences": plan["duplicate_occurrences"],
                   "shard_counts": [r["count"] for r in plan["shards"]],
+                  "timing_digest": plan["timing_digest"], "estimated_ms": [r["estimated_ms"] for r in plan["shards"]],
                   "selection_digests": [r["selection_digest"] for r in plan["shards"]],
                   "planned": planned, "tests_run": result.testsRun, "skipped": len(result.skipped),
                   "selection_digest": row["selection_digest"]}

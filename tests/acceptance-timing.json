@@ -1,0 +1,781 @@
+{
+  "format": "ares.acceptance.historical-timing/1",
+  "workflow_run_id": 53332987294,
+  "workflow_job_id": 165167641771,
+  "measurement": "successive unittest completion timestamps; conservative max of duplicate exact ID",
+  "observed_test_occurrences": 1125,
+  "measured_unique_ids": 1116,
+  "fallback_per_case_ms": 5351,
+  "modules": {
+    "test_asa106023_candidate": {
+      "cases": 3,
+      "duration_ms": 465
+    },
+    "test_asa106100_fixture": {
+      "cases": 4,
+      "duration_ms": 412
+    },
+    "test_asa106100_multimodule_fixture": {
+      "cases": 4,
+      "duration_ms": 1792
+    },
+    "test_bundle_registry": {
+      "cases": 8,
+      "duration_ms": 1341
+    },
+    "test_candidate_index": {
+      "cases": 7,
+      "duration_ms": 1115
+    },
+    "test_cisco_ci_artifact_integration": {
+      "cases": 1,
+      "duration_ms": 7046
+    },
+    "test_cisco_independent_live": {
+      "cases": 2,
+      "duration_ms": 7051
+    },
+    "test_cisco_independent_teaching": {
+      "cases": 3,
+      "duration_ms": 225
+    },
+    "test_cisco_study_bootstrap": {
+      "cases": 1,
+      "duration_ms": 886
+    },
+    "test_cisco_teaching_projection": {
+      "cases": 6,
+      "duration_ms": 15
+    },
+    "test_class_authoring_gateway": {
+      "cases": 4,
+      "duration_ms": 9426
+    },
+    "test_contracts": {
+      "cases": 22,
+      "duration_ms": 327
+    },
+    "test_coordinated_chain_admission": {
+      "cases": 6,
+      "duration_ms": 446
+    },
+    "test_coordinated_chain_live": {
+      "cases": 2,
+      "duration_ms": 2276
+    },
+    "test_coordinated_chain_manual": {
+      "cases": 7,
+      "duration_ms": 769
+    },
+    "test_coordinated_chain_trace": {
+      "cases": 3,
+      "duration_ms": 1954
+    },
+    "test_coordinated_research": {
+      "cases": 5,
+      "duration_ms": 28129
+    },
+    "test_corpus_benchmark": {
+      "cases": 6,
+      "duration_ms": 300
+    },
+    "test_corpus_parser_dual": {
+      "cases": 1,
+      "duration_ms": 16476
+    },
+    "test_corpus_parser_overlay_integration": {
+      "cases": 1,
+      "duration_ms": 15737
+    },
+    "test_corpus_parser_rounds": {
+      "cases": 6,
+      "duration_ms": 1296
+    },
+    "test_decision_diagnostics": {
+      "cases": 4,
+      "duration_ms": 6747
+    },
+    "test_delivery_horizon": {
+      "cases": 3,
+      "duration_ms": 239
+    },
+    "test_diverse_acceptance": {
+      "cases": 9,
+      "duration_ms": 6867
+    },
+    "test_domains": {
+      "cases": 14,
+      "duration_ms": 845
+    },
+    "test_downstream_acceptance": {
+      "cases": 2,
+      "duration_ms": 50783
+    },
+    "test_downstream_diagnostics": {
+      "cases": 6,
+      "duration_ms": 11
+    },
+    "test_downstream_http_study": {
+      "cases": 8,
+      "duration_ms": 62902
+    },
+    "test_downstream_inspection": {
+      "cases": 4,
+      "duration_ms": 23975
+    },
+    "test_downstream_research": {
+      "cases": 10,
+      "duration_ms": 30981
+    },
+    "test_embedding_gateway": {
+      "cases": 12,
+      "duration_ms": 701
+    },
+    "test_embedding_gateway_tls": {
+      "cases": 3,
+      "duration_ms": 2403
+    },
+    "test_engine": {
+      "cases": 31,
+      "duration_ms": 2780
+    },
+    "test_engine_scaling": {
+      "cases": 5,
+      "duration_ms": 56019
+    },
+    "test_experiment_admission": {
+      "cases": 3,
+      "duration_ms": 9
+    },
+    "test_f07_pilot": {
+      "cases": 5,
+      "duration_ms": 922
+    },
+    "test_feedback_repair": {
+      "cases": 4,
+      "duration_ms": 19263
+    },
+    "test_fixture_ingress": {
+      "cases": 10,
+      "duration_ms": 2046
+    },
+    "test_gateway": {
+      "cases": 17,
+      "duration_ms": 574
+    },
+    "test_graph_learning_fixture": {
+      "cases": 3,
+      "duration_ms": 144
+    },
+    "test_graph_learning_manual": {
+      "cases": 2,
+      "duration_ms": 150
+    },
+    "test_graph_learning_profile": {
+      "cases": 3,
+      "duration_ms": 22032
+    },
+    "test_graph_native_ir": {
+      "cases": 5,
+      "duration_ms": 1001
+    },
+    "test_graph_reconcile": {
+      "cases": 2,
+      "duration_ms": 8807
+    },
+    "test_graph_stand_artifact": {
+      "cases": 2,
+      "duration_ms": 266
+    },
+    "test_integration_core": {
+      "cases": 2,
+      "duration_ms": 53
+    },
+    "test_integration_workflow": {
+      "cases": 9,
+      "duration_ms": 918
+    },
+    "test_ir_compiler": {
+      "cases": 11,
+      "duration_ms": 788
+    },
+    "test_ir_template": {
+      "cases": 3,
+      "duration_ms": 213
+    },
+    "test_k06_live_occurrence": {
+      "cases": 2,
+      "duration_ms": 3053
+    },
+    "test_knowledge_live": {
+      "cases": 18,
+      "duration_ms": 371399
+    },
+    "test_knowledge_maintenance": {
+      "cases": 7,
+      "duration_ms": 312
+    },
+    "test_knowledge_maintenance_postgres": {
+      "cases": 11,
+      "duration_ms": 6412
+    },
+    "test_knowledge_maintenance_worker": {
+      "cases": 4,
+      "duration_ms": 271
+    },
+    "test_knowledge_pilot": {
+      "cases": 2,
+      "duration_ms": 62076
+    },
+    "test_knowledge_registry": {
+      "cases": 28,
+      "duration_ms": 4714
+    },
+    "test_knowledge_search": {
+      "cases": 15,
+      "duration_ms": 220
+    },
+    "test_knowledge_search_http": {
+      "cases": 8,
+      "duration_ms": 93
+    },
+    "test_learning_acceptance": {
+      "cases": 5,
+      "duration_ms": 80882
+    },
+    "test_literal_template": {
+      "cases": 5,
+      "duration_ms": 2340
+    },
+    "test_live_raw_category": {
+      "cases": 3,
+      "duration_ms": 546
+    },
+    "test_llm_provider": {
+      "cases": 11,
+      "duration_ms": 2360
+    },
+    "test_llm_smoke": {
+      "cases": 7,
+      "duration_ms": 6328
+    },
+    "test_logicore_export": {
+      "cases": 3,
+      "duration_ms": 2141
+    },
+    "test_modular_projection": {
+      "cases": 4,
+      "duration_ms": 2150
+    },
+    "test_module_authoring_gateway": {
+      "cases": 7,
+      "duration_ms": 29211
+    },
+    "test_module_research": {
+      "cases": 6,
+      "duration_ms": 28123
+    },
+    "test_mp_sdk_adapter": {
+      "cases": 8,
+      "duration_ms": 6080
+    },
+    "test_mp_xp_chain": {
+      "cases": 6,
+      "duration_ms": 8252
+    },
+    "test_mp_xp_export": {
+      "cases": 11,
+      "duration_ms": 4541
+    },
+    "test_mp_xp_parser": {
+      "cases": 15,
+      "duration_ms": 7030
+    },
+    "test_multimodule_gateway": {
+      "cases": 6,
+      "duration_ms": 17939
+    },
+    "test_multimodule_ir": {
+      "cases": 7,
+      "duration_ms": 2169
+    },
+    "test_multimodule_reconcile": {
+      "cases": 8,
+      "duration_ms": 1546
+    },
+    "test_multimodule_research": {
+      "cases": 3,
+      "duration_ms": 8858
+    },
+    "test_nats_real": {
+      "cases": 3,
+      "duration_ms": 2220
+    },
+    "test_nats_transport": {
+      "cases": 13,
+      "duration_ms": 281
+    },
+    "test_neighbor_gateway": {
+      "cases": 3,
+      "duration_ms": 9361
+    },
+    "test_neighbor_requirements": {
+      "cases": 4,
+      "duration_ms": 423
+    },
+    "test_normalization_asset_feedback": {
+      "cases": 4,
+      "duration_ms": 11478
+    },
+    "test_normalization_asset_research": {
+      "cases": 2,
+      "duration_ms": 11872
+    },
+    "test_normalization_chain_authoring": {
+      "cases": 3,
+      "duration_ms": 29273
+    },
+    "test_normalization_chain_reconcile": {
+      "cases": 1,
+      "duration_ms": 8384
+    },
+    "test_normalization_chain_trace": {
+      "cases": 2,
+      "duration_ms": 3
+    },
+    "test_normalization_knowledge": {
+      "cases": 2,
+      "duration_ms": 1935
+    },
+    "test_normalization_native_chain": {
+      "cases": 3,
+      "duration_ms": 3176
+    },
+    "test_normalization_primitives": {
+      "cases": 3,
+      "duration_ms": 515
+    },
+    "test_orchestration": {
+      "cases": 8,
+      "duration_ms": 330
+    },
+    "test_parser_asset_gateway": {
+      "cases": 7,
+      "duration_ms": 15408
+    },
+    "test_parser_component_research": {
+      "cases": 6,
+      "duration_ms": 7279
+    },
+    "test_parser_graph_kernel": {
+      "cases": 4,
+      "duration_ms": 12
+    },
+    "test_parser_graph_research": {
+      "cases": 4,
+      "duration_ms": 18309
+    },
+    "test_parser_inspection": {
+      "cases": 3,
+      "duration_ms": 7231
+    },
+    "test_parser_owner_plan": {
+      "cases": 7,
+      "duration_ms": 264
+    },
+    "test_parser_research": {
+      "cases": 13,
+      "duration_ms": 12079
+    },
+    "test_parser_searxng": {
+      "cases": 4,
+      "duration_ms": 512
+    },
+    "test_parser_study": {
+      "cases": 6,
+      "duration_ms": 39199
+    },
+    "test_parser_study_http": {
+      "cases": 12,
+      "duration_ms": 47422
+    },
+    "test_pilot": {
+      "cases": 2,
+      "duration_ms": 495
+    },
+    "test_pilot_real": {
+      "cases": 1,
+      "duration_ms": 16316
+    },
+    "test_postgres": {
+      "cases": 67,
+      "duration_ms": 10248
+    },
+    "test_postgres_occurrence_queue": {
+      "cases": 3,
+      "duration_ms": 298
+    },
+    "test_provider_egress_gate": {
+      "cases": 12,
+      "duration_ms": 720
+    },
+    "test_provider_egress_transport": {
+      "cases": 10,
+      "duration_ms": 570
+    },
+    "test_provider_https_transport": {
+      "cases": 5,
+      "duration_ms": 306
+    },
+    "test_reference_retrieval": {
+      "cases": 7,
+      "duration_ms": 3024
+    },
+    "test_research_feedback": {
+      "cases": 3,
+      "duration_ms": 11402
+    },
+    "test_research_feedback_replay": {
+      "cases": 1,
+      "duration_ms": 2148
+    },
+    "test_research_gateway": {
+      "cases": 12,
+      "duration_ms": 20250
+    },
+    "test_research_reconcile": {
+      "cases": 14,
+      "duration_ms": 1262
+    },
+    "test_research_trace": {
+      "cases": 8,
+      "duration_ms": 12165
+    },
+    "test_rules_export": {
+      "cases": 3,
+      "duration_ms": 307
+    },
+    "test_runtime_flow": {
+      "cases": 16,
+      "duration_ms": 3191
+    },
+    "test_runtime_ingress_stand": {
+      "cases": 10,
+      "duration_ms": 12101
+    },
+    "test_runtime_parser_overlay": {
+      "cases": 1,
+      "duration_ms": 12223
+    },
+    "test_runtime_retention": {
+      "cases": 4,
+      "duration_ms": 238
+    },
+    "test_runtime_stand": {
+      "cases": 5,
+      "duration_ms": 7948
+    },
+    "test_runtime_stream": {
+      "cases": 10,
+      "duration_ms": 855
+    },
+    "test_runtime_stream_quarantine": {
+      "cases": 8,
+      "duration_ms": 4872
+    },
+    "test_runtime_stream_recovery": {
+      "cases": 5,
+      "duration_ms": 3442
+    },
+    "test_scheduler": {
+      "cases": 4,
+      "duration_ms": 116
+    },
+    "test_semantic_class": {
+      "cases": 3,
+      "duration_ms": 10994
+    },
+    "test_siem_handoff": {
+      "cases": 8,
+      "duration_ms": 2053
+    },
+    "test_stand_config": {
+      "cases": 9,
+      "duration_ms": 1070
+    },
+    "test_stand_control": {
+      "cases": 6,
+      "duration_ms": 128553
+    },
+    "test_stand_control_temporal": {
+      "cases": 5,
+      "duration_ms": 109843
+    },
+    "test_stand_coordination": {
+      "cases": 4,
+      "duration_ms": 88944
+    },
+    "test_stand_dashboard": {
+      "cases": 6,
+      "duration_ms": 13315
+    },
+    "test_stand_dashboard_launcher": {
+      "cases": 3,
+      "duration_ms": 2077
+    },
+    "test_stand_delivery_horizon": {
+      "cases": 2,
+      "duration_ms": 1516
+    },
+    "test_stand_embedding": {
+      "cases": 5,
+      "duration_ms": 1160
+    },
+    "test_stand_family_controller": {
+      "cases": 5,
+      "duration_ms": 74278
+    },
+    "test_stand_family_evidence": {
+      "cases": 4,
+      "duration_ms": 7178
+    },
+    "test_stand_family_multi": {
+      "cases": 1,
+      "duration_ms": 8570
+    },
+    "test_stand_family_parser": {
+      "cases": 5,
+      "duration_ms": 12880
+    },
+    "test_stand_family_publication": {
+      "cases": 2,
+      "duration_ms": 51912
+    },
+    "test_stand_family_publication_postgres": {
+      "cases": 1,
+      "duration_ms": 29660
+    },
+    "test_stand_family_semantic": {
+      "cases": 3,
+      "duration_ms": 30819
+    },
+    "test_stand_family_successive": {
+      "cases": 1,
+      "duration_ms": 65620
+    },
+    "test_stand_ingress": {
+      "cases": 6,
+      "duration_ms": 5057
+    },
+    "test_stand_k18_http": {
+      "cases": 7,
+      "duration_ms": 64131
+    },
+    "test_stand_k18_plans": {
+      "cases": 2,
+      "duration_ms": 22994
+    },
+    "test_stand_knowledge_postgres": {
+      "cases": 6,
+      "duration_ms": 4457
+    },
+    "test_stand_learning": {
+      "cases": 5,
+      "duration_ms": 12788
+    },
+    "test_stand_learning_activation": {
+      "cases": 3,
+      "duration_ms": 223062
+    },
+    "test_stand_learning_activation_postgres": {
+      "cases": 1,
+      "duration_ms": 117912
+    },
+    "test_stand_learning_execution": {
+      "cases": 3,
+      "duration_ms": 80886
+    },
+    "test_stand_learning_execution_postgres": {
+      "cases": 1,
+      "duration_ms": 111016
+    },
+    "test_stand_learning_observer": {
+      "cases": 2,
+      "duration_ms": 2
+    },
+    "test_stand_learning_supervisor": {
+      "cases": 5,
+      "duration_ms": 90341
+    },
+    "test_stand_learning_supervisor_postgres": {
+      "cases": 1,
+      "duration_ms": 117051
+    },
+    "test_stand_live_detached": {
+      "cases": 3,
+      "duration_ms": 44839
+    },
+    "test_stand_live_family": {
+      "cases": 3,
+      "duration_ms": 3197
+    },
+    "test_stand_live_family_observer": {
+      "cases": 2,
+      "duration_ms": 2421
+    },
+    "test_stand_live_inspect": {
+      "cases": 5,
+      "duration_ms": 1018
+    },
+    "test_stand_live_origin": {
+      "cases": 3,
+      "duration_ms": 5604
+    },
+    "test_stand_live_parser_queue": {
+      "cases": 3,
+      "duration_ms": 3420
+    },
+    "test_stand_live_raw": {
+      "cases": 2,
+      "duration_ms": 1898
+    },
+    "test_stand_live_raw_runner": {
+      "cases": 2,
+      "duration_ms": 14203
+    },
+    "test_stand_live_search": {
+      "cases": 2,
+      "duration_ms": 8945
+    },
+    "test_stand_live_semantic": {
+      "cases": 2,
+      "duration_ms": 1359
+    },
+    "test_stand_live_service": {
+      "cases": 2,
+      "duration_ms": 14680
+    },
+    "test_stand_live_service_ops": {
+      "cases": 3,
+      "duration_ms": 3
+    },
+    "test_stand_observability": {
+      "cases": 4,
+      "duration_ms": 1162
+    },
+    "test_stand_observation_wal": {
+      "cases": 2,
+      "duration_ms": 2615
+    },
+    "test_stand_ops": {
+      "cases": 2,
+      "duration_ms": 17241
+    },
+    "test_stand_ops_metrics": {
+      "cases": 2,
+      "duration_ms": 52
+    },
+    "test_stand_owner_concurrency": {
+      "cases": 5,
+      "duration_ms": 26
+    },
+    "test_stand_parser_round": {
+      "cases": 5,
+      "duration_ms": 43390
+    },
+    "test_stand_parser_round_cli": {
+      "cases": 1,
+      "duration_ms": 15065
+    },
+    "test_stand_parser_round_https": {
+      "cases": 3,
+      "duration_ms": 12200
+    },
+    "test_stand_pg_compose": {
+      "cases": 2,
+      "duration_ms": 2
+    },
+    "test_stand_pilot_dashboard": {
+      "cases": 1,
+      "duration_ms": 1990
+    },
+    "test_stand_research": {
+      "cases": 6,
+      "duration_ms": 21285
+    },
+    "test_stand_retention": {
+      "cases": 1,
+      "duration_ms": 3197
+    },
+    "test_stand_sample_research": {
+      "cases": 4,
+      "duration_ms": 54527
+    },
+    "test_stand_semantic_class": {
+      "cases": 2,
+      "duration_ms": 1769
+    },
+    "test_stand_semantic_class_chain": {
+      "cases": 1,
+      "duration_ms": 728
+    },
+    "test_stand_semantic_class_graph": {
+      "cases": 1,
+      "duration_ms": 5617
+    },
+    "test_stand_temporal_compose": {
+      "cases": 2,
+      "duration_ms": 27
+    },
+    "test_stand_worker": {
+      "cases": 14,
+      "duration_ms": 38408
+    },
+    "test_state": {
+      "cases": 17,
+      "duration_ms": 625
+    },
+    "test_study_live": {
+      "cases": 10,
+      "duration_ms": 2582
+    },
+    "test_study_protocol": {
+      "cases": 9,
+      "duration_ms": 4155
+    },
+    "test_summary_research_tools": {
+      "cases": 2,
+      "duration_ms": 2474
+    },
+    "test_taxonomy_aux_feedback": {
+      "cases": 6,
+      "duration_ms": 28483
+    },
+    "test_temporal_adapter": {
+      "cases": 7,
+      "duration_ms": 6137
+    },
+    "test_tool_rejection": {
+      "cases": 4,
+      "duration_ms": 2968
+    },
+    "test_trace_capacity": {
+      "cases": 2,
+      "duration_ms": 2811
+    },
+    "test_trace_metrics": {
+      "cases": 10,
+      "duration_ms": 797
+    },
+    "test_trace_metrics_scalable": {
+      "cases": 7,
+      "duration_ms": 4160
+    },
+    "test_unknown_transport": {
+      "cases": 5,
+      "duration_ms": 8948
+    }
+  },
+  "source_commit": "406dc0a",
+  "fallback_quantile": "observed 90th percentile completion interval"
+}

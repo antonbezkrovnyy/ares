@@ -56,3 +56,11 @@ class PartitionTests(unittest.TestCase):
         a=cases('alpha',2);b=cases('beta',1);b[0].__class__.__name__='OtherFixture'
         with mock.patch.object(unittest.TestLoader,'discover',return_value=unittest.TestSuite(a+b)),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(acceptance.main(['--pattern','extended.py','--class','OtherFixture','--expect-count','1']),0)
+
+    def test_historical_weight_balancing_and_new_module_fallback(self):
+        rows=cases('alpha',1)+cases('beta',5)+cases('gamma',2)+cases('delta',2)
+        timing={'format':'ares.acceptance.historical-timing/1','fallback_per_case_ms':10,'modules':{'alpha':{'cases':1,'duration_ms':100},'beta':{'cases':5,'duration_ms':5},'gamma':{'cases':1,'duration_ms':20}}}
+        p,shards=acceptance.partition(unittest.TestSuite(rows),2,timing=timing)
+        self.assertIsNotNone(p['timing_digest']);self.assertEqual(sum(r['estimated_ms'] for r in p['shards']),165)
+        self.assertEqual(p['shards'][0]['modules'],['alpha']);self.assertEqual(set(p['shards'][1]['modules']),{'beta','gamma','delta'})
+        self.assertEqual({t.id() for t in rows},{t.id() for s in shards for t in s})

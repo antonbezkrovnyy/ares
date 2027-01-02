@@ -16,7 +16,12 @@ sh scripts/compose-smoke.sh --extras-only
 In the installed app container, the no-execution partition plan is available
 with `python -m ares_core.acceptance --shard-count 10 --plan-only`. Discovery
 is unchanged: whole canonical unittest modules are assigned in descending
-case count to the least populated shard, with stable module/index ties.
+historical measured duration to the least estimated-work shard, with stable
+case-count/module/index ties. The checked-in `tests/acceptance-timing.json`
+records module completion-interval estimates from full hosted run
+53332987294/job 165167641771 (`406dc0a`), not a runtime limit. New cases
+use a conservative observed 90th-percentile fallback (or the module mean
+if higher); without the historical fixture the planner uses case counts.
 Original case order is retained within each shard. Exact duplicate imported-class
 instances (same standard unittest class/method and identical initial state) are
 removed only from the CI partition; ambiguous duplicate IDs fail closed.
