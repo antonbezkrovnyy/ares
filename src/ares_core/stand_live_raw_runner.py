@@ -5,6 +5,7 @@ closed trace receipts, candidate rule and source binding remain durable. A lost
 worker is not redispatched automatically. No default service or external action.
 """
 from copy import deepcopy
+import time
 from datetime import datetime,timezone
 from pathlib import Path
 from uuid import uuid4
@@ -199,9 +200,13 @@ class LiveRawCandidateRunner:
                             def _prepare(self,ctx):
                                 request,aid=super()._prepare(ctx)
                                 if request.deadline>until:raise EngineWait('input.expired')
-                                try:allowed=self.provider.before_intent(request)
-                                except EgressError:raise EngineError('policy.denied') from None
-                                if not allowed['allowed']:raise EngineWait('resource.quota_exhausted')
+                                while True:
+                                    try:allowed=self.provider.before_intent(request)
+                                    except EgressError:raise EngineError('policy.denied') from None
+                                    if allowed['allowed']:break
+                                    # Wait outside the ledger transaction; check exact grant/source/revocation on every wake.
+                                    delay=allowed['retry_after_ms']
+                                    time.sleep(min(1.0,delay/1000) if delay is not None else .25)
                                 return request,aid
                             def _owner_progress(self):return {'candidate_only':True,'independent_controls_available':False,'capture_semantics_verified':False}
                         bridge=Bridge(workflow,material,domain,adm,route,provider,policy=pol,max_input_tokens=b['max_input_tokens'],max_output_tokens=b['max_output_tokens']);engine=AgentEngine(worker,domain,bridge,policy=pol,limits=EngineLimits(max_model_calls=b['model_calls'],max_tool_calls=b['tool_calls'],max_parallel_reads=1,context_results=b['context_results'],context_evidence=b['context_evidence'],max_corrections=b['max_corrections']))

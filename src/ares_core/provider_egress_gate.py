@@ -90,7 +90,9 @@ SCHEMA=(HTTPS_APPROVAL_SCHEMA,
 '''CREATE TABLE IF NOT EXISTS provider_egress_policy(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,file_sha TEXT NOT NULL,revoked INTEGER NOT NULL,PRIMARY KEY(scope,source,operator_id))''',
 '''CREATE TABLE IF NOT EXISTS provider_egress_binding(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,task_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,task_id))''',
 '''CREATE TABLE IF NOT EXISTS provider_egress_handoff(installation TEXT NOT NULL,account_id TEXT NOT NULL,scope TEXT NOT NULL,call_id TEXT NOT NULL,policy_digest TEXT NOT NULL,recorded_at_ms INTEGER NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,call_id))''',
-'''CREATE INDEX IF NOT EXISTS provider_egress_rate ON provider_egress_handoff(installation,account_id,recorded_at_ms)''')
+'''CREATE INDEX IF NOT EXISTS provider_egress_rate ON provider_egress_handoff(installation,account_id,recorded_at_ms)''',
+'''CREATE TABLE IF NOT EXISTS provider_egress_rate_permit(installation TEXT NOT NULL,account_id TEXT NOT NULL,scope TEXT NOT NULL,call_id TEXT NOT NULL,policy_digest TEXT NOT NULL,request_digest TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,PRIMARY KEY(scope,call_id))''',
+'''CREATE INDEX IF NOT EXISTS provider_egress_permit_rate ON provider_egress_rate_permit(installation,account_id,expires_at_ms)''')
 
 class ProviderEgressGate:
     def __init__(self,session,*,source,operator_id,origin_reader,grant_reader,context_reader,clock=clock_ms):
@@ -214,13 +216,21 @@ class ProviderEgressGate:
         for k in ('installation','account_id','case_id','task_id','call_id','operation_id'):validate_id(d[k])
         _money(d['estimated_max_cost'])
         return d
-    def _rate(self,db,p,plan,account,now):
+    def _rate(self,db,p,plan,account,now,*,exclude_call=None):
         last=db.execute('SELECT max(recorded_at_ms) FROM provider_egress_handoff WHERE installation=? AND account_id=?',(self.installation,p['account_id'])).fetchone()[0]
         need((last or 0)==account['highwater_ms'] and now>=account['highwater_ms'],'clock_regression')
         rows=db.execute('SELECT * FROM provider_egress_handoff WHERE installation=? AND account_id=? AND recorded_at_ms>? ORDER BY recorded_at_ms',(self.installation,p['account_id'],now-60000)).fetchall()
         stamps=[self._receipt(r)['recorded_at_ms'] for r in rows]
-        if len(stamps)>=plan.requests_per_minute:return max(1,stamps[0]+60000-now)
+        releases=[stamp+60000 for stamp in stamps]
+        permits=db.execute('SELECT scope,call_id,expires_at_ms FROM provider_egress_rate_permit WHERE installation=? AND account_id=? AND expires_at_ms>?',(self.installation,p['account_id'],now)).fetchall()
+        releases.extend(row['expires_at_ms'] for row in permits if (row['scope'],row['call_id'])!=(self.key[0],exclude_call))
+        if len(releases)>=plan.requests_per_minute:return max(1,sorted(releases)[len(releases)-plan.requests_per_minute]-now)
         return 0
+    def _permit(self,db,p,d,r,now):
+        row=db.execute('SELECT * FROM provider_egress_rate_permit WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone()
+        if row is not None:
+            need(row['installation']==self.installation and row['account_id']==p['account_id'] and row['policy_digest']==d and row['request_digest']==content_digest(_wire(r)) and row['expires_at_ms']==_deadline_ms(r.deadline) and now<row['expires_at_ms'],'rate_permit_binding')
+        return row
     def _budget(self,db,p,d,r):
         c,total=_money(p['max_cost']);_,cost=_money(r.estimated_max_cost);calls=1;ti=r.estimated_input_tokens;to=r.estimated_output_tokens
         for row in db.execute('SELECT * FROM provider_egress_handoff WHERE installation=? AND account_id=? AND scope=? AND policy_digest=?',(self.installation,p['account_id'],self.key[0],d)):
@@ -238,16 +248,20 @@ class ProviderEgressGate:
         return n
     @_closed
     def before_intent(self,r):
-        """Advisory shared rate decision BEFORE F04 reserve. Never sleep or dispatch."""
+        """Reserve one durable RPM permit for live raw, advisory for legacy. Never sleep or dispatch."""
         self.session.authorize('egress.preflight')
         with self.session.atomic() as db:
             p,plan,d,b,a,now=self._request(db,r);self._budget(db,p,d,r)
             if db.execute('SELECT 1 FROM provider_egress_handoff WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone():raise EgressError('egress.duplicate_handoff')
-            delay=self._rate(db,p,plan,a,now)
+            raw=p['classification']==LIVE_RAW
+            db.execute('DELETE FROM provider_egress_rate_permit WHERE installation=? AND account_id=? AND expires_at_ms<=?',(self.installation,p['account_id'],now))
+            permit=self._permit(db,p,d,r,now) if raw else None
+            delay=self._rate(db,p,plan,a,now,exclude_call=r.call_id if permit is not None else None)
             if delay:
-                need(now+delay<min(_deadline_ms(r.deadline),b['expires_at_ms'],p['expires_at_ms']),'rate_deadline')
+                if not raw:need(now+delay<min(_deadline_ms(r.deadline),b['expires_at_ms'],p['expires_at_ms']),'rate_deadline')
                 return {'allowed':False,'reason':'egress.rate_deferred','retry_after_ms':delay,'rate_scope':RATE_SCOPE}
             if self._slots(db,p)>=self._slot_limit(db,p,plan):return {'allowed':False,'reason':'egress.concurrent_deferred','retry_after_ms':None,'rate_scope':RATE_SCOPE}
+            if raw and permit is None:db.execute('INSERT INTO provider_egress_rate_permit VALUES(?,?,?,?,?,?,?)',(self.installation,p['account_id'],self.key[0],r.call_id,d,content_digest(_wire(r)),_deadline_ms(r.deadline)))
             return {'allowed':True,'reason':None,'retry_after_ms':0,'rate_scope':RATE_SCOPE}
     def _dispatch_row(self,db,r,p,now):
         f=db.execute('SELECT * FROM f04_call WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone()
@@ -269,9 +283,12 @@ class ProviderEgressGate:
             need(not db.execute('SELECT 1 FROM provider_egress_handoff WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).fetchone(),'duplicate_handoff')
             self._dispatch_row(db,r,p,now)
             need(self._slots(db,p)<=self._slot_limit(db,p,plan),'account_concurrency')
-            need(self._rate(db,p,plan,a,now)==0,'rate_denied');self._budget(db,p,d,r)
+            raw=p['classification']==LIVE_RAW
+            if raw:need(self._permit(db,p,d,r,now) is not None,'rate_permit_missing')
+            need(self._rate(db,p,plan,a,now,exclude_call=r.call_id if raw else None)==0,'rate_denied');self._budget(db,p,d,r)
             h={'format':RECEIPT,'installation':self.installation,'account_id':p['account_id'],'scope':self.scope,'source':self.identity['source'],'case_id':b['case_id'],'task_id':r.task_ref['id'],'call_id':r.call_id,'operation_id':r.operation_id,'policy_digest':d,'binding_digest':content_digest(b),'payload_digest':payload_digest,'recorded_at_ms':now,'estimated_input_tokens':r.estimated_input_tokens,'estimated_output_tokens':r.estimated_output_tokens,'estimated_max_cost':r.estimated_max_cost}
             digest=content_digest(h);db.execute('INSERT INTO provider_egress_handoff VALUES(?,?,?,?,?,?,?,?)',(self.installation,p['account_id'],self.key[0],r.call_id,d,now,scope_key(h),digest))
+            if raw:need(db.execute('DELETE FROM provider_egress_rate_permit WHERE scope=? AND call_id=?',(self.key[0],r.call_id)).rowcount==1,'rate_permit_missing')
             db.execute('UPDATE provider_egress_account SET highwater_ms=? WHERE installation=? AND account_id=?',(now,self.installation,p['account_id']))
         return {'receipt_digest':digest,'possible_handoff':True,'rate_scope':RATE_SCOPE,'call_id':r.call_id}
     @_closed

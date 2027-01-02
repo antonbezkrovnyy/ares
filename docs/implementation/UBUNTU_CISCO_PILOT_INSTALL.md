@@ -2,11 +2,12 @@
 
 This release installer starts the persistent pilot using the same tested control-profile
 runbook: Vector V2 disk buffer, native parser baseline, private NATS/JetStream,
-K01 PostgreSQL, Temporal control and the authenticated dashboard. It does **not**
-load Cisco corpus files, send sample traffic, run a study, dispatch an external model,
-generate new live parser rules or configure provider keys. Controlled Cisco studies
-are independent opt-in workflows; this installer does not claim that arbitrary
-live unknown events automatically learn via NeuralDeep.
+K01 PostgreSQL, Temporal control and the authenticated dashboard. It never loads
+Cisco corpus files, sends sample traffic or launches a study. The optional
+`--approve-live-neuraldeep` mode starts independent live Parser Agents over the
+standing owner-authorized input, with provisional lexical rules hot-loaded into
+Rust. This pilot does not claim independently validated capture semantics or
+complete normalization and taxonomy for newly learned formats.
 
 From a **fresh** Ubuntu 24.04 x86_64 VPS, get the installer from a specific reviewed
 GitHub release (replace both placeholders with the release's actual tag and full
@@ -42,7 +43,7 @@ raw input, is not encrypted, and is not guaranteed lossless. The explicit delive
 horizon approval allows completed unexported events to retire. Read
 [STAND_VECTOR_DISK.md](STAND_VECTOR_DISK.md) and
 [STAND_CONTROL_PILOT_RUNBOOK.md](STAND_CONTROL_PILOT_RUNBOOK.md) before sending
-authorized non-sensitive test data. No customer data or credentials in the pilot.
+authorized test data. Never put secrets into sample records; for real logs, use only a source you are authorized to process.
 
 ## Direct access
 
@@ -80,7 +81,29 @@ dashboard URL containing the bearer fragment: treat that URL as a password, and
 copy its fragment to the reported HTTPS URL; do not share or paste it into logs.
 NATS, database, Temporal and ingestion backend ports stay private.
 
-No automatic provider configuration: the standard control profile reports
-provider unconfigured. NeuralDeep credentials must be stored through the separate,
-explicit, private owner-approved research workflow, not shell history, installer
-arguments, or environment. Nothing here authorizes external transmission.
+## Enable live parser learning
+
+Add `--approve-live-neuraldeep` to the fresh-host command. The installer will
+prompt for the NeuralDeep API key without echo and save it under the private
+local installation. Never paste the API key into the command line. It starts
+the separate live-parser service, not an automatic corpus sender.
+
+Default owner-approved task budget: Qwen model `qwen4-unlim-xl`, 12 concurrent
+workers, shared 120 requests/minute, 138k context and 16,384 completion tokens,
+120 model/240 tool calls per task, 3,600s task deadline, 900s request timeout.
+The local queue defaults to the pilot's 100 retained-source observation capacity,
+not a provider limit; change `--live-max-jobs` for the evaluation as appropriate.
+Other explicit controls are `--live-parallel`, `--live-task-deadline`,
+`--live-model-timeout`, `--live-model-calls`, `--live-tool-calls` and
+`--live-until-epoch`. The standing approval lasts until revoked or the chosen
+expiry; the default represents no practical time cap within the wire schema.
+Raw retention is bounded by the chosen task deadline and runtime pressure.
+
+A public TCP/UDP listener accepts unauthenticated traffic from anyone. When
+combined with live learning, incoming messages are eligible for the approved
+NeuralDeep route, so the owner accepts that risk; do not expose this service
+unintentionally. The dashboard distinguishes queue claims, actual provider
+accounting, candidates, provisional publication and parser-only matches.
+
+See [STAND_LIVE_RAW.md](STAND_LIVE_RAW.md) for what has actually been verified.
+Without the explicit live flag the control profile remains provider-unconfigured.

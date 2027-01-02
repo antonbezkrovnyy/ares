@@ -2,6 +2,9 @@
 Tests use an authored synthetic live-test value, not any real customer data.
 """
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from ares_core.state import SQLiteStateStore
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -29,6 +32,7 @@ class LiveRawCategoryTests(TestCase):
         with self.assertRaises(Exception):ResearchMaterial(f.path.parent/'raw-should-not-exist.db',f.scope,clock=f.clock,live_source=self.material_source)
         self.assertFalse((f.path.parent/'raw-should-not-exist.db').exists())
         f.material=self.enterContext(ResearchMaterial(':memory:',f.scope,clock=f.clock,live_source=self.material_source))
+        f.policy['plan']['requests_per_minute']=120
         f.policy.update(endpoint='https://api.neuraldeep.ru/v1/chat/completions',model='qwen4-unlim-xl',classification=CATEGORY,raw_source=raw,raw_teaching_authorized=True)
         with self.assertRaises(EgressError):f.gate.install(*wire({**f.policy,'raw_teaching_authorized':False}),authorize=True)
         with self.assertRaises(EgressError):f.gate.install(*wire({**f.policy,'endpoint':'https://example.invalid/v1/chat/completions'}),authorize=True)
@@ -68,6 +72,37 @@ class LiveRawCategoryTests(TestCase):
             result=f.gw.invoke(r,admission_id=a['admission_id']);self.assertEqual(result['state'],'settled');self.assertEqual(f.gw.invoke(r,admission_id=a['admission_id']),result)
         c.request.assert_called_once();self.assertEqual(f.gate.status()['possible_handoffs'],1);self.assertNotIn(raw,str(result));self.assertNotIn(raw.encode(),f.path.read_bytes());self.assertNotIn(raw.encode(),(Path(str(f.path)+'-wal')).read_bytes() if Path(str(f.path)+'-wal').exists() else b'')
         f.material.revoke_task(r.task_ref['id']);self.assertFalse(f.provider.access(r).allowed)
+    def test_119_account_receipts_two_workers_reserve_only_one_then_convert(self):
+        f=self.f;a,r,b,_,_=self.task();a2,r2,b2,_,_=self.task()
+        # Seed explicitly authored historical account receipts (different scope),
+        # not actual provider traffic. Every row passes existing receipt integrity.
+        scope={**f.scope,'tenant_id':uid()}
+        with f.session.atomic() as db:
+            for i in range(119):
+                stamp=f.ms()-59000 if i==0 else f.ms()
+                h={'format':'ares.provider.egress.possible-handoff/1','installation':f.scope['installation_id'],'account_id':f.account,'scope':scope,'source':'synthetic.history','case_id':uid(),'task_id':uid(),'call_id':uid(),'operation_id':uid(),'policy_digest':'1'*64,'binding_digest':'2'*64,'payload_digest':'3'*64,'recorded_at_ms':stamp,'estimated_input_tokens':1,'estimated_output_tokens':1,'estimated_max_cost':money()}
+                db.execute('INSERT INTO provider_egress_handoff VALUES(?,?,?,?,?,?,?,?)',(h['installation'],h['account_id'],canonical_json(scope).decode(),h['call_id'],h['policy_digest'],stamp,canonical_json(h).decode(),content_digest(h)))
+            db.execute('UPDATE provider_egress_account SET highwater_ms=?',(f.ms(),))
+        barrier=Barrier(2)
+        def reserve(req):
+            with SQLiteStateStore(f.path,existing=True) as db:
+                g=f.open_gate(db.session(f.scope,f.operator,roles=('owner',)));g.context_reader=f.gate.context_reader
+                barrier.wait(timeout=5);return g.before_intent(req)
+        with ThreadPoolExecutor(2) as pool:out=list(pool.map(reserve,(r,r2)))
+        self.assertEqual(sum(d['allowed'] for d in out),1)
+        win=0 if out[0]['allowed'] else 1;winner,loser=(r,r2) if win==0 else (r2,r);wa,la=(a,a2) if win==0 else (a2,a)
+        self.assertEqual(out[1-win]['reason'],'egress.rate_deferred');self.assertEqual(out[1-win]['retry_after_ms'],1000)
+        self.assertIsNone(f.gw.get(loser.call_id));self.assertTrue(f.gate.before_intent(winner)['allowed'])
+        f.dispatch(wa,winner);receipt=f.gate.record_handoff(winner,'a'*64);self.assertTrue(receipt['possible_handoff']);f.complete(winner)
+        self.assertFalse(f.gate.before_intent(loser)['allowed']);self.assertIsNone(f.gw.get(loser.call_id))
+        f.clock.tick(1);self.assertTrue(f.gate.before_intent(loser)['allowed']);f.dispatch(la,loser);f.gate.record_handoff(loser,'b'*64);f.complete(loser)
+        with f.session.atomic() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_rate_permit').fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM f04_call WHERE state='settled'").fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff WHERE recorded_at_ms>?',(f.ms()-60000,)).fetchone()[0],120)
+        self.assertEqual(f.gate.status()['possible_handoffs'],121)
+        with self.assertRaisesRegex(EgressError,'duplicate_handoff'):f.gate.record_handoff(winner,'a'*64)
+
     def test_memory_only_domain_explicit_raw_material(self):
         f=self.f;d=material(b'fixture-private-domain-seed')['asa-106023-numbered-hostless']
         with self.assertRaises(Exception):ParserResearchDomain(f.scope,source=f.source,rule_id='test.live',training=d['training'],controls=d['controls'],store_path=f.path.parent/'raw-domain.db',live_raw_source=self.material_source)

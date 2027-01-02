@@ -220,4 +220,8 @@ if ((https)); then
     printf 'Copy the private fragment from the following owner-local dashboard URL.\n'
 fi
 pilot url "$D" "${flags[@]}"
-printf 'Vector TCP/UDP: %s:%s. No logs sent, no corpus loaded, no model dispatched.\n' "$listen" "$port"
+if ((live)); then
+    printf 'Vector TCP/UDP: %s:%s. Live Parser learning enabled; no automatic corpus feed. Parser-only provisional output is not normalized output.\n' "$listen" "$port"
+else
+    printf 'Vector TCP/UDP: %s:%s. No logs sent, no corpus loaded, no model dispatched.\n' "$listen" "$port"
+fi
