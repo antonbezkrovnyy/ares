@@ -1,0 +1,25 @@
+# Disposable test network; actual PostgreSQL and native Rust from Dockerfile.
+# Supply fresh synthetic test password. The acceptance runner refuses skips.
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: ares
+      POSTGRES_USER: ares
+      POSTGRES_PASSWORD: '${ARES_PG_OCCURRENCE_TEST_PASSWORD:?Disposable synthetic test password required}'
+    healthcheck:
+      test: [CMD,pg_isready,'-h','127.0.0.1','-U',ares,'-d',ares]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+    networks: [test]
+  test:
+    build: {context: .,dockerfile: Dockerfile}
+    environment:
+      ARES_TEST_POSTGRES_DSN: 'postgresql://ares:${ARES_PG_OCCURRENCE_TEST_PASSWORD:?}@postgres:5432/ares'
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: [python,-m,ares_core.acceptance,--pattern,'test_postgres_occurrence*.py']
+    networks: [test]
+networks:
+  test: {internal: true}

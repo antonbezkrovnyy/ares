@@ -1,0 +1,86 @@
+# P2 opt-in private PG metadata control. NOT an automatic live-worker cutover.
+# Existing live-parser/stand-control/existing SQLite research owners must STOP.
+x-private: &private
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+  networks: [pg-control]
+  restart: 'no'
+  logging: {driver: local,options: {max-size: '4m',max-file: '2'}}
+services:
+  pg-control-db:
+    profiles: [pg-control]
+    image: '${ARES_PG_CONTROL_IMAGE:?Explicit pinned PostgreSQL image}'
+    environment:
+      POSTGRES_DB: ares_control
+      POSTGRES_USER: ares_control_admin
+      POSTGRES_PASSWORD_FILE: /run/pg-control/admin
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256'
+    command: [postgres,'-c','password_encryption=scram-sha-256','-c','log_statement=none','-c','log_min_error_statement=panic','-c','log_error_verbosity=terse']
+    volumes:
+      - pg-control-data:/var/lib/postgresql/data
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/admin'
+        target: /run/pg-control/admin
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD,pg_isready,'-h','127.0.0.1','-U',ares_control_admin,'-d',ares_control]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [pg-control]
+    restart: unless-stopped
+    logging: {driver: none}
+  pg-control-setup:
+    <<: *private
+    profiles: [pg-control]
+    entrypoint: [python,-m,ares_core.stand_pg_occurrence_compose,setup]
+    volumes:
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/admin'
+        target: /run/pg-control/admin
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/migrate'
+        target: /run/pg-control/migrate
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+        target: /run/pg-control/app
+        read_only: true
+        bind: {create_host_path: false}
+  pg-control-bind:
+    <<: *private
+    profiles: [pg-control]
+    entrypoint: [python,-m,ares_core.stand_pg_occurrence_compose,bind]
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+        target: /run/pg-control/app
+        read_only: true
+        bind: {create_host_path: false}
+  pg-control-scan:
+    <<: *private
+    profiles: [pg-control]
+    entrypoint: [python,-m,ares_core.stand_pg_occurrence_compose]
+    command: [run,--poll-seconds,'2']
+    volumes:
+      - runtime-state:/var/lib/ares:ro
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+        target: /run/pg-control/app
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  pg-control: {internal: true}
+volumes:
+  pg-control-data:

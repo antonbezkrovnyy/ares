@@ -331,6 +331,7 @@ class RuntimeStand:
         self._lock_fd=_lock(self.root)
         self._stack=ExitStack()
         try:
+            _need(not os.path.lexists(self.root/"postgres-control.json"),"stand.postgres_control_bound")
             config=_read_json(self.root/CONFIG,32*1024,private=True)
             self.scope,self.source,self.operator_id,self.policy,self.runtime_sha256=_decode_config(config)
             self.format=config['format']

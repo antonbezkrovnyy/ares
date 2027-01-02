@@ -19,6 +19,7 @@ from .stand_parser_round import _preview
 
 class DetachedRawStand:
     def __init__(self,root,*,runtime_binary,previous_pin):
+        need(not os.path.lexists(Path(root)/"postgres-control.json"),'postgres_control_bound')
         self.ingress=RuntimeIngressStand.open(root,runtime_binary=runtime_binary,busy_timeout_seconds=10);self.store=None
         try:
             self.root=self.ingress.root;self.scope=self.ingress.scope;self.source=self.ingress.source;self.operator_id=self.ingress.operator_id;self.runtime=self.ingress.runtime;self.flow=self.ingress.flow;self.bundles=self.ingress.bundles;self.previous_pin=deepcopy(previous_pin)
@@ -27,6 +28,7 @@ class DetachedRawStand:
     def _binary_token(self):
         st=self.runtime.binary.stat();return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
     def assert_identity(self):
+        need(not os.path.lexists(self.root/"postgres-control.json"),'postgres_control_bound')
         self.ingress._assert_identity();need(self._binary_token()==self.binary_token and _file_token(self.root/'state.db',writable=True)==self.state_token and self.ingress.active_pin()==self.previous_pin['baseline_pin'],'detached_raw_identity')
         for suffix in ('-wal','-shm','-journal'):
             path=self.root/('state.db'+suffix)
