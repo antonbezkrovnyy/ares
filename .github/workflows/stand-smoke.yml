@@ -380,7 +380,27 @@ jobs:
           trap '"${compose[@]}" down -v --remove-orphans' EXIT
           "${compose[@]}" build test
           "${compose[@]}" up -d --wait postgres
-          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_postgres_live_embedding.py test_postgres_live_search_policy.py test_stand_pg_results.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
+          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_postgres_live_embedding.py test_postgres_live_search_policy.py test_postgres_live_semantic_runner.py test_stand_pg_results.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
             "${compose[@]}" run --rm --no-deps test python -m ares_core.acceptance --pattern "$pattern"
           done
           "${compose[@]}" run --rm --no-deps -e PYTHONPATH=/opt/ares/tests test python -m unittest -v test_stand_live_chain.LiveFullChainTests.test_actual_complete_chain_restart_no_redispatch
+
+  fresh-postgres-pilot:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-pg-installed-ci"
+          cd "$RUNNER_TEMP/ares-pg-installed-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual pinned Vector, native Rust, PostgreSQL and fake local TLS parser worker
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-pg-installed-ci
+        run: python3 scripts/stand-pg-control-ci.py

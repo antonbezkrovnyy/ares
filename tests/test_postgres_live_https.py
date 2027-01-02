@@ -15,13 +15,18 @@ DSN=os.environ.get('ARES_TEST_POSTGRES_DSN')
 
 @unittest.skipUnless(DSN and runtime_binary(),'actual PostgreSQL and Rust required')
 class PGLiveHTTPSTests(unittest.TestCase):
-    def peer(self,raw,model,src,posts,*,max_output,search=False):
+    def peer(self,raw,model,src,posts,*,max_output,search=False,semantic=False,chat_key="pg-fixture-key"):
         def factory(host,port,**kw):
             self.assertEqual(host,'api.neuraldeep.ru');self.assertEqual(kw['context'].verify_mode,ssl.CERT_REQUIRED);c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
             def send(method,path,body,headers):
-                self.assertEqual((method,path),('POST','/v1/chat/completions'));payload=load_json(body);self.assertEqual(headers['Authorization'],'Bearer pg-fixture-key');self.assertEqual(payload['max_tokens'],max_output);self.assertIn('LIVE LEXICAL CANDIDATE ONLY',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];posts.append(v['task_id'])
+                self.assertEqual((method,path),('POST','/v1/chat/completions'));payload=load_json(body);self.assertEqual(headers['Authorization'],'Bearer '+chat_key);self.assertEqual(payload['max_tokens'],max_output);self.assertIn('LIVE LEXICAL CANDIDATE ONLY',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];posts.append(v['task_id'])
                 if not h:
-                    self.assertNotIn(raw.encode(),body);decision={'action':'tool','tool_id':'parser.web_search','args':{'topic':'generic-syslog'}} if search else {'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
+                    self.assertNotIn(raw.encode(),body)
+                    if semantic:
+                        self.assertTrue(v['owner_progress']['semantic_search_available']);decision={'action':'tool','tool_id':'parser.search','args':{'mode':'semantic'}}
+                    else:decision={'action':'tool','tool_id':'parser.web_search','args':{'topic':'generic-syslog'}} if search else {'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
+                elif h[-1]['tool_id']=='parser.search':
+                    self.assertTrue(semantic);self.assertEqual(h[-1]['observation']['data']['slots'],[6]);decision={'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
                 elif h[-1]['tool_id']=='parser.web_search':
                     self.assertEqual(h[-1]['observation']['material']['classification'],'untrusted_public_search_result');self.assertIn('untrusted',h[-1]['observation']['material']['instruction']);decision={'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
                 elif h[-1]['tool_id']=='parser.probe':

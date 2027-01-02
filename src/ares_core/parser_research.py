@@ -579,7 +579,7 @@ class ParserResearchDomain:
             reason = args["reason"]
             basis = self._get(tid, "signal", reason, optional=True)
             if reason == "missing_sample" and (not self._training or {r["category"] for r in self._controls} != set(CATEGORIES)):
-                basis = self._inputs[1 if self._training else 0]
+                basis = self._inputs[1 if self._training and len(self._inputs)>1 else 0]
             ensure(basis is not None, "parser.unsupported_signal")
             kind = {"missing_sample": "evidence_request", "ambiguous": "ambiguity", "capture_gap": "capture_review",
                     "unsupported_codec": "format_review"}[reason]

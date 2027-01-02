@@ -21,6 +21,10 @@ DSN=os.environ.get('ARES_TEST_POSTGRES_DSN')
 @unittest.skipUnless(DSN and runtime_binary(),'actual PostgreSQL and Rust required')
 class PublicationPostgres(unittest.TestCase):
     def test_actual_stage_publish_cache_and_known_preview(self):
+        self._actual_review(disagree=False)
+    def test_actual_independent_reviewer_disagreement_is_not_promotion(self):
+        self._actual_review(disagree=True)
+    def _actual_review(self,disagree):
         f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp()
         configure(f.root,f.store,**f.kw)
         self.raw=canonical_json({'kind':'pg-live-wire','sensor':'isolated-private-sample','reading':17}).decode();raw=self.raw;model='qwen4-unlim-xl';src=f.f.policy['source'];posts=[]
@@ -90,11 +94,36 @@ class PublicationPostgres(unittest.TestCase):
             evidence=db.execute('SELECT body FROM p4_observed_evidence ORDER BY observation').fetchall();self.assertEqual(len(evidence),3)
             self.assertTrue(all(load_json(x[0])['expected_capture_semantics'] is None for x in evidence));self.assertNotIn('independent-later-value',str(evidence));self.assertNotIn('isolated-private-sample',str(evidence));self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],5)
         self.assertEqual(f.local_business_counts(),(0,0,0,0))
+        from ares_core.postgres_independent_review import approve_route,run_review,POLICY as REVIEW_POLICY
+        from ares_core.contracts import content_digest,digest_bytes
+        _,_,_,ep,ha,approval=current_route(f.root,f.store)
+        plan={'format':REVIEW_POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,'parent_policy_digest':content_digest(ep),'parent_https_digest':approval,'expires_at_epoch':expiry,'independent_raw_review_authorized':True};body=canonical_json(plan)
+        with self.assertRaises((ValueError,StateError)):approve_route(f.root,f.store,body,digest_bytes(body),authorize=False)
+        apr=approve_route(f.root,f.store,body,digest_bytes(body),authorize=True);review_posts=[]
+        def reviewer_peer(host,port,**kw):
+            c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
+            def send(method,path,body,headers):
+                self.assertEqual(headers['Authorization'],'Bearer pg-fixture-key');self.assertNotIn(b'isolated-private-sample',body);self.assertNotIn(receipt['task_id'].encode(),body);self.assertNotIn(receipt['candidate_digest'].encode(),body);payload=load_json(body);self.assertIn('INDEPENDENT REVIEW',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];review_posts.append(v['task_id'])
+                if not h:self.assertNotIn(b'independent-later-value',body);decision={'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
+                elif h[-1]['tool_id']=='parser.probe':
+                    sample=h[-1]['observation']['material']['sample'];self.assertEqual(sample.encode(),changed);observed=json.loads(sample);native={'format':'ares.parser/1.0.0','id':'ignored','source':src,'version':'1.0.0','capture_schema':'1.0.0','codec':'json-object','max_bytes':4096,'discriminators':{'kind':observed['kind']},'captures':[{'name':('device' if disagree and k=='sensor' else k),'key':k,'required':True} for k in ('sensor','reading')]};decision={'action':'propose','tool_id':'parser.draft','args':{'slot':0},'rule':_script_rule(native,{'view':{'domain':'parser'}})}
+                elif h[-1]['tool_id']=='parser.draft':decision={'action':'tool','tool_id':'parser.run','args':{'target':'draft','slot':0,'sample':0}}
+                else:self.assertEqual(h[-1]['tool_id'],'parser.run');decision={'action':'finish','slot':0}
+                response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
+            c.request.side_effect=send;return c
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=reviewer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+            review_result=run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True)
+        self.assertEqual(review_result['state'],'reviewed',review_result);self.assertEqual(review_result['verdict'],'disagree' if disagree else 'agree',review_result);self.assertFalse(review_result['capture_semantics_verified']);self.assertFalse(review_result['normalization_authority']);self.assertEqual(review_posts,[task['task_id']]*4);self.assertEqual(q.session.get_task(task['task_id'])['state'],'SUCCEEDED')
+        self.assertEqual(run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True),review_result)
+        with q.session._native_occurrence_atomic() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],9)
+            self.assertNotIn('independent-later-value',str(db.execute('SELECT * FROM p4_review_execution').fetchall()))
+        stats=independent.status();self.assertEqual(stats['reviewer_tasks_started'],1);self.assertEqual(stats['reviewer_model_verdicts'],{'disagree' if disagree else 'agree':1});self.assertEqual(stats['independently_verified_semantics'],0)
         with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:
             _,_,q2=verify_binding(f.root,reopened)
             self.assertEqual(PostgreSQLLexicalCandidates(q2).get(claim['observation'])['receipt'],receipt)
             self.assertEqual(PostgreSQLProvisionalPublisher(q2).export(f.root,authorize=True),exported)
-            self.assertEqual(PostgreSQLIndependentEvidence(q2).get(claim['observation']),seed);self.assertEqual(PostgreSQLIndependentEvidence(q2).status(),stats);self.assertEqual(PostgreSQLIndependentEvidence(q2).request(receipt['task_id']),(review_task,task))
+            self.assertEqual(PostgreSQLIndependentEvidence(q2).get(claim['observation']),seed);self.assertEqual(PostgreSQLIndependentEvidence(q2).status(),stats);self.assertEqual(PostgreSQLIndependentEvidence(q2).request(receipt['task_id'])[0],review_task);self.assertEqual(PostgreSQLIndependentEvidence(q2).request(receipt['task_id'])[1]['state'],'SUCCEEDED')
 
     def test_clean_cancel_releases_queue_but_unknown_claim_does_not(self):
         from ares_core.postgres_live_material import prepare_live_lexical

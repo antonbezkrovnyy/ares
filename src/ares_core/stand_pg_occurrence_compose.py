@@ -30,7 +30,7 @@ INSERTS=('f02_history','f02_operations','f02_inbox','f02_outbox','f02_edges',
          'provider_egress_account','provider_egress_policy','provider_egress_binding','provider_egress_handoff',
          'provider_egress_rate_permit','provider_https_approval','provider_downstream_https_approval',
          'p3_candidate','p3_overlay','p3_overlay_head','p3_publication','p3_export',
-         'k08_grant_v1','p4_embedding_policy','pg_live_search_policy','p4_review_seed','p4_observed_evidence','p4_review_request')
+         'k08_grant_v1','p4_embedding_policy','pg_live_search_policy','p4_review_seed','p4_observed_evidence','p4_review_request','p4_review_route','p4_review_execution')
 UPDATES={'f02_outbox':('published',),'f04_admission':('state',),'f04_route':('revision','body'),
          'f04_limit':('revision','body'),'f04_call':('state','reason','result'),
          'f04_projection':('body',),'temporal_tick':('state',),'k06_cursors':('seq',),
@@ -38,7 +38,7 @@ UPDATES={'f02_outbox':('published',),'f04_admission':('state',),'f04_route':('re
          'p1_job':('state','revision','body','digest','lease_until'),'p2_ingress_cursor':('sequence',),
          'provider_egress_account':('highwater_ms',),'provider_egress_policy':('revoked',),
          'p3_overlay_head':('generation','overlay_id','digest'),'p3_export':('state',),
-         'k08_grant_v1':('active','opened','receipt','receipt_digest'),'pg_live_search_policy':('revoked',)}
+         'k08_grant_v1':('active','opened','receipt','receipt_digest'),'pg_live_search_policy':('revoked',),'p4_review_route':('revoked',),'p4_review_execution':('state','body','digest')}
 DELETES=('f02_edges','provider_egress_rate_permit')
 TABLES=('f02_migrations',*INSERTS)
 SEQUENCE='f02_outbox_ordinal_seq'
