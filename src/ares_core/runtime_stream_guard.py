@@ -5,6 +5,7 @@ previous supported stand launchers; the SQLite binding independently fences
 every new RuntimeFlow evaluator. No implicit downgrade/unquarantine.
 """
 from __future__ import annotations
+from uuid import uuid4
 from .contracts import canonical_json,content_digest,load_json,validate_id,validate_scope
 from .domains.rules import token
 from .runtime_stream import StreamPolicy
@@ -124,14 +125,17 @@ def quarantine(db,sb,source):
     r=_read(db,'runtime_stream_quarantine',sb,source)
     if r is None:return None
     d,h=r
-    need(type(d) is dict and set(d)=={'format','scope','source','stream_id','binary_sha256','pin',
-        'observation_id','attempt','reason','created_at_epoch','mode_digest'} and d['format']==QUARANTINE
+    legacy_fields={'format','scope','source','stream_id','binary_sha256','pin',
+        'observation_id','attempt','reason','created_at_epoch','mode_digest'}
+    need(type(d) is dict and set(d) in (legacy_fields,legacy_fields|{'incident_id'}) and d['format']==QUARANTINE
         and digest(d['binary_sha256']) and digest(d['mode_digest']) and d['reason']=='runtime.stream_protocol'
         and type(d['attempt']) is int and d['attempt']>=1 and type(d['created_at_epoch']) is int
         and type(d['pin']) is dict and d['pin'].get('scope')==d['scope'] and d['pin'].get('source_id')==source
         and digest(d['pin'].get('bundle_id')) and digest(d['pin'].get('artifact_digest')),
         'runtime.stream_quarantine_integrity')
-    try:validate_id(d['stream_id']);validate_id(d['observation_id'])
+    try:
+        validate_id(d['stream_id']);validate_id(d['observation_id'])
+        if 'incident_id' in d:validate_id(d['incident_id'])
     except ValueError:raise StreamGuardError('runtime.stream_quarantine_integrity') from None
     m=mode(db,sb,source)
     need(m is not None and m[1]==d['mode_digest'] and m[0]['policy']['runtime_sha256']==d['binary_sha256'],
@@ -150,7 +154,7 @@ def record(flow,marker,row,pin):
     d={'format':QUARANTINE,'scope':load_json(sb),'source':source,'stream_id':flow.research_stream_id,
        'binary_sha256':marker['policy']['runtime_sha256'],'pin':pin,'observation_id':row['id'],
        'attempt':row['active_attempt'],'reason':'runtime.stream_protocol','created_at_epoch':flow._now(),
-       'mode_digest':m[1]}
+       'mode_digest':m[1],'incident_id':str(uuid4())}
     flow.db.execute('INSERT INTO runtime_stream_quarantine VALUES(?,?,?,?)',
                     (sb,source,canonical_json(d),content_digest(d)))
 

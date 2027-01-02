@@ -115,11 +115,11 @@ class RuntimeIngressStand:
         result=self.runtime.evaluate(artifact,[{"scope":scope,"source":source,"observation_id":observation_id,"raw":raw}])[0]
         _verify_event_artifact(result,artifact)
         return result
-    def ingest_bytes(self,upload_id,position,raw,*,delivery_time_ms=None):
+    def ingest_bytes(self,upload_id,position,raw,*,delivery_time_ms=None,live_context=None):
         self._assert_identity()
         _need((self.format==HORIZON_FORMAT)==(delivery_time_ms is not None),"delivery.v2_required")
         _need(self.active_pin() is not None,"stand.source_not_bootstrapped")
-        return self.flow.ingest_bytes(self.scope,self.source,upload_id,position,raw,delivery_time_ms=delivery_time_ms)
+        return self.flow.ingest_bytes(self.scope,self.source,upload_id,position,raw,delivery_time_ms=delivery_time_ms,live_context=live_context)
     def maintain_horizon(self,policy,*,limit):
         """V2 retirement must still exclude owner projection/config changes."""
         _need(self.format==HORIZON_FORMAT,"delivery.v2_required")

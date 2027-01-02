@@ -27,6 +27,7 @@ from .f07_pilot import runtime_binary
 from .runtime_flow import FlowError
 from .runtime_stand import StandError, HORIZON_FORMAT, _owned_file, _private_dir
 from .runtime_ingress_stand import RuntimeIngressStand
+from . import runtime_live_origin as live_origin
 from . import runtime_delivery_horizon as horizon
 
 
@@ -95,7 +96,7 @@ def _identity(stand):
 
 
 class VectorIngress:
-    def __init__(self,root,*,binary,source,bind,port,batch_rows,idle_seconds,poll_seconds,approved,allow_nonloopback=False,stop=None,emit=None,v2=False):
+    def __init__(self,root,*,binary,source,bind,port,batch_rows,idle_seconds,poll_seconds,approved,allow_nonloopback=False,stop=None,emit=None,v2=False,live_origin_policy_digest=None,collector_config_sha256=None):
         require(approved is True and token(source),'ingress.local_approval_required')
         try:
             addr=ipaddress.IPv4Address(bind)
@@ -113,6 +114,11 @@ class VectorIngress:
         self.emit=emit if emit is not None else lambda row:print(canonical_json(row).decode(),flush=True)
         self.counts=Counter();self.outcomes=Counter();self.pinned=None
         self.frame_bytes=None;self.max_body=None
+        require((live_origin_policy_digest is None)==(collector_config_sha256 is None)
+                and (live_origin_policy_digest is None or v2 and live_origin.digest(live_origin_policy_digest)
+                     and live_origin.digest(collector_config_sha256)),'live_origin.binding_required')
+        self.live_policy_digest=live_origin_policy_digest;self.collector_config_sha256=collector_config_sha256
+        self.live_context=None
         self.last_pause=None;self.v2=v2;self.horizon_policy=None;self.clock_anchor=None;self.stream_pool=None
 
     def report(self,state,**extra):
@@ -136,6 +142,9 @@ class VectorIngress:
                         self.horizon_policy=horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source)
                         require(self.horizon_policy is not None,'ingress.horizon_not_configured')
                         self.clock_anchor=(time.time(),time.monotonic())
+                    try:self.live_context=live_origin.bind(stand.flow,stand.scope,stand.source,stand.operator_id,
+                        self.live_policy_digest,self.collector_config_sha256)
+                    except live_origin.OriginError as exc:raise IngressError(str(exc)) from None
                     self.max_body=_body_bound(self.batch_rows,self.frame_bytes,v2=self.v2)
                     self.stream_pool=stand.detach_stream_pool()
                     return True
@@ -177,8 +186,10 @@ class VectorIngress:
                     try:
                         if self.v2 and not self._clock_ok():
                             code=503;reason='delivery.clock_step';break
-                        result=stand.ingest_bytes(event_id,0,raw,delivery_time_ms=item[2] if self.v2 else None)
+                        result=stand.ingest_bytes(event_id,0,raw,delivery_time_ms=item[2] if self.v2 else None,live_context=self.live_context)
                     except FlowError as exc:
+                        if str(exc) in ('live_origin.binding_required','live_origin.binding_mismatch','live_origin.policy_inactive'):
+                            code=503;reason=str(exc);break
                         if str(exc)=='delivery_identity_conflict':
                             code=409;reason='ingress.delivery_identity_conflict';break
                         # An unexpected error may be after the durable intake.
@@ -338,6 +349,8 @@ def main(argv=None):
     p.add_argument('--approve-local-processing',required=True,action='store_true')
     p.add_argument('--allow-nonloopback',action='store_true')
     p.add_argument('--delivery-v2',action='store_true')
+    p.add_argument('--live-origin-policy-digest')
+    p.add_argument('--collector-config-sha256')
     a=p.parse_args(argv);stop=threading.Event();server=None
     def halt(*_):stop.set()
     signal.signal(signal.SIGTERM,halt);signal.signal(signal.SIGINT,halt)
@@ -346,7 +359,7 @@ def main(argv=None):
         require(binary is not None,'ingress.rust_required')
         server=VectorIngress(a.root,binary=binary,source=a.source,bind=a.bind,port=a.port,
                              batch_rows=a.batch_rows,idle_seconds=a.idle_timeout_seconds,poll_seconds=a.poll_seconds,
-                             approved=a.approve_local_processing,allow_nonloopback=a.allow_nonloopback,stop=stop,v2=a.delivery_v2)
+                             approved=a.approve_local_processing,allow_nonloopback=a.allow_nonloopback,stop=stop,v2=a.delivery_v2,live_origin_policy_digest=a.live_origin_policy_digest,collector_config_sha256=a.collector_config_sha256)
         server.serve();return 0
     except IngressError as exc:
         reason=str(exc)

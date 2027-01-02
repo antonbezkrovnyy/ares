@@ -1,8 +1,8 @@
 """Explicit, irreversible owner opt-in to verified prepared native evaluation.
 
 Config marker commits before SQLite binding. Exact repeat repairs only that
-marker-first crash window. There is deliberately no quarantine reset or
-cold downgrade in this slice.
+marker-first crash window. Recovery is an explicit one-incident owner action;
+there is no cold downgrade.
 """
 from __future__ import annotations
 import argparse
@@ -81,10 +81,21 @@ def main(argv=None):
     a.add_argument('--policy',required=True,type=Path);a.add_argument('--policy-sha256',required=True)
     a.add_argument('--approve-prepared-stream',action='store_true',required=True)
     sub.add_parser('status',allow_abbrev=False)
+    a=sub.add_parser('inspect-quarantine',allow_abbrev=False)
+    a.add_argument('--quarantine-digest',required=True)
+    a=sub.add_parser('recover',allow_abbrev=False)
+    a.add_argument('--approval',required=True,type=Path);a.add_argument('--approval-sha256',required=True)
+    a.add_argument('--approve-quarantine-recovery',action='store_true',required=True)
     args=p.parse_args(argv)
     try:
         if args.action=='enable':
             result=enable(args.root,args.runtime,args.policy,args.policy_sha256,approve=args.approve_prepared_stream)
+        elif args.action=='inspect-quarantine':
+            from .stand_stream_recovery import inspect
+            result=inspect(args.root,args.runtime,args.quarantine_digest)
+        elif args.action=='recover':
+            from .stand_stream_recovery import recover
+            result=recover(args.root,args.runtime,args.approval,args.approval_sha256,approve=args.approve_quarantine_recovery)
         else:
             with RuntimeStand.open(args.root,runtime_binary=args.runtime) as stand:
                 result=stand.flow.stream_quarantine_status(stand.scope,stand.source)
@@ -94,7 +105,10 @@ def main(argv=None):
         if code not in {'stand.busy','ingress.already_running','runtime.stream_approval_required',
             'runtime.stream_policy_digest','runtime.stream_policy_shape','runtime.stream_mode_conflict',
             'runtime.stream_mode_required','runtime.stream_mode_mismatch','runtime.stream_scope_denied',
-            'runtime.stream_pin_required','runtime.stream_preflight','runtime.stream_mode_integrity'}:
+            'runtime.stream_pin_required','runtime.stream_preflight','runtime.stream_mode_integrity',
+            'runtime.stream_recovery_approval','runtime.stream_recovery_binding','runtime.stream_recovery_missing',
+            'runtime.stream_recovery_conflict','runtime.stream_recovery_controls','runtime.stream_recovery_binary',
+            'runtime.stream_recovery_pending'}:
             code='runtime.stream_failed_closed'
         print(canonical_json({'error':code}).decode());return 1
 

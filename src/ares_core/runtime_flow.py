@@ -26,6 +26,7 @@ from .contracts import canonical_json, load_json, validate_id, validate_scope
 from .contracts_schema import MAX_INT
 from .domains.rules import token, version
 from .normalization_chain import CHAIN_OUTPUT_SCHEMA,catalog_pin,pin_shape
+from . import runtime_live_origin as live_origin
 from .normalization_primitives import primitive,parameter_kind
 
 _FAILURES = {"unknown_format", "ambiguous_parser", "parser_error", "normalization_error",
@@ -499,7 +500,7 @@ class RuntimeFlow:
         return self._intake_record(scope, source, upload_id, position, rb if not invalid else None,
                                    len(rb), _hash(rb), invalid)
 
-    def _intake_record(self, scope, source, upload_id, position, rb, size, digest, invalid, *, delivery_time_ms=None):
+    def _intake_record(self, scope, source, upload_id, position, rb, size, digest, invalid, *, delivery_time_ms=None, live_context=None):
         scope, source = validate_scope(scope), _source(source)
         validate_id(upload_id)
         if type(position) is not int or not 0 <= position <= 9007199254740991:
@@ -527,6 +528,8 @@ class RuntimeFlow:
                 raise FlowError('delivery_identity_conflict' if str(exc)=='delivery_identity_conflict' else 'retirement.receipt_integrity') from None
             if retired is not None:
                 return {'ack':True,'duplicate':True,**retired}
+            try:origin=live_origin.gate_new(self.db,sb,source,self.research_stream_id,live_context,now)
+            except live_origin.OriginError as e:raise FlowError(str(e)) from None
             if self._stream_quarantined(sb,source):
                 return {"ack":False,"duplicate":False,"outcome":"backpressure","reason":"runtime.stream_quarantined"}
             # Count durable accepted observations separately from retained RAW.
@@ -545,9 +548,14 @@ class RuntimeFlow:
             reason = invalid or ("input." + pressure if pressure else None)
             if live_policy is not None:
                 self.db.execute("INSERT INTO live_delivery_epoch VALUES(?,?,?,?,?)",(sb,source,upload_id,position,delivery_time_ms))
+            expires=now+self.policy.ttl_seconds
+            if origin is not None:
+                expires=min(expires,now+origin[0]['max_raw_ttl_seconds'],origin[0]['expires_at_epoch'])
+                live_origin.record(self.db,origin,observation=observation,upload=upload_id,position=position,
+                    delivery_time_ms=delivery_time_ms,input_digest=digest,received=now,expires=expires,pin=load_json(pin))
             self.db.execute("INSERT INTO obs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 observation, scope["installation_id"], scope["tenant_id"], sb, source, upload_id, position,
-                digest, now, rb if retained else None, size, now+self.policy.ttl_seconds,
+                digest, now, rb if retained else None, size, expires,
                 availability, outcome, 0, 1))
             self.db.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?)", (
                 observation, 1, "intake", pin, outcome, canonical_json([reason] if reason else []),
@@ -561,7 +569,7 @@ class RuntimeFlow:
                     "duplicate": received["duplicate"]}
         return received
 
-    def ingest_bytes(self, scope, source, upload_id, position, raw, *, delivery_time_ms=None):
+    def ingest_bytes(self, scope, source, upload_id, position, raw, *, delivery_time_ms=None, live_context=None):
         """One exact byte frame; record malformed encoding/size without RAW."""
         if type(raw) is not bytes:
             raise FlowError("input_not_bytes")
@@ -572,7 +580,7 @@ class RuntimeFlow:
             except UnicodeError:
                 invalid = "input.encoding"
         received = self._intake_record(scope, source, upload_id, position,
-                                       None if invalid else raw, len(raw), _hash(raw), invalid, delivery_time_ms=delivery_time_ms)
+                                       None if invalid else raw, len(raw), _hash(raw), invalid, delivery_time_ms=delivery_time_ms, live_context=live_context)
         if received["outcome"] == "received" and received["attempt"] == 1:
             # Recheck inside the same transaction that evaluates. A duplicate
             # transport delivery may never resume an operator replay attempt.

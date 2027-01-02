@@ -101,10 +101,81 @@ verified and available under their retention policy.
 
 Status/dashboard reports mode, quarantine receipt digest and closed reason,
 not raw input or observation IDs. Only private F07 storage contains the
-scope/pin/attempt identity required for diagnosis. There is deliberately **no
-quarantine clear/reset command** in this slice. Quarantine requires explicit
-operator investigation and a separately designed/approved recovery path.
-Do not delete its records or edit the private mode marker as a workaround.
+scope/pin/attempt identity required for diagnosis. The only supported clear
+path is the explicit incident-bound recovery described below. Do not delete
+records or edit the private mode marker as a workaround.
+
+## Explicit operator recovery
+
+Recovery must not automatically stop a running ingress or alter a service.
+The owner first diagnoses and addresses the protocol/integrity failure locally,
+and explicitly stops the ingress daemon before applying recovery. The command
+requires both the ingress lifetime lease and the stand owner lock; it fails
+closed if either is held. Restart ingress explicitly after success (a previous
+poisoned pool is never reused). Vector/transport retry behavior is unchanged;
+interruption during this maintenance window is subject to existing transport
+limits, particularly UDP.
+
+Read the current quarantine digest using the existing status command, then
+retrieve an exact private approval binding:
+
+```sh
+python -m ares_core.stand_runtime_stream --root "$ROOT" status
+umask 077
+python -m ares_core.stand_runtime_stream --root "$ROOT" inspect-quarantine \
+  --quarantine-digest "$QUARANTINE_DIGEST" > "$PRIVATE_APPROVAL"
+```
+
+This binding has no raw or fault observation ID. It binds scope/source/operator,
+the current quarantine and mode digests, exact runtime binary/stream identity,
+the original attempt pin and current active pin. Inspection is deliberately
+not approval. Complete the private JSON object after investigation by adding:
+
+- `operation_id`: a newly generated UUIDv4.
+- `investigation_sha256`: SHA-256 of the owner's privately retained investigation
+  evidence (an owner attestation, not automatic diagnosis or validation of the
+  contents by this command).
+- `decision`: exactly `resume_after_local_investigation`.
+
+Keep the approval file owner-private and supply its exact bytes' SHA-256.
+Do not place the investigation itself in the command, logs or repository.
+Apply only after the owner has decided to resume:
+
+```sh
+python -m ares_core.stand_runtime_stream --root "$ROOT" recover \
+  --approval "$PRIVATE_APPROVAL" --approval-sha256 "$APPROVAL_SHA256" \
+  --approve-quarantine-recovery
+```
+
+Both admitted pins (if distinct) must pass a **fresh actual Rust independent
+gate on their frozen control examples** and a fresh prepared-stream check
+matching the complete cold control result. These are local admitted control
+examples, never the pending traffic raw. The independently validated stream
+result must bind its correct event/provenance and wire capacity. This is a
+bounded preflight, not a proof that the original bad input will succeed or
+that the root cause has been fixed. A failed gate, protocol mismatch, changed
+pin/identity/quarantine, or pending-input integrity failure leaves quarantine
+unchanged. No model calls, pin activation, traffic replay or new task is
+introduced by the recovery command.
+
+The final F07 transaction rechecks the exact quarantine/current pin and
+original pending attempt, applies normal TTL expiry, writes a digest-bound
+immutable history receipt and deletes only the exact active quarantine. A
+failure rolls back both effects. The mode/policy marker is unchanged; old
+cold launchers remain fenced, and cold traffic evaluation is never used.
+Legacy quarantine records remain readable. New incident UUIDs distinguish
+even a repeated same-attempt fault in the same second. Recovery history has
+no automatic deletion; an exact approved repeat after a lost response returns
+only a historical receipt (without rerunning controls), and a newer incident
+requires new approval. No generic reset or stale-approval reuse is supported.
+
+The safe result reports counts of verified controls/pins, receipt digest and
+whether input was pending **at clear**. If the original intake was pending,
+subsequent retry or independent recovery evaluates its original admitted pin;
+an existing replay requires its owner to resume the same replay operation.
+An already expired input stays lost with its original attempt/pin; clearing
+infrastructure does not reconstruct it. A new protocol failure atomically
+quarantines again, even if the same attempt triggered it.
 
 ## Acceptance
 
