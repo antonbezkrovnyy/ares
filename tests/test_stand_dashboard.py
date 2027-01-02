@@ -314,9 +314,13 @@ class DashboardTests(unittest.TestCase):
             # legacy surfaces rather than showing stale control DB results.
             marker=self.root/"postgres-control.json";marker.write_text("{}");marker.chmod(0o600)
             try:
-                for path in ("/api/results","/api/snapshot"):
-                    st,_,raw=request(port,path,token);self.assertEqual(st,503)
-                    self.assertEqual(json.loads(raw)["reason"],"postgres_control_results_required")
+                st,_,raw=request(port,"/api/results",token);self.assertEqual(st,503)
+                self.assertEqual(json.loads(raw)["reason"],"pg_results_identity_changed")
+                st,_,raw=request(port,"/api/snapshot",token);self.assertEqual(st,200)
+                only=json.loads(raw)["snapshot"]
+                self.assertEqual(only["runtime"]["accepted_observations"],2)
+                self.assertFalse(only["control"]["available"])
+                self.assertNotIn("task_states",only["control"])
             finally:marker.unlink()
         self.assertEqual(hashes(self.root),before)
 

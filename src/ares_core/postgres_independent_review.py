@@ -75,6 +75,9 @@ def _save(q,old,**changes):
     with q.session._native_occurrence_atomic() as db:
         n=db.execute('UPDATE p4_review_execution SET state=%s,body=%s,digest=%s WHERE '+_KEYS+' AND proposer_task=%s AND digest=%s',(x['state'],js(x),content_digest(x),*q.key,x['proposer_task_id'],content_digest(old))).rowcount
         require(n==1,'review_execution_conflict')
+        if x['state']=='reviewed' and x['verdict']=='agree':
+            from .postgres_provisional_normalization import request_after_review
+            request_after_review(db,q,x)
     return x
 
 def _material(root,store,proposer,review_policy,runtime):
@@ -117,6 +120,15 @@ class IndependentDomain(LiveLexicalResearchDomain):
 class IndependentProvider(RawCandidateProvider):
     def _payload(self,context,max_output):
         p=super()._payload(context,max_output);p['messages'][0]['content']+='\nINDEPENDENT REVIEW: infer your own lexical captures from the distinct held-out source occurrence. No proposer output/history is available. Model agreement is not semantic ground truth. No publication or activation.';return p
+
+def pending_reviews(root,store,*,limit):
+    require(type(limit) is int and 1<=limit<=12,'review_limit');d,q,_,ep,ha,approval=current_route(root,store);q._authorized('independent_review_queue')
+    with q.session._native_occurrence_atomic() as db:
+        cfg=_route(q,db)
+        if cfg is None or cfg[3] or now()>=cfg[0]['expires_at_epoch']:return None,[]
+        require(cfg[0]['parent_policy_digest']==content_digest(ep) and cfg[0]['parent_https_digest']==approval,'review_route_changed')
+        keys=' AND '.join('r.'+x for x in _KEYS.split(' AND '));rows=db.execute('SELECT r.proposer_task FROM p4_review_request r WHERE '+keys+' AND r.expires>%s AND NOT EXISTS(SELECT 1 FROM p4_review_execution e WHERE (e.scope,e.stream,e.source,e.operator_id,e.proposer_task)=(r.scope,r.stream,r.source,r.operator_id,r.proposer_task)) ORDER BY r.expires,r.proposer_task LIMIT %s',(*q.key,now()+ha['timeout_seconds']+25,limit)).fetchall()
+        return cfg[1],[r[0] for r in rows]
 
 def run_review(root,store,proposer,budget,*,review_policy_digest,runtime=None,authorize):
     require(authorize is True and digest(review_policy_digest),'review_run_approval');b=budget_check(budget,scripted=False);_,_,q=verify_binding(root,store);q._authorized('independent_review_run')

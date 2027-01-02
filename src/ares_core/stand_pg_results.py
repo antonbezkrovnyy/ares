@@ -64,7 +64,7 @@ def _feedback_rows(db,key,stream,source,limit):
     return _page([{"feedback_id":_identifier(r[0]),"observation_id":_identifier(r[1]),"attempt":_integer(r[2]),"outcome":_enum(r[3],_OUTCOMES),
                    "owner_domain":_enum(r[4],DOMAINS) if r[4] else None,"task_id":_identifier(r[5]),"state":r[6]} for r in rows],limit)
 
-def control_results(root,dsn,*,limit=25):
+def control_results(root,dsn,*,limit=25,observer_schema=None):
     """Actual P2/PostgreSQL F02 and F04 (including optional P3 egress) metadata."""
     _bound_limit(limit)
     root,identity=_identity(root);marker=local_marker(root)
@@ -76,7 +76,10 @@ def control_results(root,dsn,*,limit=25):
     need(content_digest(config)==marker["config_digest"])
     key=canonical_json(identity["scope"]).decode()
     q=(key,marker["runtime_stream_id"],identity["source"],identity["operator_id"])
-    with _pg_tx(dsn,marker["schema"],write=False) as db:
+    # Observer schema is supplied only by the private publisher; marker
+    # still binds the authoritative source. SQL views are scope-literal.
+    schema=marker["schema"] if observer_schema is None else observer_schema
+    with _pg_tx(dsn,schema,write=False) as db:
         db.execute("SET LOCAL statement_timeout TO '5000ms'")
         from .postgres import _verify_versions
         _verify_versions(db.db)
@@ -94,7 +97,7 @@ def control_results(root,dsn,*,limit=25):
             ob,attempt,seq,expires,revision,st,body,dig,lease,task=r
             b=load_json(body);need(content_digest(b)==dig and
                     (b["observation"],b["attempt"],b["first_seq"],b["expires"],b["revision"],b["state"],b["lease_until"])==(ob,attempt,seq,expires,revision,st,lease))
-            recent.append({"observation_id":_identifier(ob),"attempt":_integer(attempt),"sequence":_integer(seq),"state":_enum(st,("queued","claimed","expired","blocked","needs_reconcile")),
+            recent.append({"observation_id":_identifier(ob),"attempt":_integer(attempt),"sequence":_integer(seq),"state":_enum(st,("queued","claimed","expired","blocked","needs_reconcile","staged","reused_lexical")),
                            "reason":_enum(b.get("reason"),("claim_requires_review","expired","policy_revoked","manifest_expired")) if b.get("reason") else None,
                            "task_id":_identifier(task),"expires_at_epoch":_integer(expires)})
         has_egress=db.execute("SELECT to_regclass('provider_egress_handoff') IS NOT NULL").fetchone()[0]

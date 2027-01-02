@@ -172,14 +172,40 @@ Compose command (same operator, no added public endpoint):
 sudo python3 scripts/stand-k01.py research /absolute/private/installation results
 ```
 
-When PostgreSQL control has been bound, the legacy SQLite control dashboard
-and results endpoint explicitly refuse stale control metadata (even a pending
-marker). The runtime remains independent; Grafana runtime metrics may continue
-to be read but SQLite queue/accounting/feedback series are unavailable.
-Use the private `stand_pg_occurrence_compose results` command within the
-existing owner-authorized `pg-control-scan` Compose context. It opens a
-REPEATABLE READ READ ONLY transaction against the exact verified PostgreSQL
-binding and returns bounded queue/task/feedback/F04 ledger metadata. K01 and
-control commands intentionally run separately on their private service
-networks. No PG credentials are mounted into the HTTP dashboard; this is a
-read-only owner CLI surface, not a fully integrated PG browser dashboard.
+When PostgreSQL control is bound, the dashboard keeps actual F07 runtime
+observations, retention, outcomes and native bundle metadata visible. It does
+not read legacy SQLite control/accounting as authority or fabricate zero
+counters. The top results panel reads the separate fresh PostgreSQL owner
+projection.
+
+`compose.stand-pg-results.yaml` installs the explicit `pg-results-setup`
+one-shot **after** the exact control binding and K01 activation are established.
+The bootstrap uses existing private admin/migration credentials only for
+provisioning two distinct observer roles and scope-literal metadata views.
+The observer role has read-only transactions and SELECT on those views,
+not the underlying rule/content, private tool material or account tables,
+no table or sequence writes, no migration privileges. No app-role secret
+enters the running publisher or web dashboard.
+
+`pg-results-publisher` runs nonroot, attached only to the private K01 and
+PG-control networks, without a public port, Docker socket or provider keys.
+It refreshes an atomic owner-private `pg-owner-results.json` in runtime-state
+every five seconds; the web dashboard mounts that volume read-only, verifies
+exact scope/source/operator, active control and K01 binding digests, closed
+schema and snapshot digest, and refuses a snapshot older than 25 seconds.
+A failed/missing/tampered/expired projection shows an explicit reason;
+the web panel never uses SQLite control zeros or stale PG results as current.
+Healthcheck verifies fresh readable projection, not provider health.
+K01 and control reads are independent REPEATABLE READ READ ONLY transactions,
+not a cross-database atomic snapshot.
+
+The results panel shows provisional parser candidates/overlay publication and
+export receipts, scoped PG queue and task status, F04 call/accounting and
+closed failure phase, safe F03 agent trace (migration014 if installed), and
+closed reviewer request/model-verdict counters. Occurrence recheck metadata
+(migration015 if installed) distinguishes lexical reuse with zero new provider
+handoffs. None of those provisional or observed/reviewer results is represented
+as independently verified capture semantics, Normalization or Taxonomy.
+The private K01/control CLI results remain available for independent readback.
+Re-run the same authorized setup after additive metadata migrations to refresh
+the scoped views; optional lanes explicitly report unavailability until then.

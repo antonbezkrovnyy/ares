@@ -94,12 +94,12 @@ class PublicationPostgres(unittest.TestCase):
             evidence=db.execute('SELECT body FROM p4_observed_evidence ORDER BY observation').fetchall();self.assertEqual(len(evidence),3)
             self.assertTrue(all(load_json(x[0])['expected_capture_semantics'] is None for x in evidence));self.assertNotIn('independent-later-value',str(evidence));self.assertNotIn('isolated-private-sample',str(evidence));self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],5)
         self.assertEqual(f.local_business_counts(),(0,0,0,0))
-        from ares_core.postgres_independent_review import approve_route,run_review,POLICY as REVIEW_POLICY
+        from ares_core.postgres_independent_review import approve_route,run_review,pending_reviews,POLICY as REVIEW_POLICY
         from ares_core.contracts import content_digest,digest_bytes
         _,_,_,ep,ha,approval=current_route(f.root,f.store)
         plan={'format':REVIEW_POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,'parent_policy_digest':content_digest(ep),'parent_https_digest':approval,'expires_at_epoch':expiry,'independent_raw_review_authorized':True};body=canonical_json(plan)
         with self.assertRaises((ValueError,StateError)):approve_route(f.root,f.store,body,digest_bytes(body),authorize=False)
-        apr=approve_route(f.root,f.store,body,digest_bytes(body),authorize=True);review_posts=[]
+        self.assertEqual(pending_reviews(f.root,f.store,limit=1),(None,[]));apr=approve_route(f.root,f.store,body,digest_bytes(body),authorize=True);self.assertEqual(pending_reviews(f.root,f.store,limit=1),(apr['review_policy_digest'],[receipt['task_id']]));review_posts=[]
         def reviewer_peer(host,port,**kw):
             c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
             def send(method,path,body,headers):
@@ -111,13 +111,51 @@ class PublicationPostgres(unittest.TestCase):
                 else:self.assertEqual(h[-1]['tool_id'],'parser.run');decision={'action':'finish','slot':0}
                 response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
             c.request.side_effect=send;return c
+        from ares_core.stand_pg_live_compose import run as live_run
+        from threading import Event
+        def store_factory():return PostgreSQLStateStore(DSN,schema=f.schema)
         with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=reviewer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
-            review_result=run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True)
+            service=live_run(f.root,store_factory,budget,parallel=1,poll_seconds=1,stop=Event(),runtime=runtime_binary(),authorize=True,authorize_review=True,once=True)
+        self.assertEqual(service['independent_reviews_this_run'],1,service);self.assertEqual(service['independent_review_uncertain_this_run'],0)
+        review_result=run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True)
         self.assertEqual(review_result['state'],'reviewed',review_result);self.assertEqual(review_result['verdict'],'disagree' if disagree else 'agree',review_result);self.assertFalse(review_result['capture_semantics_verified']);self.assertFalse(review_result['normalization_authority']);self.assertEqual(review_posts,[task['task_id']]*4);self.assertEqual(q.session.get_task(task['task_id'])['state'],'SUCCEEDED')
-        self.assertEqual(run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True),review_result)
+        self.assertEqual(run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True),review_result);self.assertEqual(pending_reviews(f.root,f.store,limit=1),(apr['review_policy_digest'],[]))
         with q.session._native_occurrence_atomic() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],9)
             self.assertNotIn('independent-later-value',str(db.execute('SELECT * FROM p4_review_execution').fetchall()))
+        from ares_core.postgres_provisional_normalization import _request as norm_request,approve_route as approve_draft,run_draft,pending_drafts,POLICY as DRAFT_POLICY
+        with q.session._native_occurrence_atomic() as db:norm=norm_request(db,q,receipt['task_id'])
+        if disagree:self.assertIsNone(norm)
+        else:
+            nr,nt=norm;self.assertEqual(nt['state'],'REQUESTED');self.assertEqual(nt['owner_domain'],'normalization');self.assertEqual(nt['kind'],'normalization.provisional-draft');self.assertFalse(nr['semantic_ground_truth_verified']);self.assertFalse(nr['publication_authority'])
+            from ares_core.stand_downstream_https import approve_domain,FORMAT as DERIVED
+            _,_,gate,ep,ha,approval=current_route(f.root,f.store)
+            dp={'format':DERIVED,**gate.identity,'domain':'normalization','parent_policy_digest':content_digest(ep),'parent_https_digest':approval,'expires_at_ms':expiry*1000,'supported_rule_formats':['ares.normalization/1.0.0']};body=canonical_json(dp);da=approve_domain(gate,body,digest_bytes(body),authorize=True)
+            catalog={'fields':[{'name':'sensor_name','required':True,'allowed':[{'operation':'nonempty-string','unit':None,'mapping':{}}]}]}
+            p={'format':DRAFT_POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,'parent_policy_digest':content_digest(ep),'parent_derived_approval_digest':da['approval_digest'],'expires_at_epoch':expiry,'catalog':catalog,'provisional_derived_draft_authorized':True};body=canonical_json(p);self.assertEqual(pending_drafts(f.root,f.store,limit=1),(None,[]));draft_approval=approve_draft(f.root,f.store,body,digest_bytes(body),authorize=True);self.assertEqual(pending_drafts(f.root,f.store,limit=1),(draft_approval['draft_policy_digest'],[receipt['task_id']]));norm_posts=[]
+            def normalizer_peer(host,port,**kw):
+                c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
+                def send(method,path,body,headers):
+                    self.assertEqual(headers['Authorization'],'Bearer pg-fixture-key');self.assertNotIn(raw.encode(),body);self.assertNotIn(changed,body);self.assertNotIn(b'isolated-private-sample',body);payload=load_json(body);self.assertIn('PROVISIONAL NORMALIZATION DRAFT ONLY',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];norm_posts.append(v['task_id'])
+                    self.assertNotIn('normalization.stage',{t['name'] for t in v['tools']});self.assertNotIn('normalization.test',{t['name'] for t in v['tools']})
+                    def tool(n,**args):return {'action':'tool','tool_id':'normalization.'+n,'args':args}
+                    if not h:decision=tool('inspect')
+                    elif h[-1]['tool_id']=='normalization.inspect':
+                        stage=h[-1]['observation']['material']['training'][0];self.assertEqual(stage['captures']['sensor']['value'],'independent-later-value');decision=tool('catalog')
+                    elif h[-1]['tool_id']=='normalization.catalog':
+                        spec=h[-1]['observation']['material']['contracts']['fields'][0];choice=spec['allowed'][0];decision={'action':'propose','tool_id':'normalization.draft','args':{'slot':0},'rule':{'fields':[{'name':spec['name'],'capture':'sensor','operation':choice['operation'],'unit':choice['unit'],'required':spec['required'],'mapping':[]}]}}
+                    elif h[-1]['tool_id']=='normalization.draft':decision=tool('preview',slot=0)
+                    else:self.assertEqual(h[-1]['tool_id'],'normalization.preview');self.assertTrue(h[-1]['observation']['data']['training_fit']);decision={'action':'finish','slot':0}
+                    response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
+                c.request.side_effect=send;return c
+            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=normalizer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+                service=live_run(f.root,store_factory,budget,parallel=1,poll_seconds=1,stop=Event(),runtime=runtime_binary(),authorize=True,authorize_norm_draft=True,once=True)
+            self.assertEqual(service['normalization_drafts_this_run'],1,service);self.assertEqual(service['normalization_draft_uncertain_this_run'],0)
+            draft=run_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=draft_approval['draft_policy_digest'],authorize=True)
+            self.assertEqual(draft['state'],'drafted',draft);self.assertTrue(draft['proof']['native_parity']);self.assertFalse(draft['semantic_ground_truth_verified']);self.assertFalse(draft['publication_authority']);self.assertEqual(norm_posts,[nt['task_id']]*5);self.assertEqual(draft['trace']['possible_handoffs'],5);self.assertEqual(pending_drafts(f.root,f.store,limit=1),(draft_approval['draft_policy_digest'],[]));self.assertEqual(q.session.get_task(nt['task_id'])['state'],'SUCCEEDED')
+            with q.session._native_occurrence_atomic() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],14);self.assertNotIn('independent-later-value',str(db.execute('SELECT * FROM p5_norm_draft_execution').fetchall()))
+            self.assertEqual(run_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=draft_approval['draft_policy_digest'],authorize=True),draft)
         stats=independent.status();self.assertEqual(stats['reviewer_tasks_started'],1);self.assertEqual(stats['reviewer_model_verdicts'],{'disagree' if disagree else 'agree':1});self.assertEqual(stats['independently_verified_semantics'],0)
         with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:
             _,_,q2=verify_binding(f.root,reopened)

@@ -380,7 +380,7 @@ jobs:
           trap '"${compose[@]}" down -v --remove-orphans' EXIT
           "${compose[@]}" build test
           "${compose[@]}" up -d --wait postgres
-          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_postgres_live_embedding.py test_postgres_live_search_policy.py test_postgres_live_semantic_runner.py test_stand_pg_results.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
+          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_postgres_live_embedding.py test_postgres_live_search_policy.py test_postgres_live_semantic_runner.py test_postgres_agent_trace.py test_postgres_installed_worker.py test_stand_pg_results.py test_pg_results_publisher.py test_stand_pg_export.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
             "${compose[@]}" run --rm --no-deps test python -m ares_core.acceptance --pattern "$pattern"
           done
           "${compose[@]}" run --rm --no-deps -e PYTHONPATH=/opt/ares/tests test python -m unittest -v test_stand_live_chain.LiveFullChainTests.test_actual_complete_chain_restart_no_redispatch

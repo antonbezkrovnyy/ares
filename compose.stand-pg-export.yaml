@@ -1,0 +1,27 @@
+# Explicit owner-local read/export. No published ports or provider network.
+services:
+  pg-live-export:
+    profiles: [pg-export]
+    image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+    entrypoint: [python,-m,ares_core.stand_pg_export]
+    command: ['--help']
+    networks: [pg-control]
+    restart: 'no'
+    logging: {driver: none}
+    volumes:
+      - runtime-state:/var/lib/ares:ro
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+        target: /run/pg-control/app
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_PG_EXPORT_DIR:?Explicit private owner output directory}'
+        target: /run/ares-export
+        bind: {create_host_path: false}

@@ -1,0 +1,10 @@
+# Include only with explicit K01 release snapshot export.
+services:
+  pg-live-export:
+    networks: [k01]
+    volumes:
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}

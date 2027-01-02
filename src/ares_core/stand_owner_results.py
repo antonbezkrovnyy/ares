@@ -22,7 +22,7 @@ KINDS=("rule","component","dictionary","capability","module","class","profile")
 TOOL_NAMES=frozenset(d+"."+n for d in DOMAINS for n in (
     "search","read","run","probe","draft","repair","evaluate","inspect","catalog","catalog_get",
     "operation_preview","preview","test","stage","case_status","propose_requirement","report_feedback",
-    "list_open_feedback","get_feedback","profile_get","profile_check","profile_materialize"))
+    "list_open_feedback","get_feedback","web_search","semantic_search","profile_get","profile_check","profile_materialize"))
 TOOL_NAMES|=frozenset(prefix+"."+n for prefix in ("parser.component","parser.graph","normalization.asset","taxonomy.module","taxonomy.class")
                       for n in ("search","read","inspect","catalog","draft","repair","preview","test","stage",
                                 "report_feedback","list_open_feedback","get_feedback","find","get"))
@@ -269,6 +269,9 @@ def observe(root,expected_identity,limit,*,now=None):
     def fence():
         if identity()!=expected_identity:raise ObservationError("observe.scope_changed")
         if os.path.lexists(root/"postgres-control.json"):raise ObservationError("observe.postgres_control_authoritative")
+    if os.path.lexists(root/"postgres-control.json"):
+        from .stand_pg_results_publisher import read_snapshot
+        return read_snapshot(root,expected_identity)
     fence()
     at=int(time.time()) if now is None else now
     need(type(at) is int and at>=0)

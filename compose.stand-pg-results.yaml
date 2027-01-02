@@ -1,0 +1,84 @@
+# No public endpoint, no model credentials, no app DB credentials.
+# Explicit setup after fresh PG control binding and K01 verified.
+x-private: &private
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+  environment:
+    HTTP_PROXY: ''
+    HTTPS_PROXY: ''
+    ALL_PROXY: ''
+    NO_PROXY: ''
+    http_proxy: ''
+    https_proxy: ''
+    all_proxy: ''
+    no_proxy: ''
+  networks: [pg-control,k01]
+  logging: {driver: none}
+services:
+  pg-results-setup:
+    <<: *private
+    profiles: [pg-control]
+    entrypoint: [python,-m,ares_core.stand_pg_results_publisher,setup]
+    restart: 'no'
+    volumes:
+      - runtime-state:/var/lib/ares:ro
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/admin'
+        target: /run/pg-control/admin
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/migrate'
+        target: /run/pg-control/migrate
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/observer'
+        target: /run/pg-control/observer
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/admin'
+        target: /run/k01/admin
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/migrate'
+        target: /run/k01/migrate
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/observer'
+        target: /run/k01/observer
+        read_only: true
+        bind: {create_host_path: false}
+  pg-results-publisher:
+    <<: *private
+    profiles: [pg-control]
+    entrypoint: [python,-m,ares_core.stand_pg_results_publisher,run]
+    restart: unless-stopped
+    logging: {driver: local,options: {max-size: '4m',max-file: '2'}}
+    healthcheck:
+      test: [CMD,python,-m,ares_core.stand_pg_results_publisher,check]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+      start_period: 15s
+    volumes:
+      # RW only for the atomic closed result snapshot; no SQLite writes.
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/observer'
+        target: /run/pg-control/observer
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/observer'
+        target: /run/k01/observer
+        read_only: true
+        bind: {create_host_path: false}

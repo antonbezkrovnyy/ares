@@ -7,6 +7,7 @@ admin container with fake TLS; production service never starts/egresses.
 """
 import argparse
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -29,7 +30,7 @@ FAKE_KEY=b'PG-CI-FAKE-KEY-NEVER-EXTERNAL'
 ALPHA='pg-ci-alpha';BETA='pg-ci-beta';GAMMA='pg-ci-fault'
 ENV_KEYS={'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}
 DEPENDENCIES={'nats','k01-db','pg-control-db'}
-PILOT={'vector','dashboard','ingress','snapshot-anchor','pg-control-scan'}
+PILOT={'vector','dashboard','ingress','snapshot-anchor','pg-control-scan','pg-results-publisher'}
 FORBIDDEN={'stand-control','worker','live-parser','pg-live-parser','k01-supervisor'}
 
 
@@ -94,7 +95,7 @@ def main():
             rows=running()
             need(not set(rows)&FORBIDDEN,'legacy_or_real_provider_running')
             need(DEPENDENCIES|PILOT<=set(rows),'missing_services')
-            for name in DEPENDENCIES|{'ingress','snapshot-anchor','pg-control-scan'}:
+            for name in DEPENDENCIES|{'ingress','snapshot-anchor','pg-control-scan','pg-results-publisher'}:
                 value=json.loads(docker('inspect',rows[name],'--format','{{json .HostConfig.PortBindings}}'))
                 need(value in (None,{}),'unexpected_public_port')
             return rows
@@ -129,7 +130,23 @@ def main():
             code,body=F.dashboard(token)
             need(MARKER.encode() not in body and FAKE_KEY not in body,'dashboard_raw_exposed')
             need(code==200,'dashboard_unavailable')
-            return json.loads(body)
+            report=json.loads(body)
+            need(report['snapshot']['observation_mode']=='owner_local_runtime_only_postgres_control','dashboard_legacy_authority')
+            # Authenticated PG metadata projection is a separate fresh read.
+            end=time.monotonic()+40
+            while time.monotonic()<end:
+                c=http.client.HTTPConnection('127.0.0.1',8765,timeout=5)
+                try:
+                    c.request('GET','/api/results',headers={'Authorization':'Bearer '+token})
+                    r=c.getresponse();payload=r.read(2*1024*1024)
+                    need(MARKER.encode() not in payload and FAKE_KEY not in payload,'pg_results_raw_exposed')
+                    if r.status==200:
+                        result=json.loads(payload)['results']
+                        need(result.get('backend')=='postgres_control' and result['knowledge']['backend']=='postgres','pg_results_authority')
+                        report['pg_results']=result;return report
+                finally:c.close()
+                time.sleep(.5)
+            raise RuntimeError('pg_installed_ci.pg_dashboard_results_unavailable')
         def send(raw,udp=False):
             if udp:
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(raw,('127.0.0.1',port))

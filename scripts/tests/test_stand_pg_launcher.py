@@ -9,6 +9,9 @@ class PGLauncherTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.root.chmod(0o700)
         f=self.root/'stand.env';f.write_text('ARES_STAND_PROJECT=ares-stand-'+'a'*16+'\nARES_STAND_NATS_PASSWORD='+'b'*48+'\n');f.chmod(0o600)
+        kd=self.root/'k01-secrets';kd.mkdir(mode=0o700)
+        for i,name in enumerate(('admin','migrate','app')):
+            f=kd/name;f.write_text(str(i+1)*64+'\n');f.chmod(0o444)
         self.args=['init',str(self.root),'--max-jobs','36000','--parallel','12','--expires-at-epoch','9007199254740','--deadline','3600','--timeout','900','--model-calls','120','--tool-calls','240','--approve-fresh-postgres-control']
     def command(self,path,args):
         return subprocess.run([sys.executable,str(path),*args],capture_output=True,text=True)
@@ -20,9 +23,9 @@ class PGLauncherTests(unittest.TestCase):
         self.assertEqual(override['services']['pg-live-parser']['command'][:3],['run','--approve-live-neuraldeep','--approve-provisional-publication'])
         sd=self.root/'pg-control-secrets';self.assertEqual(stat.S_IMODE(sd.stat().st_mode),0o700)
         vals=[]
-        for name in ('admin','migrate','app'):
+        for name in ('admin','migrate','app','observer'):
             p=sd/name;self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o444);vals.append(p.read_bytes())
-        self.assertEqual(len(set(vals)),3)
+        self.assertEqual(len(set(vals)),4)
         bad=self.args.copy();bad[bad.index('36000')]='12'
         self.assertNotEqual(self.command(PG,bad).returncode,0)
         self.assertEqual(plan.read_bytes(),first)

@@ -176,6 +176,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if self.path=="/api/results":
                 result=self.server.source.observe_results()
+                if result.get("available") is not True:
+                    return self._error(503,result.get("reason","snapshot_unavailable"))
                 return self._json(200,{"format":FORMAT,"available":True,"results":result})
             result = self.server.source.observe()
             return self._json(200, {"format": FORMAT, "available": True, "snapshot": result})

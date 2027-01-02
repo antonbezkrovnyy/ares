@@ -15,6 +15,7 @@ from .postgres_occurrence_queue import require
 from .postgres_occurrence_control import op
 from .postgres_live_material import prepare_live_lexical
 from .postgres_lexical_candidate import PostgreSQLLexicalCandidates
+from .postgres_agent_trace import capture as capture_trace
 from .provider_egress_gate import ProviderEgressGate,FORMAT as EGRESS,BINDING,EgressError,resource
 from .provider_https_transport import FORMAT as HTTPS,approve_https,_load_approval,_key
 from .stand_live_raw_runner import RawCandidateProvider
@@ -141,10 +142,15 @@ def run_claim(root,store,claim,budget,*,runtime=None,authorize,semantic_factory=
                 engine=AgentEngine(worker,domain,bridge,policy=pol,limits=EngineLimits(max_model_calls=b['model_calls'],max_tool_calls=b['tool_calls'],max_parallel_reads=1,context_results=b['context_results'],context_evidence=b['context_evidence'],max_corrections=b['max_corrections']))
                 remaining=b['max_steps']
                 while remaining>0:
-                    current();steps=min(64,remaining);workflow.run_engine(engine,tid,admission,max_steps=steps);remaining-=steps
+                    current()
+                    # Persist safe traced decisions/receipts before any next model call.
+                    workflow.run_engine(engine,tid,admission,max_steps=1);remaining-=1
+                    capture_trace(control.queue,tid,domain=domain,material=material,route=route)
                     if session.get_task(tid)['state'] not in ('RUNNING','VALIDATING','VALIDATED'):break
                 candidate=PostgreSQLLexicalCandidates(control.queue)
                 if session.get_task(tid)['state']!='SUCCEEDED':
                     return candidate.finish_non_success(prepared,op([claim['claim_id'],'pg-finish']),workflow=workflow,authorize=True)
                 return candidate.stage(prepared,op([claim['claim_id'],'pg-stage']),material=material,route=route,workflow=workflow,authorize=True)
-            finally:material.revoke_task(tid)
+            finally:
+                try:capture_trace(control.queue,tid,domain=domain,material=material,route=route)
+                finally:material.revoke_task(tid)

@@ -7,7 +7,7 @@ HTML = """<!doctype html>
 <div id="notice" role="status" class="notice">Open the private owner-local URL printed by the dashboard command. No data is loaded until access is verified.</div>
 <div id="results-content" hidden><div id="results-note" class="notice" role="status"></div>
 <section class="panel"><div class="panel-head"><h2>Research results &amp; knowledge</h2><span class="tag">OWNER RESULTS · NOT RULE CONTENT</span></div><p class="hint">Published K01 heads are not automatically active runtime rules. Provisional parser overlays are lexical only.</p><div id="knowledge-results"></div><div id="overlay-results"></div></section>
-<section class="panel"><div class="panel-head"><h2>Live queue &amp; learned candidates</h2><span class="tag">RECORDED OBSERVATION HANDOFFS</span></div><div id="queue-results"></div><div id="queue-tools"></div></section>
+<section class="panel"><div class="panel-head"><h2>Live queue &amp; learned candidates</h2><span class="tag">RECORDED OBSERVATION HANDOFFS</span></div><div id="queue-results"></div><div id="queue-tools"></div><div id="owner-tasks"></div><div id="owner-feedback"></div><div id="review-results"></div><div id="pg-agent-traces"></div></section>
 <section class="grid split"><article class="panel"><div class="panel-head"><h2>Provider calls &amp; last errors</h2><span class="tag">ACTUAL F04 LEDGER</span></div><div id="call-results"></div></article><article class="panel"><div class="panel-head"><h2>Normalization → Taxonomy progress</h2><span class="tag">INDEPENDENT CONTROLS</span></div><div id="semantic-results"></div></article></section>
 </div><div id="content" hidden>
 <section aria-labelledby="overview-title"><h2 id="overview-title" class="visually-hidden">Overview</h2><div class="kpis" id="kpis"></div></section>
@@ -95,6 +95,7 @@ function getToken(){
 function proofFlag(value){return value===true?"Passed":value===false?"Not proved":"—";}
 function renderOwnerResults(d){
   const k=empty("knowledge-results"),o=empty("overlay-results"),q=empty("queue-results"),qt=empty("queue-tools"),c=empty("call-results"),sm=empty("semantic-results"),k01=d?.knowledge;
+  const tasks=empty("owner-tasks"),feedback=empty("owner-feedback"),review=empty("review-results"),traces=empty("pg-agent-traces");
   if(k01?.available){
     for(const domain of ["parser","normalization","taxonomy"]){
       const g=k01.groups?.[domain];
@@ -112,12 +113,16 @@ function renderOwnerResults(d){
   }else unavailable(o,overlay?.reason??"not_provisioned");
   const queue=d?.queue;
   if(queue?.available&&queue.configured){
-    metricGrid(q,[["Queued",queue.job_states?.queued],["Claimed",queue.job_states?.claimed],["Staged",queue.job_states?.staged],["Needs reconciliation",queue.job_states?.needs_reconcile],["Provisional published",queue.publication_states?.provisional_published]]);
-    table(q,["Observation","Job / reason","Task","Candidate / rule","Publication","Provider handoffs / settled"],(queue.recent??[]).map(x=>{const ca=x.candidate??{},r=ca.rule??{};return [mono(x.observation_id),label(x.state)+" / "+label(x.reason),mono(ca.task_id),label(ca.state)+(r.id?" · "+r.id+" v"+r.version:""),label(x.publication?.state),fmt(ca.trace?.possible_handoffs)+" / "+fmt(ca.trace?.settled_calls)];}));
+    metricGrid(q,[["Queued",queue.job_states?.queued],["Claimed",queue.job_states?.claimed],["Staged",queue.job_states?.staged],["Reused lexical",queue.job_states?.reused_lexical],["Needs reconciliation",queue.job_states?.needs_reconcile],["Provisional published",queue.publication_states?.provisional_published]]);
+    table(q,["Observation","Job / reason","Task","Candidate / rule","Publication","Provider handoffs / settled"],(queue.recent??[]).map(x=>{const ca=x.candidate??{},rc=x.recheck??{},r=ca.rule??rc.rule??{};return [mono(x.observation_id),label(x.state)+" / "+label(rc.reason??x.reason),mono(ca.task_id),label(ca.state??rc.state)+(r.id?" · "+r.id+" v"+r.version:""),label(x.publication?.state),fmt(rc.provider_handoffs??ca.trace?.possible_handoffs)+" / "+fmt(ca.trace?.settled_calls)];}));
     heading(qt,"Verified tool summaries");
     const tools=(queue.recent??[]).flatMap(x=>(x.candidate?.tool_trace??[]).map(t=>[mono(x.candidate.task_id),t.tool,pill(t.status),label(t.reason),t.feedback?label(t.feedback.category)+(t.feedback.blocking?" / blocking":""):"—"])).slice(0,100);
     table(qt,["Task","Tool","Outcome","Reason code","Feedback category"],tools);
   }else unavailable(q,queue?.reason??"not_provisioned");
+  if(d?.tasks){heading(tasks,"Authoritative PostgreSQL tasks");table(tasks,["Task","Owner / kind","State","Reason","Updated"],rows(d.tasks).map(x=>[mono(x.task_id),label(x.owner_domain)+" / "+label(x.kind),pill(x.state),label(x.reason),x.updated_at]),d.tasks);}
+  if(d?.feedback){heading(feedback,"Authoritative PostgreSQL feedback");table(feedback,["Observation","Owner","Outcome","Task","State"],rows(d.feedback).map(x=>[mono(x.observation_id),label(x.owner_domain),pill(x.outcome),mono(x.task_id),label(x.state)]),d.feedback);}
+  if(d?.trace_events){heading(traces,"Authoritative agent trace");table(traces,["Task","Step","Kind / action","Tool","State / status","Reason / feedback"],rows(d.trace_events).map(x=>[mono(x.task_id),fmt(x.sequence),label(x.kind)+" / "+label(x.action),label(x.tool),label(x.state)+" / "+label(x.status),label(x.reason)+(x.feedback?" / "+label(x.feedback)+(x.blocking?" / blocking":""):"")]),d.trace_events);}
+  if(d?.review){heading(review,"Independent evidence and review");if(d.review.available)metricGrid(review,[["Observed matches",d.review.observed],["Distinct samples",d.review.distinct_samples],["Review requests",d.review.review_requests],["Review model agreed",d.review.agreed],["Review model disagreed",d.review.disagreed],["Insufficient evidence",d.review.insufficient],["Review needs reconcile",d.review.needs_reconcile]]);else unavailable(review,"not_provisioned");review.append(elem("p","hint","Observed matches and reviewer model verdicts are not independently validated semantic controls."));}
   table(c,["Task / call","Observed at","State","Settled input / output","Handoff receipt","Failure phase / category"],rows(d?.calls).map(x=>[
     mono(x.task_id+" / "+x.call_id),x.created_at,pill(x.state),fmt(x.settled_input_tokens)+" / "+fmt(x.settled_output_tokens),x.possible_handoff_receipt===true?"Possible handoff recorded":x.possible_handoff_receipt===false?"No receipt":"Unavailable",
     x.transport_observation?label(x.transport_observation.stage)+" / "+label(x.transport_observation.category)+(x.transport_observation.status_class?" / "+x.transport_observation.status_class:""):label(x.reason)]),d?.calls);
@@ -125,13 +130,39 @@ function renderOwnerResults(d){
   else for(const name of ["normalization","taxonomy","chain"]){
     const g=d.semantic.groups?.[name];heading(sm,label(name));
     if(!g){unavailable(sm,"metadata_unavailable");continue;}
-    table(sm,["Case / task","State","Validation / blind","Published release","Reason"],rows(g).map(x=>[mono(x.case_id+(x.task_id?" / "+x.task_id:"")),pill(x.state),proofFlag(x.validation_passed)+" / "+proofFlag(x.blind_passed),x.release?x.release.id+" v"+x.release.version:"—",label(x.reason)]),g);
+    table(sm,["Case / task","State","Validation / blind","Draft / native parity","Published release","Reason"],rows(g).map(x=>[mono(x.case_id+(x.task_id?" / "+x.task_id:"")),pill(x.state),proofFlag(x.validation_passed)+" / "+proofFlag(x.blind_passed),x.candidate_digest?short(x.candidate_digest)+" · "+proofFlag(x.native_parity)+(x.draft_applicable===true?" / applicable":""):"—",x.release?x.release.id+" v"+x.release.version:"—",label(x.reason)]),g);
     const tools=rows(g).flatMap(x=>(x.tool_trace??[]).map(t=>[mono(x.task_id),t.tool,pill(t.status),label(t.reason)])).slice(0,50);
     if(tools.length)table(sm,["Task","Tool","Outcome","Reason"],tools);
   }
   sm.append(elem("p","hint","Owner evidence only. A provisional parser, blocked candidate or uncertain external call does not prove a semantic release or completed replay."));
 }
+function renderPGRuntime(s){
+  const r=s.runtime,b=s.bundle,d=s.dashboard_details??{},latest=r.latest_outcomes??{};
+  text("identity","Source: "+s.source+" · PostgreSQL control authority · Local F07 runtime");
+  const k=empty("kpis"),failed=total(latest)-(n(latest.complete)??0)-(n(latest.received)??0);
+  kpi(k,"Accepted observations",r.accepted_observations,"Durable unique observations");
+  kpi(k,"Complete",latest.complete,"Actual local runtime outcome","ok");
+  kpi(k,"Non-complete",Math.max(0,failed),"Latest failures / unknowns","risk");
+  kpi(k,"Agent tasks",null,"See authoritative PG results above");
+  kpi(k,"Retained buffer",bytes(r.buffer.physically_retained_bytes),fmt(r.buffer.physically_retained_count)+" observations");
+  kpi(k,"Model calls",null,"See authoritative PG ledger above");
+  outcomes(empty("outcomes"),latest,r.accepted_observations??0);
+  const obHeads=["Observation","Received","Outcome","Attempt","Retention","Bytes","Bundle"];
+  const obRows=arr=>arr.map(x=>[mono(x.observation_id),time(x.received_at_epoch),pill(x.outcome),fmt(x.active_attempt),label(x.availability),bytes(x.size_bytes),mono(x.bundle_id)]);
+  table(empty("observations"),obHeads,obRows(rows(d.recent_observations)),d.recent_observations);
+  table(empty("failures"),obHeads,obRows(rows(d.recent_noncomplete)),d.recent_noncomplete);
+  for(const id of ["agents","feedback-summary","feedback","tasks","models","steps","delivery"])unavailable(empty(id),"PostgreSQL authority: see fresh owner results above; local control totals are not inferred.");
+  const bs=empty("bundle");
+  if(b.active){meta(bs,"Bundle",mono(b.active.bundle_id));meta(bs,"Artifact",mono(b.active.artifact_digest));meta(bs,"Runtime version",fmt(b.active.runtime_version));meta(bs,"Recorded gate",b.active.gate_receipt_passed?"Passed":"Unavailable");}
+  else unavailable(bs,b.readiness);
+  const vv=empty("versions");
+  if(d.active_versions?.available){for(const [group,g] of Object.entries(d.active_versions.groups??{})){if(!g.total)continue;heading(vv,label(group));table(vv,["ID","Version","Native digest"],rows(g).map(x=>[x.id,x.version,mono(x.digest)]),g);}}
+  else unavailable(vv,d.active_versions?.reason);
+  const st=empty("storage");metricGrid(st,[["Physically retained",bytes(r.buffer.physically_retained_bytes),true],["Recoverable",r.buffer.recoverable_by_retention_count],["Receive backlog",r.backlog.recorded_received_pending]]);
+  const sv=empty("services");meta(sv,"Rust executable",pill(b.executable));meta(sv,"Runtime bundle",pill(b.readiness));meta(sv,"Live provider / broker probe","Not performed");
+}
 function render(s){
+  if(s.observation_mode==="owner_local_runtime_only_postgres_control"){renderPGRuntime(s);return;}
   const r=s.runtime,c=s.control,fb=s.feedback,b=s.bundle,ma=s.model_accounting,d=s.dashboard_details??{};
   const source=s.source??"—";
   text("identity","Source: "+source+"  ·  Tenant: "+short(s.scope?.tenant_id)+"  ·  Environment: "+short(s.scope?.environment_id));
@@ -304,8 +335,10 @@ async function refreshResults(){
     const response=await fetch("/api/results",{headers:{"Authorization":"Bearer "+token},cache:"no-store",
       credentials:"omit",referrerPolicy:"no-referrer",mode:"same-origin",signal:AbortSignal.timeout(8000)});
     const body=await response.json();
-    if(response.status===403||body.reason==="postgres_control_results_required"){
-      lastResults=null;view.hidden=true;return;
+    if(response.status===403){lastResults=null;view.hidden=true;return;}
+    if(typeof body.reason==="string"&&body.reason.startsWith("pg_results_")){
+      lastResults=null;renderOwnerResults({});view.hidden=false;view.classList.remove("stale");
+      note.textContent="PostgreSQL owner results unavailable: "+label(body.reason)+". No stale SQLite control counters are displayed.";return;
     }
     if(!response.ok||body.available!==true){
       view.classList.toggle("stale",lastResults!==null);

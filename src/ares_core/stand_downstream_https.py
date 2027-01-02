@@ -50,8 +50,9 @@ def _load_domain(gate,domain,digest):
         return a,p,settings
 
 class DerivedHTTPSProvider(ApprovedHTTPSProvider):
+    category=CATEGORY
     def __init__(self,gate,material,*,approval_digest,secret_directory,domain,authorize_https):
-        need(authorize_https is True and type(gate) is ProviderEgressGate and type(material) is ResearchMaterial and material.scope==gate.scope and material.category==CATEGORY,'derived_https_approval')
+        need(authorize_https is True and type(gate) is ProviderEgressGate and type(material) is ResearchMaterial and material.scope==gate.scope and material.category==self.category,'derived_https_approval')
         a,p,settings=_load_domain(gate,domain,approval_digest)
         need(material.derived_source['domain']==domain and material.derived_source['parent_policy_digest']==a['parent_policy_digest'] and material.derived_source['expires_at_ms']<=a['expires_at_ms'],'derived_https_source')
         self.gate=gate;self.approval_digest=approval_digest;self.secret_directory=Path(secret_directory);self.domain=domain;self._settings=deepcopy(settings);self.policy_digest=a['parent_policy_digest'];self.secret_version=settings['secret_version'];self.account_id=settings['account_id']
@@ -62,16 +63,18 @@ class DerivedHTTPSProvider(ApprovedHTTPSProvider):
         return p
     def _preflight(self,r):
         self._pinned();g=self.store.grant(r.task_ref,r.route_policy_ref,self.domain)
-        need(g['category']==CATEGORY and g['derived_source']==self.store.derived_source and _deadline_ms(r.deadline)<=self.store.derived_source['expires_at_ms'],'derived_https_grant')
+        need(g['category']==self.category and g['derived_source']==self.store.derived_source and _deadline_ms(r.deadline)<=self.store.derived_source['expires_at_ms'],'derived_https_grant')
         env,key,timeout=OpenAIResearchProvider._preflight(self,r);need(env['view']['domain']==self.domain,'derived_https_domain');return env,key,timeout
     def access(self,request):
-        try:self._preflight(request);return ContextAccess(True,(CATEGORY,),False)
-        except Exception:return ContextAccess(False,(CATEGORY,),False)
+        try:self._preflight(request);return ContextAccess(True,(self.category,),False)
+        except Exception:return ContextAccess(False,(self.category,),False)
 
 class DerivedHTTPSHost:
     """Trusted task composition. Caller must revalidate exact independent evidence
     and upstream K01 authority in current(), and permit only approved projections.
     """
+    category=CATEGORY
+    provider_class=DerivedHTTPSProvider
     def __init__(self,stand,*,domain,approval_digest,secret_directory,source,current,plan_sha256,suite_sha256,authorize,context_guard=None):
         need(authorize is True and callable(current) and (context_guard is None or callable(context_guard)) and is_digest(plan_sha256) and is_digest(suite_sha256),'derived_host_approval')
         self.stand=stand;self.source=check_source(source);self.current=current;self.domain=domain
@@ -79,7 +82,7 @@ class DerivedHTTPSHost:
         self.plan_sha256=plan_sha256;self.suite_sha256=suite_sha256;self.context_guard=context_guard;self.task=None;self.route=None
         self.gate=ProviderEgressGate(stand.session,source=stand.source,operator_id=stand.operator_id,origin_reader=self._origin,grant_reader=self._grant,context_reader=self._context)
         self.material=ResearchMaterial(':memory:',stand.scope,derived_source=self.source)
-        try:self.provider=DerivedHTTPSProvider(self.gate,self.material,approval_digest=approval_digest,secret_directory=secret_directory,domain=domain,authorize_https=True)
+        try:self.provider=self.provider_class(self.gate,self.material,approval_digest=approval_digest,secret_directory=secret_directory,domain=domain,authorize_https=True)
         except BaseException:self.material.close();raise
     def __enter__(self):return self
     def __exit__(self,*_):
@@ -87,11 +90,11 @@ class DerivedHTTPSHost:
         self.material.close()
     def route_policy(self,route_id,limits):
         c=self.provider.config
-        return RoutePolicy(route_id,self.domain,resource(self.provider.account_id),c.model,c.route_kind,c.payer,(CATEGORY,),limits,require_redaction=False,customer_authorized=True)
+        return RoutePolicy(route_id,self.domain,resource(self.provider.account_id),c.model,c.route_kind,c.payer,(self.category,),limits,require_redaction=False,customer_authorized=True)
     def bind(self,task_ref,route_ref,*,available_until):
         need(self.task is None and self.current() is True,'derived_host_binding');self.task=deepcopy(task_ref);self.route=deepcopy(route_ref)
         self.material.authorize_derived_task(self.task,self.route,self.domain,derived_source=self.source,authorize=True,available_until=available_until)
-        b={'format':BINDING,**self.gate.identity,'policy_digest':self.provider.policy_digest,'case_id':self.source['case_id'],'task_ref':self.task,'route_ref':self.route,'domain':self.domain,'classification':CATEGORY,'origin_manifest_digest':self.source['material_digest'],'plan_sha256':self.plan_sha256,'suite_sha256':self.suite_sha256,'expires_at_ms':_deadline_ms(available_until),'derived_source':self.source}
+        b={'format':BINDING,**self.gate.identity,'policy_digest':self.provider.policy_digest,'case_id':self.source['case_id'],'task_ref':self.task,'route_ref':self.route,'domain':self.domain,'classification':self.category,'origin_manifest_digest':self.source['material_digest'],'plan_sha256':self.plan_sha256,'suite_sha256':self.suite_sha256,'expires_at_ms':_deadline_ms(available_until),'derived_source':self.source}
         return self.gate.bind(b,authorize=True)
     def _origin(self,b):
         need(self.current() is True and b['task_ref']==self.task and b['route_ref']==self.route and b['derived_source']==self.source and b['plan_sha256']==self.plan_sha256 and b['suite_sha256']==self.suite_sha256,'derived_host_origin')
@@ -99,7 +102,7 @@ class DerivedHTTPSHost:
     def _grant(self,b):return self.material.grant(b['task_ref'],b['route_ref'],self.domain)
     def _context(self,r,b):
         self._origin(b);env=self.material.context(r);need(env['view']['domain']==self.domain and (self.context_guard is None or self.context_guard(env) is True),'derived_host_context')
-        return {'task_ref':r.task_ref,'route_ref':r.route_policy_ref,'context_ref_digest':content_digest(r.context_ref),'category':CATEGORY}
+        return {'task_ref':r.task_ref,'route_ref':r.route_policy_ref,'context_ref_digest':content_digest(r.context_ref),'category':self.category}
 
 class DerivedBridge(ResearchBridge):
     def _prepare(self,ctx):

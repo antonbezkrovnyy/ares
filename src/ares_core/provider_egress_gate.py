@@ -16,19 +16,20 @@ from .gateway import ModelRequest,_wire
 from ._f04 import check_time
 from .state import StateError
 from .live_raw_contract import CATEGORY as LIVE_RAW,check_source
-from .live_derived_contract import CATEGORY as LIVE_DERIVED,check_source as check_derived_source
+from .live_derived_contract import CATEGORY as LIVE_DERIVED,PROVISIONAL_CATEGORY as LIVE_DRAFT,category as derived_category,check_source as check_derived_source
 FORMAT='ares.provider.egress.policy/1'
 BINDING='ares.provider.egress.binding/1'
 RECEIPT='ares.provider.egress.possible-handoff/1'
 RATE_SCOPE='one_installation_account_ledger'
 LIVE_PROJECTED='live_projected_synthetic_teaching'
 EGRESS_CLASSES=('synthetic_fixture',LIVE_PROJECTED,LIVE_RAW)
-def _category(p):return p['classification'] if p['classification'] in (LIVE_RAW,LIVE_DERIVED) else 'synthetic'
+DERIVED_CLASSES=(LIVE_DERIVED,LIVE_DRAFT)
+def _category(p):return p['classification'] if p['classification'] in (LIVE_RAW,*DERIVED_CLASSES) else 'synthetic'
 
 def _matches_policy(p,b,d):
-    if b['classification']==LIVE_DERIVED:
+    if b['classification'] in DERIVED_CLASSES:
         x=check_derived_source(b['derived_source'])
-        return p['classification']==LIVE_RAW and x['parent_policy_digest']==d and x['domain']==b['domain'] and x['case_id']==b['case_id'] and x['material_digest']==b['origin_manifest_digest'] and b['expires_at_ms']<=x['expires_at_ms']<=p['expires_at_ms'] and all(x[k]==v for k,v in ((k,p[k]) for k in ('scope','source','operator_id')))
+        return derived_category(x)==b['classification'] and p['classification']==LIVE_RAW and x['parent_policy_digest']==d and x['domain']==b['domain'] and x['case_id']==b['case_id'] and x['material_digest']==b['origin_manifest_digest'] and b['expires_at_ms']<=x['expires_at_ms']<=p['expires_at_ms'] and all(x[k]==v for k,v in ((k,p[k]) for k in ('scope','source','operator_id')))
     return b['classification']==p['classification'] and (p['classification']!=LIVE_RAW or b['raw_source']==p['raw_source'])
 FIELDS=set('format scope source operator_id account_id endpoint model payer route_kind classification secret_version expires_at_ms plan max_handoffs max_input_total max_output_total max_cost max_call_cost input_rate output_rate included_plan_authorized'.split())
 BFIELDS=set('format scope source operator_id policy_digest case_id task_ref route_ref domain classification origin_manifest_digest plan_sha256 suite_sha256 expires_at_ms'.split())
@@ -90,8 +91,8 @@ def _policy(p,identity):
     return plan
 
 def _binding(b,identity,digest):
-    need(type(b) is dict and set(b)==(BFIELDS|{'raw_source','raw_manifest_digest','raw_material_expires_at_epoch'} if b.get('classification')==LIVE_RAW else BFIELDS|{'derived_source'} if b.get('classification')==LIVE_DERIVED else BFIELDS) and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification'] in (*EGRESS_CLASSES,LIVE_DERIVED) and (b['classification']=='synthetic_fixture' or (b['domain'] in ('normalization','taxonomy') if b['classification']==LIVE_DERIVED else b['domain']=='parser')),'binding')
-    if b['classification']==LIVE_DERIVED:check_derived_source(b['derived_source'])
+    need(type(b) is dict and set(b)==(BFIELDS|{'raw_source','raw_manifest_digest','raw_material_expires_at_epoch'} if b.get('classification')==LIVE_RAW else BFIELDS|{'derived_source'} if b.get('classification') in DERIVED_CLASSES else BFIELDS) and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification'] in (*EGRESS_CLASSES,*DERIVED_CLASSES) and (b['classification']=='synthetic_fixture' or (b['domain']=='normalization' if b['classification']==LIVE_DRAFT else b['domain'] in ('normalization','taxonomy') if b['classification']==LIVE_DERIVED else b['domain']=='parser')),'binding')
+    if b['classification'] in DERIVED_CLASSES:need(derived_category(check_derived_source(b['derived_source']))==b['classification'],'derived_category')
     if b['classification']==LIVE_RAW:
         raw=check_source(b['raw_source']);need(all(raw[k]==v for k,v in identity.items()) and is_digest(b['raw_manifest_digest']) and type(b['raw_material_expires_at_epoch']) is int and 0<b['expires_at_ms']<=b['raw_material_expires_at_epoch']*1000<=raw['expires_at_epoch']*1000,'raw_source_binding')
     validate_id(b['case_id']);tr=validate_contract('EntityRef',b['task_ref']);rr=validate_contract('PolicyRef',b['route_ref'])
@@ -158,20 +159,20 @@ class ProviderEgressGate:
     def _origin_grant(self,b):
         expected={k:b[k] for k in ('scope','source','operator_id','case_id','classification','origin_manifest_digest','plan_sha256','suite_sha256')}
         if b['classification']==LIVE_RAW:expected.update(raw_source=b['raw_source'],raw_manifest_digest=b['raw_manifest_digest'],raw_material_expires_at_epoch=b['raw_material_expires_at_epoch'])
-        if b['classification']==LIVE_DERIVED:expected['derived_source']=b['derived_source']
+        if b['classification'] in DERIVED_CLASSES:expected['derived_source']=b['derived_source']
         try:o=self.origin_reader(b);g=self.grant_reader(b)
         except Exception:raise EgressError('egress.material_denied') from None
         need(o==expected,'origin_denied')
         need(type(g) is dict and g.get('task')==b['task_ref'] and g.get('route')==b['route_ref'] and g.get('domain')==b['domain'] and g.get('category')==_category(b),'grant_denied')
         if b['classification']==LIVE_RAW:need(g.get('live_source')=={**b['raw_source'],'material_manifest_digest':b['raw_manifest_digest'],'material_expires_at_epoch':b['raw_material_expires_at_epoch']},'raw_source_grant')
-        if b['classification']==LIVE_DERIVED:need(g.get('derived_source')==b['derived_source'],'derived_source_grant')
+        if b['classification'] in DERIVED_CLASSES:need(g.get('derived_source')==b['derived_source'],'derived_source_grant')
         until=g.get('available_until')
         need(type(until) is str and self._now()<_deadline_ms(until)<=b['expires_at_ms'],'grant_deadline')
         return _deadline_ms(until)
     def _route(self,db,p,b,plan):
         r=db.execute('SELECT body,revision FROM f04_route WHERE scope=? AND id=?',(self.key[0],b['route_ref']['entity']['id'])).fetchone()
         need(r is not None and r['revision']==b['route_ref']['revision'],'route_stale');q=load_json(r['body'])
-        need(q['policy_id']==b['route_ref']['entity']['id'] and q['owner_domain']==b['domain'] and q['provider_resource_key']==resource(p['account_id']) and q['requested_model']==p['model'] and q['payer']==p['payer'] and q['route_kind']==p['route_kind'] and q['allowed_categories']==[_category(b)] and q['enabled'] is True and q['customer_authorized'] is True and q['require_redaction'] is (b['classification'] not in (LIVE_RAW,LIVE_DERIVED)),'route_binding')
+        need(q['policy_id']==b['route_ref']['entity']['id'] and q['owner_domain']==b['domain'] and q['provider_resource_key']==resource(p['account_id']) and q['requested_model']==p['model'] and q['payer']==p['payer'] and q['route_kind']==p['route_kind'] and q['allowed_categories']==[_category(b)] and q['enabled'] is True and q['customer_authorized'] is True and q['require_redaction'] is (b['classification'] not in (LIVE_RAW,*DERIVED_CLASSES)),'route_binding')
         need(q['limits']['max_concurrent']<=plan.max_concurrent and q['limits']['max_calls']<=p['max_handoffs'] and q['limits']['max_input_tokens']<=p['max_input_total'] and q['limits']['max_output_tokens']<=p['max_output_total'] and _money(q['limits']['max_cost'])[0]==_money(p['max_cost'])[0] and _money(q['limits']['max_cost'])[1]<=_money(p['max_cost'])[1],'route_budget')
         cap=db.execute('SELECT body FROM f04_limit WHERE installation=? AND dimension=\'provider\' AND bucket=?',(self.installation,resource(p['account_id']))).fetchone()
         need(cap is not None and load_json(cap[0])['max_concurrent']<=plan.max_concurrent,'account_concurrency')
@@ -187,7 +188,7 @@ class ProviderEgressGate:
             else:db.execute('INSERT INTO provider_egress_binding VALUES(?,?,?,?,?,?)',(*self.key,b['task_ref']['id'],scope_key(b),h))
         return {'binding_digest':h,'policy_digest':d,'classification':b['classification']}
     def _request(self,db,r):
-        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories in (('synthetic',),(LIVE_RAW,),(LIVE_DERIVED,)) and type(r.context_ref) is dict and r.context_ref.get('category')==r.data_categories[0],'request_binding')
+        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories in (('synthetic',),(LIVE_RAW,),(LIVE_DERIVED,),(LIVE_DRAFT,)) and type(r.context_ref) is dict and r.context_ref.get('category')==r.data_categories[0],'request_binding')
         try:
             for v in (r.call_id,r.operation_id,r.attempt_id,r.step_id):validate_id(v)
             tr=validate_contract('EntityRef',r.task_ref);rr=validate_contract('PolicyRef',r.route_policy_ref)

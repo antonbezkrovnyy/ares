@@ -7,7 +7,7 @@ from uuid import uuid4
 SPEC=importlib.util.spec_from_file_location('stand_pilot_helpers',Path(__file__).with_name('stand-pilot.py'))
 P=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(P)
 ALLOW={'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}
-NAMES=('admin','migrate','app')
+NAMES=('admin','migrate','app','observer')
 CONFIG='pg-control-config.json'; IMAGE='pg-control-postgres-image.json'; OVERRIDE='pg-live-worker.yaml'
 MAX_INT=9007199254740991
 DIGEST=re.compile(r'(?:docker.io/library/|library/)?postgres@sha256:[a-f0-9]{64}\Z')
@@ -23,7 +23,14 @@ def credentials(root,create=False):
         f=d/name
         if create and not os.path.lexists(f):P.write_once(f,(secrets.token_hex(32)+'\n').encode(),mode=0o444)
         need(stat.S_IMODE(f.lstat().st_mode)==0o444 and re.fullmatch(rb'[a-f0-9]{64}\n',P.read_file(f,private=False,maxbytes=65)) is not None,'credential')
-    need(len({P.read_file(d/n,private=False,maxbytes=65) for n in NAMES})==3,'distinct_credentials')
+    need(len({P.read_file(d/n,private=False,maxbytes=65) for n in NAMES})==len(NAMES),'distinct_credentials')
+    return d
+
+def k01_observer(root,create=False):
+    d=root/'k01-secrets';P.private_dir(d);f=d/'observer'
+    if create and not os.path.lexists(f):P.write_once(f,(secrets.token_hex(32)+'\n').encode(),mode=0o444)
+    need(stat.S_IMODE(f.lstat().st_mode)==0o444 and re.fullmatch(rb'[a-f0-9]{64}\n',P.read_file(f,private=False,maxbytes=65)),'k01_observer_credential')
+    need(len({P.read_file(d/n,private=False,maxbytes=65) for n in NAMES})==len(NAMES),'distinct_k01_credentials')
     return d
 
 def checked(doc,project):
@@ -48,7 +55,7 @@ def config(root,project,args):
         override={'services':{'pg-control-scan':{'restart':'unless-stopped'},
                     'pg-live-parser':{'restart':'unless-stopped','command':worker_command(d),'stop_grace_period':str(d['deadline']+30)+'s'}}}
         P.write_once(root/OVERRIDE,P.json_bytes(override))
-        credentials(root,True)
+        credentials(root,True);k01_observer(root,True)
         return d
     d=checked(P.strict_json(P.read_file(f)),project)
     expect={'services':{'pg-control-scan':{'restart':'unless-stopped'},
@@ -58,7 +65,7 @@ def config(root,project,args):
 
 def parse(argv=None):
     cli=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);sub=cli.add_subparsers(dest='action',required=True)
-    for action in ('init','provision','provision-embedding','provision-search','start-search','start-scan','start','status','readiness','stop','logs'):
+    for action in ('init','provision','provision-embedding','provision-search','start-search','start-scan','start','status','readiness','stop','logs','export'):
         q=sub.add_parser(action,allow_abbrev=False);q.add_argument('installation',type=Path)
         if action=='init':
             for k in NUM:q.add_argument('--'+k.replace('_','-'),type=int,required=True)
@@ -70,6 +77,10 @@ def parse(argv=None):
             q.add_argument('--approve-public-query-egress',action='store_true',required=True)
         if action=='start':q.add_argument('--approve-provisional-publication',action='store_true',required=True)
         if action=='stop':q.add_argument('--approve',action='store_true',required=True)
+        if action=='export':
+            q.add_argument('--approve-local-export',action='store_true',required=True)
+            q.add_argument('--include-k01',action='store_true');q.add_argument('--overlay-only',action='store_true')
+            for k in ('max-candidates','max-k01-releases','max-total-bytes'):q.add_argument('--'+k,type=int,required=True)
     return cli.parse_args(argv)
 
 def main(argv=None):
@@ -91,11 +102,11 @@ def main(argv=None):
         if a.action=='provision':P.write_once(root/IMAGE,P.json_bytes(image))
         need(P.strict_json(P.read_file(root/IMAGE))==image,'image_pin')
         need(P.run(['docker','image','inspect',image['image'],'--format','{{.Id}}'],env=env,collect=True).decode().strip()==image['id'],'image_changed')
-        kd=root/'k01-secrets';P.private_dir(kd)
+        kd=k01_observer(root)
         need(stat.S_IMODE((kd/'app').lstat().st_mode)==0o444 and re.fullmatch(rb'[a-f0-9]{64}\n',P.read_file(kd/'app',private=False,maxbytes=65)),'k01_app_credential')
         env.update(COMPOSE_PROJECT_NAME=project,ARES_STAND_NATS_PASSWORD=password,ARES_PG_CONTROL_IMAGE=image['image'],ARES_PG_CONTROL_SECRET_DIR=str(sd),
                    ARES_K01_PG_IMAGE=image['image'],ARES_K01_SECRET_DIR=str(kd))
-        base=['docker','compose','--project-name',project,'--env-file',str(root/'stand.env'),'-f',str(P.REPO/'compose.stand.yaml'),'-f',str(P.REPO/'compose.stand-pg-control.yaml'),'-f',str(P.REPO/'compose.stand-pg-live.yaml'),'-f',str(P.REPO/'compose.stand-k01.yaml'),'-f',str(P.REPO/'compose.stand-pg-live-k01.yaml'),'-f',str(root/OVERRIDE),'--profile','operator','--profile','pg-control','--profile','pg-live']
+        base=['docker','compose','--project-name',project,'--env-file',str(root/'stand.env'),'-f',str(P.REPO/'compose.stand.yaml'),'-f',str(P.REPO/'compose.stand-pg-control.yaml'),'-f',str(P.REPO/'compose.stand-pg-live.yaml'),'-f',str(P.REPO/'compose.stand-k01.yaml'),'-f',str(P.REPO/'compose.stand-pg-live-k01.yaml'),'-f',str(P.REPO/'compose.stand-pg-results.yaml'),'-f',str(root/OVERRIDE),'--profile','operator','--profile','pg-control','--profile','pg-live']
         embedding_path=root/'pg-live-embedding.json';embedding=None
         if os.path.lexists(embedding_path):
             embedding=P.strict_json(P.read_file(embedding_path))
@@ -114,8 +125,18 @@ def main(argv=None):
             base[base.index('--profile'):base.index('--profile')]=['-f',str(P.REPO/'compose.stand-pg-live-search.yaml')]
             base+=['--profile','search']
             if search is not None:need(settings_sha==search['settings_sha256'] and P.search_image(env)==search['image_id'],'search_identity_changed')
+        if a.action=='export':
+            ex=root/'exports'
+            if not os.path.lexists(ex):
+                ex.mkdir(mode=0o700);os.chown(ex,65532,65532)
+            es=ex.lstat();need(stat.S_ISDIR(es.st_mode) and not ex.is_symlink() and (es.st_uid,es.st_gid,stat.S_IMODE(es.st_mode))==(65532,65532,0o700),'export_private_directory')
+            env['ARES_PG_EXPORT_DIR']=str(ex)
+            additions=['-f',str(P.REPO/'compose.stand-pg-export.yaml')]
+            if a.include_k01:additions+=['-f',str(P.REPO/'compose.stand-pg-export-k01.yaml')]
+            base[base.index('--profile'):base.index('--profile')]=additions;base+=['--profile','pg-export']
         active_override=root/'pg-live-worker-active.yaml'
         command=worker_command(d)+(['--enable-live-embedding'] if embedding is not None else [])+(['--enable-public-search'] if search is not None else [])
+        command+=['--approve-independent-review','--approve-provisional-normalization-draft']
         active_doc={'services':{'pg-live-parser':{'command':command}}}
         if a.action=='start':P.write_once(active_override,P.json_bytes(active_doc))
         if os.path.lexists(active_override):
@@ -149,11 +170,28 @@ def main(argv=None):
         def read_ready():
             inspect_db(True);need(state('k01-db')['running'],'k01_database_not_running')
             return compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','pg-live-admin','-m','ares_core.stand_pg_readiness',collect=True,timeout=180)
+        def verify_private_service(service,networks,binds,command=None,readonly_state=False):
+            ids=compose('ps','-a','-q',service,collect=True).decode().split()
+            need(len(ids)==1 and re.fullmatch(r'[0-9a-f]{12,64}',ids[0]),'private_service_identity')
+            def inspect(fmt):return P.strict_json(P.run(['docker','inspect',ids[0],'--format',fmt],env=env,collect=True))
+            labels=inspect('{{json .Config.Labels}}');need(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==service,'private_service_identity')
+            iid=P.run(['docker','image','inspect',project+'-operator','--format','{{.Id}}'],env=env,collect=True).decode().strip()
+            need(inspect('{{json .Image}}')==iid and inspect('{{json .Config.User}}')=='65532:65532'
+                 and inspect('{{json .HostConfig.ReadonlyRootfs}}') is True and inspect('{{json .HostConfig.PortBindings}}') in (None,{}),'private_service_identity')
+            need(set(inspect('{{json .NetworkSettings.Networks}}'))=={project+'_'+n for n in networks},'private_service_network')
+            mounts=inspect('{{json .Mounts}}');actual={(m.get('Source'),m.get('Destination'),m.get('RW')) for m in mounts if m.get('Type')=='bind'}
+            need(actual==set(binds),'private_service_mounts')
+            data=[m for m in mounts if m.get('Type')=='volume']
+            need(len(data)==1 and data[0].get('Name')==project+'_runtime-state' and data[0].get('Destination')=='/var/lib/ares' and data[0].get('RW') is (not readonly_state),'private_service_state')
+            if command is not None:need(inspect('{{json .Config.Cmd}}')==command,'private_service_command')
         def scan_start():
             no_legacy();need(state('snapshot-anchor')['running'],'snapshot_anchor_required')
             output(read_ready())
-            compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','pg-control-scan')
-            need(state('pg-control-scan')['running'],'scanner_not_running')
+            output(one('pg-results-setup'))
+            compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','pg-control-scan','pg-results-publisher')
+            need(state('pg-control-scan')['running'] and state('pg-results-publisher')['running'],'scanner_or_results_not_running')
+            verify_private_service('pg-control-scan',('pg-control',),[(str(sd/'app'),'/run/pg-control/app',False)],['run','--poll-seconds','2'],readonly_state=True)
+            verify_private_service('pg-results-publisher',('pg-control','k01'),[(str(sd/'observer'),'/run/pg-control/observer',False),(str(kd/'observer'),'/run/k01/observer',False)])
         no_legacy();verify_volume('runtime-state');compose('config','--quiet')
         if a.action=='provision':
             # No external transport or collector can run during fresh binding.
@@ -162,8 +200,10 @@ def main(argv=None):
             output(one('pg-control-setup'))
             output(one('pg-control-bind','--binding-id',d['binding_id'],'--max-jobs',str(d['max_jobs']),'--max-parallel',str(d['parallel']),'--expires',str(d['expires_at_epoch']),'--approve-fresh-postgres-control'))
             output(one('pg-live-admin','provision','--approve-live-neuraldeep','--timeout',str(d['timeout']),'--expires-at-epoch',str(d['expires_at_epoch']),'--max-provider-handoffs',str(MAX_INT),input_bytes=key));key=None
+            output(one('pg-live-admin','approve-independent-review-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-independent-raw-review'))
             for domain in ('normalization','taxonomy'):
                 output(one('pg-live-admin','approve-derived','--domain',domain,'--expires-at-epoch',str(d['expires_at_epoch']),'--approve-derived-egress'))
+            output(one('pg-live-admin','approve-neutral-provisional-normalization-draft-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-provisional-derived-draft'))
             output(read_ready());return 0
         if a.action=='provision-embedding':
             need(not state('pg-live-parser')['running'] and (not os.path.lexists(active_override) or embedding is not None),'fresh_worker_required')
@@ -184,6 +224,11 @@ def main(argv=None):
             P.search_container(project,env,compose,search)
             compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','searxng')
             P.search_container(project,env,compose,search,require=True,healthy=True);print('Private SearXNG started.');return 0
+        if a.action=='export':
+            args=['--output-dir','/run/ares-export','--approve-local-export','--max-candidates',str(a.max_candidates),'--max-k01-releases',str(a.max_k01_releases),'--max-total-bytes',str(a.max_total_bytes)]
+            if a.overlay_only:args.append('--overlay-only')
+            if a.include_k01:args.append('--include-k01')
+            output(one('pg-live-export',*args));print('Private owner export saved under installation/exports.');return 0
         if a.action=='readiness':output(read_ready());return 0
         if a.action=='start-scan':scan_start();return 0
         if a.action=='start':
@@ -191,16 +236,18 @@ def main(argv=None):
             if search is not None:P.search_container(project,env,compose,search,require=True,healthy=True)
             compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','pg-live-parser')
             need(state('pg-live-parser')['running'],'parser_not_running')
+            verify_private_service('pg-live-parser',('pg-control','pg-live-provider-egress','k01',*(['parser-search'] if search is not None else [])),
+                                   [(str(sd/'app'),'/run/pg-control/app',False),(str(kd/'app'),'/run/k01/app',False)],command)
             print('PostgreSQL scanner and provisional Parser worker started; semantic downstream authority is separate.');return 0
         if a.action=='status':
             inspect_db(True)
-            print(P.json_bytes({s:state(s) for s in ('pg-control-db','pg-control-scan','pg-live-parser')}).decode(),end='',flush=True)
+            print(P.json_bytes({s:state(s) for s in ('pg-control-db','pg-control-scan','pg-live-parser','pg-results-publisher')}).decode(),end='',flush=True)
             output(one('pg-live-admin','status'));return 0
         if a.action=='logs':
-            output(compose('logs','--no-color','--tail','50','pg-control-scan','pg-live-parser',collect=True,timeout=30));return 0
+            output(compose('logs','--no-color','--tail','50','pg-control-scan','pg-live-parser','pg-results-publisher',collect=True,timeout=30));return 0
         if a.action=='stop':
-            compose('stop','--timeout',str(d['deadline']+30),'pg-live-parser','pg-control-scan')
-            need(not state('pg-live-parser')['running'] and not state('pg-control-scan')['running'],'worker_stop')
+            compose('stop','--timeout',str(d['deadline']+30),'pg-live-parser','pg-control-scan','pg-results-publisher')
+            need(not state('pg-live-parser')['running'] and not state('pg-control-scan')['running'] and not state('pg-results-publisher')['running'],'worker_stop')
             if search is not None and state('searxng')['running']:
                 P.search_container(project,env,compose,search,require=True);compose('stop','searxng')
             print('PostgreSQL workers stopped; databases and queue retained.');return 0

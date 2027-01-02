@@ -275,12 +275,31 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
         # observation reauthorizes the same private root and exact identity.
         if expected_identity is not None and expected_identity!={"scope":scope,"source":source,"operator_id":operator}:
             raise ObservationError("observe.scope_changed")
-        if os.path.lexists(root/"postgres-control.json"):
-            raise ObservationError("observe.postgres_control_authoritative")
+        pg_bound=os.path.lexists(root/"postgres-control.json")
         sb=canonical_json(scope);key=sb.decode();binary=discover_runtime(runtime_binary);binary_state="binary_unavailable"
         if binary is not None and binary.is_file() and os.access(binary,os.X_OK):
             try:binary_state="matches_config" if _binary_digest(binary)==digest else "binary_mismatch"
             except OSError:pass
+        if pg_bound:
+            from .stand_dashboard_data import _runtime_rows,_versions
+            # Only F07 and native bundle state remain authoritative locally.
+            # Never open SQLite state.db or synthesize control counters.
+            with _readonly(root,"runtime.db") as runtime,_readonly(root,"bundles.db") as bundles:
+                unavailable={"available":False,"reason":"postgres_authoritative_results"}
+                b=_bundle(bundles,key,source,binary_state)
+                result={"format":FORMAT,"observed_at_epoch":at,"scope":scope,"source":source,
+                    "observation_mode":"owner_local_runtime_only_postgres_control","consistency":"per_database_read_transaction_not_cross_database_atomic",
+                    "runtime":_runtime(runtime,sb,source,at,config.get("runtime_stream")),
+                    "configured_capacity":{"source_buffer_count":policy.source.count,"source_buffer_bytes":policy.source.bytes,
+                      "ttl_seconds":policy.ttl_seconds,"installation_observation_limit":policy.max_observations,
+                      "max_attempts_per_observation":policy.max_attempts_per_observation,"max_output_operations":policy.max_output_operations},
+                    "control":unavailable,"feedback":unavailable,"scheduler":unavailable,"model_accounting":unavailable,
+                    "bundle":b,"external_observations":{"source_delivery":"not_measured","nats":"not_probed","temporal":"not_probed","runtime_process":"not_probed","provider":"not_probed","distributed_health":"unavailable"}}
+                if details_limit is not None:
+                    result["dashboard_details"]={"recent_observations":_runtime_rows(runtime,sb,source,at,details_limit),
+                        "recent_noncomplete":_runtime_rows(runtime,sb,source,at,details_limit,failures=True),
+                        "active_versions":_versions(bundles,key,source,b,details_limit)}
+                canonical_json(result);return result
         with ExitStack() as stack:
             runtime=stack.enter_context(_readonly(root,"runtime.db"));state=stack.enter_context(_readonly(root,"state.db"))
             bundles=stack.enter_context(_readonly(root,"bundles.db"))
@@ -335,6 +354,7 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
 def prometheus(report):
     """Closed labels, no IDs or mixed-currency totals; unknown samples omitted."""
     if report.get("format")!=FORMAT:raise ObservationError("observe.invalid_report")
+    if report.get("observation_mode")=="owner_local_runtime_only_postgres_control":raise ObservationError("observe.postgres_control_authoritative")
     lines=[]
     def family(name,help,values):
         samples=[]
