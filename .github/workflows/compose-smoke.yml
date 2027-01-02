@@ -28,8 +28,11 @@ jobs:
   smoke:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    # Prior 603-case suite took 1185s; allow growing full acceptance + service startup.
-    timeout-minutes: 40
+    # Prior 891-case full suite took 1741s. Actual new activation/ingress
+    # suite took 197s, PostgreSQL activation 108s and supervisor 76s locally,
+    # besides earlier execution/PG/retention additions and service startup.
+    # This is CI job headroom, not a model or per-task limit.
+    timeout-minutes: 50
     steps:
       - name: Check out public commit and verify Linux scripts under Windows-style Git conversion
         shell: bash
