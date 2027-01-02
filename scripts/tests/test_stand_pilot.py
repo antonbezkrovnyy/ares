@@ -192,6 +192,9 @@ else:raise AssertionError(a)
                       (pilot.REPO/'compose.stand-pilot-ci.yaml').read_text())
         self.assertIn('logging: {driver: none}',
                       (pilot.REPO/'compose.stand-pilot.yaml').read_text())
+        # Vector 0.64 requires an explicit Boolean argument, not a bare switch.
+        self.assertIn("command: [--config, /etc/vector/pilot.toml, --require-healthy, 'true']",
+                      (pilot.REPO/'compose.stand-pilot.yaml').read_text())
         self.cli('configure',*self.opts)
         self.cli('install')
         self.log.unlink()

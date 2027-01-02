@@ -39,7 +39,7 @@ services:
   vector:
     profiles: [pilot]
     image: '${ARES_PILOT_VECTOR_IMAGE:?Run explicit install first}'
-    command: [--config, /etc/vector/pilot.toml, --require-healthy]
+    command: [--config, /etc/vector/pilot.toml, --require-healthy, 'true']
     environment: *no-proxy
     user: '65532:65532'
     read_only: true
