@@ -15,6 +15,29 @@ bundled. The local Qt rcc is not MP SIEM SDK. At implementation time no
 authorized official SDK was installed, and no external SDK process, network,
 model request or product import was attempted.
 
+## Private SDK submodule
+
+The owner-supplied MP SIEM 28.0 delivery is held in the private `mpsmsdk`
+repository. This public repository pins its Git revision as a submodule at
+`vendor/mp-siem-sdk`; it contains no vendor archive or documentation bytes.
+Authorized operators can explicitly initialize the pinned submodule and fetch its
+LFS objects from the ARES checkout:
+
+```sh
+git submodule update --init -- vendor/mp-siem-sdk
+git -C vendor/mp-siem-sdk lfs pull
+```
+
+Use your existing authorized GitHub access. Do not embed credentials in
+`.gitmodules`, URLs, source code, container images or public CI. The ordinary
+ARES Rust/Python acceptance does not initialize the private submodule. Actual
+MP SIEM XP acceptance **requires** the SDK: the operator must verify the archive
+hashes and establish a supported, pinned installation before the RCC compile
+and normalizer-cli replay gate. If the private submodule, LFS objects, or required
+runtime/support files are unavailable, XP acceptance is blocked, not replaced by
+fixture or Rust-only validation. The separate private SDK compatibility study is
+not product-side import or vendor-supported Linux certification.
+
 ## Explicit installation inspection
 
 Prepare an owner-controlled offline host with official binaries, matching

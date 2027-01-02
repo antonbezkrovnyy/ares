@@ -34,3 +34,5 @@ runtime/target/
 **/*.pyc
 **/.env*
 **/secrets/
+# Private SDK checkout must never enter the public runtime build context.
+vendor/mp-siem-sdk/

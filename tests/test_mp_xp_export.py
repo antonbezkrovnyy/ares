@@ -110,6 +110,33 @@ class CompilerTests(unittest.TestCase):
         for e,t in zip(ex,target):
             with self.subTest(e["id"]):self.assertEqual(evaluate_ast(rules,mapping,e["raw"]),t["expected"])
         self.assertTrue(all(x["status"] in ("blocked","candidate_unverified") for x in capability_matrix()["rows"]))
+    def test_supplied_sdk_source_category_spelling_and_versioned_capability(self):
+        from ares_core.mp_xp_export import MAPPING_FORMAT_EXTENDED
+        rules,_,examples,_,mapping,_=fixture_suite()
+        extended=copy.deepcopy(mapping);extended["format"]=MAPPING_FORMAT_EXTENDED
+        category=next(r for r in extended["fields"] if r["target"]=="event_src.category")
+        category["value"]="Host-based firewall"
+        formula=compile_xp(rules,extended)
+        self.assertIn('"Host-based firewall"',formula)
+        self.assertEqual(evaluate_ast(rules,extended,examples[0]["raw"])["event_src.category"],"Host-based firewall")
+        category["value"]="Host-based firewal"
+        with self.assertRaisesRegex(BundleError,"xp.mapping_constant"):compile_xp(rules,extended)
+        category.clear();category.update(target="event_src.category",required=True,kind="lookup",field="action",
+                     mapping={"deny":"Host-based firewall","allow":"Host-based firewall"})
+        self.assertEqual(evaluate_ast(rules,extended,examples[0]["raw"])["event_src.category"],"Host-based firewall")
+        category["mapping"]["allow"]="Host-based firewal"
+        with self.assertRaisesRegex(BundleError,"xp.mapping_lookup"):compile_xp(rules,extended)
+        legacy=copy.deepcopy(mapping);category=next(r for r in legacy["fields"] if r["target"]=="event_src.category")
+        for value in ("Host-based firewall","Host-based firewal"):
+            category["value"]=value
+            with self.assertRaisesRegex(BundleError,"xp.mapping_constant"):compile_xp(rules,legacy)
+        for flags,expected in (({},"17f895ee92ec117efd11dedd7d8fed0439525c6bb91adc07169e9fbd293833dd"),
+                               ({"chain":True},"4eaeb0ed62f34d44dd6f8d9e8d535587741065ab68e0e17ad0ed20fc372c377e"),
+                               ({"parser_profiles":True},"889d489f3dea12543779df3fe943f242baf2a1952ead7375147efcf96498a748")):
+            self.assertEqual(content_digest(capability_matrix(**flags)),expected)
+        updated=capability_matrix(extended=True)
+        self.assertEqual(updated["format"],"ares.mp-siem-xp-capabilities/1.1.1")
+        self.assertNotEqual(content_digest(updated),"f814c70253d89c57d90014250ad0480acb4cef8b13be9af5425a04b178738660")
     def test_differential_mutations(self):
         rules=owner_rules("+05:30");mapping=fixture_mapping(rules);raw=fixture_raw(fixture_facts())
         rows=[raw[:i]+c+raw[i+1:] for i in range(0,len(raw),7) for c in (" ","~","é")]

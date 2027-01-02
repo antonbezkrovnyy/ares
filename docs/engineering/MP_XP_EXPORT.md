@@ -63,7 +63,13 @@ a source ref cannot silently substitute another graph component.
 `capability_matrix(parser_profiles=True)` reports the additional parser
 profiles; nonliteral candidates bind that versioned matrix. The separate
 `chain=True` and `extended=True` rows cover typed chains and expanded mappings
-respectively. No combination of flags authorizes a new codec/rule pairing.
+respectively. Extended mapping capabilities use version 1.1.1 after a
+cross-check with the supplied SDK taxonomy 28.0.904: accept the canonical
+Host-based firewall source category, not the misspelled value in the
+documentation. Existing candidate packages keep their immutable hashes;
+rebuild and reapprove an affected mapping rather than translating aliases.
+Other capability digests are unchanged. This check is not vendor execution
+proof. No combination of flags authorizes a new codec/rule pairing.
 All implemented rows candidate-unverified; other rows blocked.
 
 * Literal-template all five lexical modes: REST/COND, ASCII and byte bound,

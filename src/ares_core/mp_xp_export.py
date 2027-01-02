@@ -54,7 +54,7 @@ TARGET_TYPES={**LEGACY_TARGET_TYPES,**{f:"string" for f in DOCUMENTED_STRINGS},*
 def _cap(native,rust,xp,guards,blocked=False):
     return {"native":native,"rust":rust,"xp":xp,"guards":guards,"status":"blocked" if blocked else "candidate_unverified"}
 def capability_matrix(*,chain=False,extended=False,parser_profiles=False):
-    return {"format":"ares.mp-siem-xp-capabilities/1.1.0" if chain or extended or parser_profiles else CAPABILITY_FORMAT,"target":"mp_siem","product_version":PRODUCT_VERSION,
+    return {"format":("ares.mp-siem-xp-capabilities/1.1.1" if extended else "ares.mp-siem-xp-capabilities/1.1.0" if chain or parser_profiles else CAPABILITY_FORMAT),"target":"mp_siem","product_version":PRODUCT_VERSION,
         "official_doc_root":"https://help.ptsecurity.com/ru-RU/projects/siem/28.0/help/",
         "rows":[
             _cap("literal-template","bounded printable ASCII/full consumption","TEXT REST, COND, length/substr/find_substr/replace/drop [511735563,735707915,343488267,345396747,345437707,1256747275,3607594123]","one exact source/parser; byte bound, first delimiter, suffix; REST whitespace unverified"),
@@ -85,7 +85,7 @@ def capability_matrix(*,chain=False,extended=False,parser_profiles=False):
             _cap("target IPv4","canonical native IPv4 identity string","ipv4 [345140363]","exact capture provenance and null guard, installed target schema unverified"),
             *([_cap("ordered typed chains/1.1.0","exact published profile + transform/dictionary closure","guarded sequenced operations using documented functions [344993547,343488267,1256747275,346622603]","ASCII literal source; before/after string byte bounds; every step, no failed intermediate fallback; owner pinned closure")] if chain else []),
             _cap("new primitives and external lookup","separate native asset operations","not implemented","no table-list approximation",True),
-            *([_cap("documented MP 28.0 mapping 1.1.0","owner explicit semantic target projection","typed fields and enum/category tables [737430539,1084849419,1084831115,2203906443,1084763531]","exact documented Enum values; explicit complete category tuple; byte/count units; no inferred status/category or enrichment"),
+            *([_cap("documented MP 28.0 mapping 1.1.0","owner explicit semantic target projection","typed fields and enum/category tables [737430539,1084849419,1084831115,2203906443,1084763531]","exact documented Enum subset; Host-based firewall confirmed by supplied SDK taxonomy 28.0.904 (documentation typo rejected); explicit complete category tuple; byte/count units; no inferred status/category or enrichment"),
                 _cap("explicit native class filter","all competing classes, core roles and typed module applicability","guarded equality/presence/drop [342620939,346622603,3607594123]","literal ASCII parser only; explicit selected rule; optional false skip, unknown reject; timestamp applicability equals blocked; no automatic MP category inference")] if extended else []),
             _cap("target mapping","owner explicit mapping","mandatory fields [737430539,1084849419,1084831115]","all mandatory fields, enum/type, no guessed status"),
             _cap("regex/match","not normalization","regex/match [346478347,348205195]","vendor correlation/enrichment only; never emitted",True)]}

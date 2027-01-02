@@ -1,0 +1,3 @@
+[submodule "mp-siem-sdk"]
+	path = vendor/mp-siem-sdk
+	url = https://github.com/antonbezkrovnyy/mpsmsdk.git
