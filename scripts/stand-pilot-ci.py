@@ -36,7 +36,9 @@ def dashboard(token=None):
         c.close()
 
 
-def wait_for_counts(token, *, v2=False):
+def wait_for_counts(token, *, v2=False, complete_count=1, unknown_count=1, awaiting_plan_count=1):
+    # The unified live-load fixture contributes additional complete rows.
+    expected_accepted=complete_count+unknown_count
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         status, payload = dashboard(token)
@@ -46,12 +48,12 @@ def wait_for_counts(token, *, v2=False):
             f = s['feedback']
             accepted=r.get('retirement',{}).get('accepted_lifetime') if v2 else r['accepted_observations']
             complete=r['latest_outcomes']['complete']+(r.get('retirement',{}).get('retired_complete',0) if v2 else 0)
-            if (accepted == 2 and complete == 1
-                    and r['latest_outcomes']['unknown_format'] == 1
-                    and f.get('occurrences', {}).get('awaiting_plan') == 1
+            if (accepted == expected_accepted and complete == complete_count
+                    and r['latest_outcomes']['unknown_format'] == unknown_count
+                    and f.get('occurrences', {}).get('awaiting_plan') == awaiting_plan_count
                     and f.get('unconsumed_failure_journal_entries') == 0):
                 return
-            if accepted is not None and accepted > 2:
+            if accepted is not None and accepted > expected_accepted:
                 raise RuntimeError('pilot.duplicate_delivery')
         time.sleep(2)
     raise RuntimeError('pilot.synthetic_counts_not_observed')

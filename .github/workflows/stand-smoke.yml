@@ -297,7 +297,9 @@ jobs:
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Actual unified Vector V2 disk and persistent K01/Temporal pilot
+      - name: Actual unified Vector V2 disk + K01/Temporal + live parser (paced 10 EPS, offline fixture)
         shell: bash
         working-directory: ${{ runner.temp }}/ares-unified-control-ci
-        run: python3 scripts/stand-pilot-control-ci.py
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_pilot_control_ci.py
+          python3 scripts/stand-pilot-control-ci.py
