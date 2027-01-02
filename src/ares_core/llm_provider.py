@@ -567,6 +567,16 @@ class OpenAIProposalProvider:
         """
         return len(canonical_json(self._payload(context, max_output))) + 1024
 
+    def _connection(self, url, timeout, deadline):
+        return (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
+                context=ssl.create_default_context()) if url.scheme == "https" else
+                http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
+
+    def _response_wire_limit(self): return MAX_WIRE
+    def _response_accept(self): return "application/json"
+    def _check_response_headers(self, response): pass
+    def _decode_response(self, raw): return _decode(raw)
+
     def _send(self, payload, key, timeout, *, before_send=None):
         # This observation is diagnostic only. F04 has already marked DISPATCHED;
         # even a local pre-POST failure is not a ledger release or retry proof.
@@ -577,9 +587,7 @@ class OpenAIProposalProvider:
         try:
             url = urlsplit(self.config.endpoint)
             deadline = time.monotonic() + timeout
-            connection = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout,
-                             context=ssl.create_default_context()) if url.scheme == "https" else
-                          http.client.HTTPConnection(url.hostname, url.port, timeout=timeout))
+            connection = self._connection(url, timeout, deadline)
             # Establish DNS/TLS before writing any credential or model content.
             stage = "connect"
             connection.connect()
@@ -607,7 +615,7 @@ class OpenAIProposalProvider:
             sock.settimeout(remaining)
             stage = "post"  # from this line onward partial handoff is possible
             connection.request("POST", url.path, body=payload, headers={
-                "Content-Type": "application/json", "Accept": "application/json",
+                "Content-Type": "application/json", "Accept": self._response_accept(),
                 "Authorization": "Bearer " + key, "Connection": "close",
             })
             # Keep the socket reference for response reads even if http.client detaches it.
@@ -619,22 +627,24 @@ class OpenAIProposalProvider:
             response = connection.getresponse()
             if response.status != 200:
                 fail("http_status_non200",status=response.status)
+            self._check_response_headers(response)
             stage = "response_body"
             chunks = bytearray()
+            wire_limit = self._response_wire_limit()
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0: fail("deadline_elapsed")
                 if sock and sock.fileno() >= 0:
                     sock.settimeout(remaining)
-                chunk = response.read1(min(16384, MAX_WIRE + 1 - len(chunks)))
+                chunk = response.read1(min(16384, wire_limit + 1 - len(chunks)))
                 if not chunk:
                     break
                 chunks.extend(chunk)
-                if len(chunks) > MAX_WIRE: fail("response_too_large")
+                if len(chunks) > wire_limit: fail("response_too_large")
             if time.monotonic() > deadline: fail("deadline_elapsed")
             if response.length not in (None,0): fail("response_truncated")
             stage = "response_decode"
-            return _decode(bytes(chunks))
+            return self._decode_response(bytes(chunks))
         except TransportUnknown:
             raise
         except Exception as exc:

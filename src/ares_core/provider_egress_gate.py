@@ -76,7 +76,8 @@ def _binding(b,identity,digest):
     validate_id(b['case_id']);tr=validate_contract('EntityRef',b['task_ref']);rr=validate_contract('PolicyRef',b['route_ref'])
     need(tr['scope']==identity['scope']==rr['entity']['scope'] and tr['kind']=='task' and b['domain'] in ('parser','normalization','taxonomy') and positive(b['expires_at_ms']) and all(is_digest(b[k]) for k in ('origin_manifest_digest','plan_sha256','suite_sha256')),'binding')
     return b
-SCHEMA=(
+HTTPS_APPROVAL_SCHEMA='CREATE TABLE IF NOT EXISTS provider_https_approval(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,file_sha TEXT NOT NULL,PRIMARY KEY(scope,source,operator_id))'
+SCHEMA=(HTTPS_APPROVAL_SCHEMA,
 '''CREATE TABLE IF NOT EXISTS provider_egress_account(installation TEXT NOT NULL,account_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,highwater_ms INTEGER NOT NULL,PRIMARY KEY(installation,account_id))''',
 '''CREATE TABLE IF NOT EXISTS provider_egress_policy(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,file_sha TEXT NOT NULL,revoked INTEGER NOT NULL,PRIMARY KEY(scope,source,operator_id))''',
 '''CREATE TABLE IF NOT EXISTS provider_egress_binding(scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,task_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,task_id))''',
@@ -298,4 +299,6 @@ class ProviderEgressGate:
             summary=db.execute('SELECT count(*),max(recorded_at_ms) FROM provider_egress_handoff WHERE installation=? AND account_id=?',(self.installation,p['account_id'])).fetchone()
             need((summary[1] or 0)==a['highwater_ms'],'account_integrity')
             total=summary[0]
-            return {'enabled':not revoked and now<p['expires_at_ms'] and now>=a['highwater_ms'],'network_mode':'none','rate_scope':RATE_SCOPE,'policy_digest':d,'revoked':revoked,'possible_handoffs':total,'max_concurrent':plan.max_concurrent,'requests_per_minute':plan.requests_per_minute,'context_tokens':plan.context_tokens,'max_completion_tokens':plan.max_completion_tokens,'clock_regression':now<a['highwater_ms'],'actual_provider_calls':0}
+            # A possible handoff is not an observed provider execution.
+            actual_calls=None if db.execute('SELECT count(*) FROM provider_https_approval').fetchone()[0] else 0
+            return {'enabled':not revoked and now<p['expires_at_ms'] and now>=a['highwater_ms'],'network_mode':'none','rate_scope':RATE_SCOPE,'policy_digest':d,'revoked':revoked,'possible_handoffs':total,'max_concurrent':plan.max_concurrent,'requests_per_minute':plan.requests_per_minute,'context_tokens':plan.context_tokens,'max_completion_tokens':plan.max_completion_tokens,'clock_regression':now<a['highwater_ms'],'actual_provider_calls':actual_calls}
