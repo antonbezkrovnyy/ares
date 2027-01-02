@@ -24,7 +24,8 @@ from .contracts import MAX_WIRE_BYTES, canonical_json, load_json, validate_id
 from .domains.rules import token
 from .f07_pilot import runtime_binary
 from .runtime_flow import FlowError
-from .runtime_stand import RuntimeStand, StandError, _owned_file, _private_dir
+from .runtime_stand import RuntimeStand, StandError, HORIZON_FORMAT, _owned_file, _private_dir
+from . import runtime_delivery_horizon as horizon
 
 
 class IngressError(ValueError):
@@ -36,15 +37,17 @@ def require(ok, code):
         raise IngressError(code)
 
 
-def _body_bound(batch_rows, frame_bytes):
+def _body_bound(batch_rows, frame_bytes, *, v2=False):
     # Compact Vector NDJSON, exact UUID and standard padded base64 overhead.
-    envelope=len(canonical_json({'id':'00000000-0000-4000-8000-000000000000','raw_b64':''}))+1
+    sample={'id':'00000000-0000-4000-8000-000000000000','raw_b64':''}
+    if v2:sample['received_at_ms']=horizon.MAX_MS
+    envelope=len(canonical_json(sample))+1
     bound=batch_rows*(envelope+4*((frame_bytes+2)//3))
     require(bound<=MAX_WIRE_BYTES,'ingress.batch_wire_bound')
     return bound
 
 
-def decode_batch(body, batch_rows):
+def decode_batch(body, batch_rows, *, v2=False):
     """Validate complete closed envelope before any state mutation."""
     lines=body.split(b'\n',batch_rows)
     if lines[-1]==b'':
@@ -54,14 +57,15 @@ def decode_batch(body, batch_rows):
     for line in lines:
         try:
             item=load_json(line)
-            require(type(item) is dict and set(item)=={'id','raw_b64'},'ingress.event_shape')
+            require(type(item) is dict and set(item)==({'id','raw_b64','received_at_ms'} if v2 else {'id','raw_b64'}),'ingress.event_shape')
             id_=validate_id(item['id']);encoded=item['raw_b64']
             require(type(encoded) is str and id_ not in seen,'ingress.event_shape')
             rb=base64.b64decode(encoded,validate=True)
             require(base64.b64encode(rb).decode('ascii')==encoded,'ingress.event_base64')
+            if v2:horizon.validate_stamp(id_,item['received_at_ms'])
         except (ValueError,TypeError,binascii.Error):
             raise IngressError('ingress.event_shape') from None
-        seen.add(id_);rows.append((id_,rb))
+        seen.add(id_);rows.append((id_,rb,item['received_at_ms']) if v2 else (id_,rb))
     return rows
 
 
@@ -90,7 +94,7 @@ def _identity(stand):
 
 
 class VectorIngress:
-    def __init__(self,root,*,binary,source,bind,port,batch_rows,idle_seconds,poll_seconds,approved,allow_nonloopback=False,stop=None,emit=None):
+    def __init__(self,root,*,binary,source,bind,port,batch_rows,idle_seconds,poll_seconds,approved,allow_nonloopback=False,stop=None,emit=None,v2=False):
         require(approved is True and token(source),'ingress.local_approval_required')
         try:
             addr=ipaddress.IPv4Address(bind)
@@ -108,7 +112,7 @@ class VectorIngress:
         self.emit=emit if emit is not None else lambda row:print(canonical_json(row).decode(),flush=True)
         self.counts=Counter();self.outcomes=Counter();self.pinned=None
         self.frame_bytes=None;self.max_body=None
-        self.last_pause=None
+        self.last_pause=None;self.v2=v2;self.horizon_policy=None;self.clock_anchor=None
 
     def report(self,state,**extra):
         # Process-lifetime transport counters only. No raw, IDs, peer or body.
@@ -124,7 +128,12 @@ class VectorIngress:
                     require(self.batch_rows<=stand.policy.max_batch,'ingress.batch_rows')
                     require(stand.active_pin() is not None,'ingress.source_not_bootstrapped')
                     self.pinned=_identity(stand);self.frame_bytes=stand.policy.max_input_bytes
-                    self.max_body=_body_bound(self.batch_rows,self.frame_bytes)
+                    require((stand.format==HORIZON_FORMAT)==self.v2,'ingress.delivery_version')
+                    if self.v2:
+                        self.horizon_policy=horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source)
+                        require(self.horizon_policy is not None,'ingress.horizon_not_configured')
+                        self.clock_anchor=(time.time(),time.monotonic())
+                    self.max_body=_body_bound(self.batch_rows,self.frame_bytes,v2=self.v2)
                     return True
             except StandError as exc:
                 if str(exc)!='stand.busy':
@@ -132,18 +141,40 @@ class VectorIngress:
                 self.stop.wait(self.poll)
         return False
 
+    def _clock_ok(self):
+        """Live daemon wall/monotonic jump check. Restart uses durable highwater."""
+        wall,mono=time.time(),time.monotonic();old_wall,old_mono=self.clock_anchor
+        if abs((wall-old_wall)-(mono-old_mono))>self.horizon_policy.clock_skew_seconds:return False
+        self.clock_anchor=(wall,mono);return True
+
     def deliver(self,rows):
         """Durable F07 acceptance, not atomic batch, not output/model success."""
-        n=new=duplicates=uncertain=0;outcomes=Counter();code=200;reason='all_committed'
+        n=new=duplicates=uncertain=stale=0;outcomes=Counter();code=200;reason='all_committed'
         self.counts['batches_received']+=1
         try:
             with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
                 require(_identity(stand)==self.pinned,'ingress.stand_identity_changed')
-                for event_id,raw in rows:
+                require((stand.format==HORIZON_FORMAT)==self.v2,'ingress.delivery_version')
+                if self.v2:
+                    require(self.horizon_policy==horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source),'ingress.horizon_policy_changed')
+                    if self._clock_ok():
+                        # A projection journal may be created after horizon activation;
+                        # never retire referenced history from another journal.
+                        if any(os.path.lexists(stand.root/('projections.db'+suffix)) for suffix in ('','-wal','-shm','-journal')):
+                            code=503;reason='retirement.projection_journal_present'
+                        else:
+                            maintenance=horizon.maintain(stand.flow,self.horizon_policy,limit=stand.policy.max_batch)
+                            if maintenance.get('blocked_reason') in ('delivery.clock_regression','delivery.clock_step'):code=503;reason=maintenance['blocked_reason']
+                    else:code=503;reason='delivery.clock_step'
+                for item in rows:
+                    if code!=200:break
+                    event_id,raw=item[:2]
                     if self.stop.is_set():
                         code=503;reason='ingress.stopping';break
                     try:
-                        result=stand.ingest_bytes(event_id,0,raw)
+                        if self.v2 and not self._clock_ok():
+                            code=503;reason='delivery.clock_step';break
+                        result=stand.ingest_bytes(event_id,0,raw,delivery_time_ms=item[2] if self.v2 else None)
                     except FlowError as exc:
                         if str(exc)=='delivery_identity_conflict':
                             code=409;reason='ingress.delivery_identity_conflict';break
@@ -152,7 +183,11 @@ class VectorIngress:
                     except Exception:
                         uncertain+=1;code=503;reason='ingress.intake_uncertain';break
                     if not result['ack']:
+                        if self.v2 and result.get('terminal') is True and result['outcome']=='stale_rejected':
+                            stale+=1;outcomes['stale_rejected']+=1;continue
                         require(result['outcome']=='backpressure','ingress.intake_refused')
+                        if result.get('reason') in ('delivery.clock_regression','delivery.clock_future','delivery.clock_step'):
+                            code=503;reason=result['reason'];break
                         code=429;reason=('storage.metadata_limit' if result.get('reason')=='storage.metadata_limit' else 'runtime.raw_backpressure');break
                     n+=1;duplicates+=int(result['duplicate']);new+=int(not result['duplicate'])
                     outcomes[result['outcome']]+=1
@@ -160,7 +195,10 @@ class VectorIngress:
             code=503;reason='stand.busy' if str(exc)=='stand.busy' else 'ingress.stand_unavailable'
         except Exception:
             code=503;reason='ingress.stand_unavailable'
-        require(code!=200 or n==len(rows),'ingress.incomplete_ack')
+        require(code!=200 or n+stale==len(rows),'ingress.incomplete_ack')
+        if self.v2:
+            self.counts['stale_rejected_delivery_attempts']+=stale
+            if code==200:reason='all_settled'
         self.counts['durable_accepted_deliveries']+=n
         self.counts['durable_new_observations']+=new
         self.counts['durable_duplicate_deliveries']+=duplicates
@@ -175,10 +213,13 @@ class VectorIngress:
             self.last_pause=reason
         # A non-2xx reply may follow partial commits. Retry the original batch
         # with stable UUIDs; do not infer missing rows from non-2xx.
-        return code,{'status':'accepted' if code==200 else 'not_fully_acknowledged',
+        report={'status':'accepted' if code==200 else 'not_fully_acknowledged',
                      'reason':reason,'rows':len(rows),'durable_accepted':n,'new':new,
                      'duplicates':duplicates,'uncertain':uncertain,'outcomes':dict(outcomes),
                      'all_durable':code==200}
+        if self.v2:
+            report.pop('all_durable');report.update(status='settled' if code==200 else 'not_fully_settled',stale_rejected=stale,all_settled=code==200)
+        return code,report
 
     def serve(self):
         with exclusive_ingress(self.root):
@@ -243,7 +284,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         ingress=self.server.ingress
-        if self.path!='/v1/events':
+        if self.path!=('/v2/events' if ingress.v2 else '/v1/events'):
             self._reply(404,{'status':'rejected','reason':'ingress.route'});return
         lengths=self.headers.get_all('Content-Length',[])
         types=self.headers.get_all('Content-Type',[])
@@ -270,7 +311,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(408,{'status':'rejected','reason':'ingress.body_incomplete'});return
         self.connection.settimeout(ingress.idle)
         try:
-            rows=decode_batch(bytes(body),ingress.batch_rows)
+            rows=decode_batch(bytes(body),ingress.batch_rows,v2=ingress.v2)
         except IngressError as exc:
             ingress.counts['malformed_batches']+=1
             self._reply(400,{'status':'rejected','reason':str(exc)});return
@@ -290,6 +331,7 @@ def main(argv=None):
     p.add_argument('--poll-seconds',default=.2,type=float)
     p.add_argument('--approve-local-processing',required=True,action='store_true')
     p.add_argument('--allow-nonloopback',action='store_true')
+    p.add_argument('--delivery-v2',action='store_true')
     a=p.parse_args(argv);stop=threading.Event();server=None
     def halt(*_):stop.set()
     signal.signal(signal.SIGTERM,halt);signal.signal(signal.SIGINT,halt)
@@ -298,7 +340,7 @@ def main(argv=None):
         require(binary is not None,'ingress.rust_required')
         server=VectorIngress(a.root,binary=binary,source=a.source,bind=a.bind,port=a.port,
                              batch_rows=a.batch_rows,idle_seconds=a.idle_timeout_seconds,poll_seconds=a.poll_seconds,
-                             approved=a.approve_local_processing,allow_nonloopback=a.allow_nonloopback,stop=stop)
+                             approved=a.approve_local_processing,allow_nonloopback=a.allow_nonloopback,stop=stop,v2=a.delivery_v2)
         server.serve();return 0
     except IngressError as exc:
         reason=str(exc)

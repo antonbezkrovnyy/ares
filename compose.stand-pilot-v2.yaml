@@ -1,0 +1,4 @@
+# Explicit V2-only overlay; same private internal network, no new host ports.
+services:
+  ingress:
+    command: [--bind, '0.0.0.0', --allow-nonloopback, --port, '5515', --source, '${ARES_PILOT_SOURCE:?}', --approve-local-processing, --batch-rows, '${ARES_PILOT_BATCH_ROWS:?}', --idle-timeout-seconds, '${ARES_PILOT_IDLE_SECONDS:?}', --delivery-v2]

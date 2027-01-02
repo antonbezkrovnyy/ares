@@ -65,8 +65,11 @@ elif a[:1]==['compose']:
  assert os.environ['ARES_PILOT_VECTOR_IMAGE']==image
  assert a[a.index('--project-name')+1]==p
  assert 'wrong-project' not in a
- if 'operator' in a and a[-1]=='status' and 'run' in a:
-  print(json.dumps({{'source':'synthetic.audit','active':{{'bundle_id':'yes'}},'capacity':{{'max_batch':100,'max_input_bytes':4096}},'runtime':{{'accepted':0}}}}))
+ if 'operator' in a and 'run' in a and (a[-1]=='status' or 'allow_unconfigured_horizon=True' in a[-1]):
+  with open({str(self.log)!r}) as f:activated=any('approve-v2-expiring-delivery-horizon' in ' '.join(json.loads(line)) for line in f)
+  st={{'source':'synthetic.audit','active':{{'bundle_id':'yes'}},'capacity':{{'max_batch':100,'max_input_bytes':4096}},'runtime':{{'accepted':0}},'scope':{{'installation_id':'test','tenant_id':'test','environment_id':'test'}},'operator_id':'test','format':'ares.local.stand/3.0.0' if activated else 'ares.local.stand/1.0.0'}}
+  if activated:st['runtime']['delivery_horizon']={{'configured':True}}
+  print(json.dumps(st))
  elif a[-1]=='observe':print('{{"snapshot":"synthetic-command-fixture"}}')
  elif a[-1]=='--check':print('pilot.dashboard_listener_verified')
  elif a[-1]=='--print-url':print('http://127.0.0.1:8765/#'+'X'*43)
@@ -222,6 +225,25 @@ else:raise AssertionError(a)
             self.assertNotIn(PASSWORD.encode(),r.stderr)
             self.assertNotIn(b'private-token',r.stderr)
             self.assertEqual(b'actual failing command details' in r.stderr,diagnostic)
+
+    def test_explicit_v2_config_activation_and_overlay(self):
+        self.cli('configure',*self.opts)
+        self.cli('configure',*self.opts,'--delivery-v2')
+        self.assertIn('/v1/events',(self.root/'pilot-vector.toml').read_text())
+        v2=tomllib.loads((self.root/'pilot-vector-v2.toml').read_text())
+        self.assertEqual(v2['sinks']['local_ares']['uri'],'http://ingress:5515/v2/events')
+        self.assertEqual(v2['sinks']['local_ares']['encoding']['only_fields'],['id','received_at_ms','raw_b64'])
+        self.cli('install','--delivery-v2')
+        self.cli('start','--delivery-v2',success=False)
+        self.cli('activate-horizon','--delivery-v2','--delivery-horizon-seconds','20','--clock-skew-seconds','2','--min-completed-age-seconds','3','--max-tombstones','40','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+        self.cli('start','--delivery-v2')
+        conn,_=self.listener.accept()
+        with conn:self.assertEqual(conn.recv(1),b'')
+        self.cli('start',success=False) # V1 cannot restart a V3 stand.
+        overlay=str(pilot.REPO/'compose.stand-pilot-v2.yaml')
+        self.assertTrue(any(overlay in a and 'validate' in a for a in self.calls()))
+        self.assertTrue(any(overlay in a and a[-2:]==['dashboard','ingress'] for a in self.calls()))
+        self.assertTrue(any('approve-v2-expiring-delivery-horizon' in ' '.join(a) for a in self.calls()))
 
     def test_tampered_config_fails_before_docker(self):
         self.cli('configure',*self.opts);f=self.root/'pilot-vector.toml'

@@ -24,9 +24,9 @@ import test_stand_learning as learning_fixture
 from test_stand_research import route,KEY,MODEL
 @skipUnless(runtime_binary(),"actual Rust runtime required")
 class LearningExecutionTests(TestCase):
-    def setUp(self):
+    def setUp(self,*,postgres_schema=None):
         f=learning_fixture.LearningTests("test_exact_synthetic_unknown_prepares_one_durable_task_and_reopens")
-        f.setUp();self.addCleanup(f.doCleanups);f.fixture();self.f=f
+        f.setUp();self.addCleanup(f.doCleanups);f.fixture(postgres_schema=postgres_schema);self.f=f
         f.approve()
         first=f.cli("tick");self.assertEqual(first["queue_states"]["prepared"],1,first)
         self.work=first["recent_work"][0]

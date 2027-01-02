@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual Docker/Vector synthetic acceptance, isolated disposable CI project."""
+import argparse
 import http.client
 import json
 import os
@@ -35,7 +36,7 @@ def dashboard(token=None):
         c.close()
 
 
-def wait_for_counts(token):
+def wait_for_counts(token, *, v2=False):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         status, payload = dashboard(token)
@@ -43,18 +44,33 @@ def wait_for_counts(token):
             s = json.loads(payload)['snapshot']
             r = s['runtime']
             f = s['feedback']
-            if (r['accepted_observations'] == 2 and r['latest_outcomes']['complete'] == 1
+            accepted=r.get('retirement',{}).get('accepted_lifetime') if v2 else r['accepted_observations']
+            complete=r['latest_outcomes']['complete']+(r.get('retirement',{}).get('retired_complete',0) if v2 else 0)
+            if (accepted == 2 and complete == 1
                     and r['latest_outcomes']['unknown_format'] == 1
                     and f.get('occurrences', {}).get('awaiting_plan') == 1
                     and f.get('unconsumed_failure_journal_entries') == 0):
                 return
-            if r['accepted_observations'] > 2:
+            if accepted is not None and accepted > 2:
                 raise RuntimeError('pilot.duplicate_delivery')
         time.sleep(2)
     raise RuntimeError('pilot.synthetic_counts_not_observed')
 
 
-def main():
+def wait_v2_lifetime(token,expected):
+    deadline=time.monotonic()+180
+    while time.monotonic()<deadline:
+        code,payload=dashboard(token)
+        if code==200:
+            r=json.loads(payload)['snapshot']['runtime']
+            got=r.get('retirement',{}).get('accepted_lifetime')
+            if got==expected:return r
+            if got is not None and got>expected:raise RuntimeError('pilot.duplicate_delivery')
+        time.sleep(.5)
+    raise RuntimeError('pilot.v2_lifetime_not_observed')
+
+def main(argv=None):
+    p=argparse.ArgumentParser(allow_abbrev=False);p.add_argument('--delivery-v2',action='store_true');a=p.parse_args(argv);v2=a.delivery_v2
     # The dashboard always selects loopback 8765. Do not disrupt a pre-existing
     # local listener, and reserve an ephemeral collector port for this new project.
     for sockname in [('127.0.0.1', 8765)]:
@@ -70,7 +86,7 @@ def main():
         def stand(action, *args, **kw):
             return execute('sh', 'scripts/stand.sh', action, d, *args, **kw)
         def pilot(action, *args, **kw):
-            return execute(sys.executable, 'scripts/stand-pilot.py', action, d, *args, **kw)
+            return execute(sys.executable, 'scripts/stand-pilot.py', action, d, *(['--delivery-v2'] if v2 else []), *args, **kw)
         installed = False
         broker = False
         try:
@@ -84,7 +100,7 @@ def main():
             installed = True
             stand('start')
             broker = True
-            stand('operator', 'init', '--demo-policy', '--source', 'synthetic.audit')
+            stand('operator', 'init', '--demo-policy', '--source', 'synthetic.audit', *(['--ttl-seconds','2','--max-observations','4'] if v2 else []))
             stand('sample-prepare')
             root = '/var/lib/ares/synthetic-sample'
             bundle = json.loads(stand('operator', 'admit-native', '--rules',
@@ -92,6 +108,8 @@ def main():
                                       root+'/controls-kv.json',capture=True))['bundle_id']
             stand('operator', 'activate-native', '--bundle-id', bundle,
                   '--expected-bundle-id', 'none', '--operation-id', str(uuid4()))
+            if v2:
+                pilot('activate-horizon','--delivery-horizon-seconds','8','--clock-skew-seconds','1','--min-completed-age-seconds','1','--max-tombstones','4','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
             diagnostics = ['--ci-synthetic-startup-diagnostics'] if os.getenv('GITHUB_ACTIONS') == 'true' else []
             pilot('start', *diagnostics)
             token = pilot('url', capture=True).decode().strip().split('#', 1)[1]
@@ -102,13 +120,28 @@ def main():
                           b' op=read object=doc-12 bytes=2048\n')
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
                 s.sendto(b'unknown '+SECRET_MARKER, ('127.0.0.1',port))
-            wait_for_counts(token)
+            wait_for_counts(token,v2=v2)
             pilot('stop')
             pilot('start')
             new = pilot('url', capture=True).decode().strip().split('#', 1)[1]
             if new == token or dashboard(token)[0] != 403 or dashboard()[0] != 403:
                 raise RuntimeError('pilot.dashboard_old_capability')
-            wait_for_counts(new)
+            wait_for_counts(new,v2=v2)
+            if v2:
+                # More known traffic than both configured hot + tombstone caps.
+                # Each actual TCP/UDP frame passes the pinned VRL epoch binding.
+                for i in range(10):
+                    time.sleep(3)
+                    frame=b'2026-03-10T13:15:00+03:00 user='+SECRET_MARKER+b' op=read object=doc-12 bytes=2048'
+                    if i%2:
+                        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(frame,('127.0.0.1',port))
+                    else:
+                        with socket.create_connection(('127.0.0.1',port),timeout=10) as s:s.sendall(frame+b'\n')
+                    report=wait_v2_lifetime(new,3+i)
+                retired=report['retirement'];h=report['delivery_horizon']
+                if not (report['accepted_observations']<=4 and retired['tombstones']<=4 and h['expired_v2_tombstones']>0 and retired['accepted_lifetime']==12 and h['stale_delivery_attempts']==0):
+                    raise RuntimeError('pilot.v2_horizon_not_exercised')
+                print('Actual pinned Vector V2 TCP/UDP horizon churn and bounded receipts verified.')
             print('Actual Vector TCP/UDP, durable acceptance, K06 and private dashboard restart verified.')
         finally:
             # Only the fresh isolated CI project's four pilot services and NATS.

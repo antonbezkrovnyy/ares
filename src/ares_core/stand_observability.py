@@ -108,6 +108,10 @@ def _runtime(db,scope,source,now):
         if r is not None:
             result['retirement']={**r,'accepted_lifetime':result['accepted_observations']+r['retired_complete'],
                 'duplicate_deliveries_lifetime':result['accepted_duplicate_deliveries']+r['retired_duplicate_deliveries']}
+    if _table(db,"live_delivery_policy"):
+        from .runtime_delivery_horizon import status
+        h=status(db,scope,source)
+        if h is not None:result['delivery_horizon']=h
     return result
 
 def _feedback(runtime,state,sb,key,source):
@@ -307,6 +311,8 @@ def prometheus(report):
     numbers("runtime_",r,("accepted_observations","accepted_duplicate_deliveries","accepted_deliveries","attempts","replay_attempts","refused_deliveries","last_received_age_seconds","last_completed_age_seconds"))
     if "retirement" in r:
         numbers("runtime_retirement_",r["retirement"],("tombstones","tombstones_installation","tombstone_limit","tombstones_remaining","retired_complete","retired_duplicate_deliveries","accepted_lifetime","duplicate_deliveries_lifetime"))
+    if "delivery_horizon" in r:
+        numbers("runtime_delivery_horizon_",r["delivery_horizon"],("horizon_seconds","clock_skew_seconds","highwater_epoch_ms","stale_delivery_attempts","expired_v2_tombstones","epoch_records"))
     buckets("runtime_observations",r["latest_outcomes"],_OUTCOMES,"outcome");buckets("runtime_attempts_by_outcome",r["attempt_outcomes"],_OUTCOMES,"outcome")
     buckets("runtime_input_availability",r["availability"],_AVAIL,"availability")
     numbers("runtime_buffer_",r["buffer"],("physically_retained_count","physically_retained_bytes","expired_unswept_count","expired_unswept_bytes","recoverable_by_retention_count","recoverable_by_retention_bytes","oldest_recoverable_age_seconds"))

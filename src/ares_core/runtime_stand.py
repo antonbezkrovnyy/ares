@@ -31,6 +31,7 @@ from .temporal_adapter import ActivityBackend, Binding, workflow_id
 
 FORMAT = "ares.local.stand/1.0.0"
 RETIREMENT_FORMAT = "ares.local.stand/2.0.0"
+HORIZON_FORMAT = "ares.local.stand/3.0.0"
 CHANNEL = "stand-control"
 CONFIG = "stand.json"
 _FILES=("bundles.db","runtime.db","state.db",".operator.lock")
@@ -115,7 +116,7 @@ def _policy(p):
 
 
 def _decode_config(value):
-    _need(type(value) is dict and set(value)=={"format","scope","source","operator_id","policy","runtime_sha256"} and value["format"] in {FORMAT,RETIREMENT_FORMAT},
+    _need(type(value) is dict and set(value)=={"format","scope","source","operator_id","policy","runtime_sha256"} and value["format"] in {FORMAT,RETIREMENT_FORMAT,HORIZON_FORMAT},
           "stand.config_invalid")
     scope=validate_scope(value["scope"]); operator=validate_id(value["operator_id"])
     _need(token(value["source"]), "stand.source_invalid")
@@ -287,10 +288,10 @@ class RuntimeStand:
         return cls.open(root,runtime_binary=binary)
 
     @classmethod
-    def open(cls,root,*,runtime_binary=None):
-        return cls(root,runtime_binary=runtime_binary)
+    def open(cls,root,*,runtime_binary=None,allow_unconfigured_horizon=False):
+        return cls(root,runtime_binary=runtime_binary,allow_unconfigured_horizon=allow_unconfigured_horizon)
 
-    def __init__(self,root,*,runtime_binary=None):
+    def __init__(self,root,*,runtime_binary=None,allow_unconfigured_horizon=False):
         self.root=_private_dir(Path(root))
         self._lock_fd=_lock(self.root)
         self._stack=ExitStack()
@@ -312,6 +313,10 @@ class RuntimeStand:
             self.bundles=BundleRegistry(self.root/"bundles.db",self.runtime.gate)
             self.flow=self._stack.enter_context(RuntimeFlow(self.root/"runtime.db",events,
                 self.bundles.pin,self._evaluate,policy=self.policy))
+            from .runtime_delivery_horizon import policy_for
+            horizon=policy_for(self.flow.db,canonical_json(self.scope),self.source)
+            _need(horizon is None or self.format==HORIZON_FORMAT,'delivery.config_version_mismatch')
+            _need(self.format!=HORIZON_FORMAT or horizon is not None or allow_unconfigured_horizon is True,'delivery.horizon_not_configured')
             self.store=self._stack.enter_context(SQLiteStateStore(self.root/"state.db"))
             self.session=self.store.session(self.scope,self.operator_id,roles=("owner",))
             self.reconciler=ResearchReconciler(self.session,self.flow)
@@ -360,12 +365,14 @@ class RuntimeStand:
                 "model_calls_added_by_command":0}
 
     def ingest(self,upload_id,position,raw):
+        _need(self.format!=HORIZON_FORMAT,'delivery.v2_required')
         _need(self.active_pin() is not None,"stand.source_not_bootstrapped")
         return self.flow.ingest(self.scope,self.source,upload_id,position,raw)
 
-    def ingest_bytes(self, upload_id, position, raw):
+    def ingest_bytes(self, upload_id, position, raw, *, delivery_time_ms=None):
+        _need((self.format==HORIZON_FORMAT)==(delivery_time_ms is not None),'delivery.v2_required')
         _need(self.active_pin() is not None,"stand.source_not_bootstrapped")
-        return self.flow.ingest_bytes(self.scope,self.source,upload_id,position,raw)
+        return self.flow.ingest_bytes(self.scope,self.source,upload_id,position,raw,delivery_time_ms=delivery_time_ms)
 
     def observation(self,observation_id):
         result=self.flow.status(self.scope,observation_id)

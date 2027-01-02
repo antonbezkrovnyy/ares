@@ -10,7 +10,26 @@ on:
       - 'compose.stand.yaml'
       - 'compose.stand-worker.yaml'
       - 'compose.stand-pilot.yaml'
+      - 'compose.stand-pilot-v2.yaml'
+      - 'deploy/vector-pilot-v2.toml'
+      - 'src/ares_core/runtime_delivery_horizon.py'
+      - 'src/ares_core/runtime_retention.py'
+      - 'src/ares_core/stand_delivery_horizon.py'
+      - 'src/ares_core/stand_retention.py'
+      - 'tests/test_delivery_horizon.py'
+      - 'tests/test_stand_delivery_horizon.py'
       - 'compose.stand-pilot-ci.yaml'
+      - 'compose.stand-k01.yaml'
+      - 'scripts/stand-k01*.py'
+      - 'scripts/tests/test_stand_k01.py'
+      - 'src/ares_core/stand_pg_compose.py'
+      - 'src/ares_core/stand_knowledge_backend.py'
+      - 'src/ares_core/knowledge_registry.py'
+      - 'src/ares_core/knowledge_migrations/**'
+      - 'tests/stand_k01_container_check.py'
+      - 'tests/stand_k01_local_role_check.py'
+      - 'tests/test_stand_knowledge_postgres.py'
+      - 'tests/test_stand_pg_compose.py'
       - 'deploy/vector-pilot.toml'
       - 'scripts/stand-pilot*.py'
       - 'scripts/tests/test_stand_pilot.py'
@@ -81,3 +100,45 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/tests -p test_stand_pilot.py
           python3 scripts/stand-pilot-ci.py
+
+  k01-postgres:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-k01-ci"
+          cd "$RUNNER_TEMP/ares-k01-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Launcher fixture and actual restricted PostgreSQL K01 lifecycle
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-k01-ci
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_k01.py
+          python3 scripts/stand-k01-ci.py
+
+  vector-pilot-v2:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-vector-v2-ci"
+          cd "$RUNNER_TEMP/ares-vector-v2-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual pinned Vector V2 validation and bounded TCP/UDP churn
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-vector-v2-ci
+        run: python3 scripts/stand-pilot-ci.py --delivery-v2

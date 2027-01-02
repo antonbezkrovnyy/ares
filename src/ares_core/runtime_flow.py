@@ -20,6 +20,7 @@ from typing import Callable
 from uuid import uuid4
 
 from . import runtime_retention as retention
+from . import runtime_delivery_horizon as horizon
 from .contracts import canonical_json, load_json, validate_id, validate_scope
 from .contracts_schema import MAX_INT
 from .domains.rules import token, version
@@ -327,6 +328,7 @@ class RuntimeFlow:
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(_SCHEMA)
         self.db.executescript(retention.SCHEMA)
+        self.db.executescript(horizon.SCHEMA)
         _provision_feedback(self.db)
 
     def close(self):
@@ -351,6 +353,25 @@ class RuntimeFlow:
 
     def _now(self):
         return int(self.clock())
+
+    def _now_ms(self):
+        return int(self.clock()*1000)
+
+    def _delivery_clock(self):
+        """Wall/boot-time pair, durable across process restart on same Linux host.
+
+        A supplied synthetic clock intentionally has no physical boot anchor.
+        """
+        wall=self._now_ms()
+        if self.clock is not time.time:return wall,None,None
+        try:
+            if not hasattr(self,'_delivery_boot_id'):
+                self._delivery_boot_id=validate_id(Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+            boot=self._delivery_boot_id
+            mono=int(time.clock_gettime(getattr(time,'CLOCK_BOOTTIME',time.CLOCK_MONOTONIC))*1000)
+            return wall,boot,mono
+        except (OSError,ValueError,AttributeError):
+            return wall,None,None
 
     def _pin(self, scope, source):
         pin = self.pin_provider(scope.copy(), source)
@@ -411,7 +432,7 @@ class RuntimeFlow:
         return self._intake_record(scope, source, upload_id, position, rb if not invalid else None,
                                    len(rb), _hash(rb), invalid)
 
-    def _intake_record(self, scope, source, upload_id, position, rb, size, digest, invalid):
+    def _intake_record(self, scope, source, upload_id, position, rb, size, digest, invalid, *, delivery_time_ms=None):
         scope, source = validate_scope(scope), _source(source)
         validate_id(upload_id)
         if type(position) is not int or not 0 <= position <= 9007199254740991:
@@ -419,9 +440,15 @@ class RuntimeFlow:
         now = self._now()
         sb = canonical_json(scope)
         with self._tx():
-            self._expire(now)
             row = self.db.execute("SELECT * FROM obs WHERE scope=? AND source=? AND upload=? AND position=?",
                                   (sb, source, upload_id, position)).fetchone()
+            try:
+                live_policy,refusal=horizon.gate(self.db,sb,source,upload_id,position,delivery_time_ms,self._delivery_clock,row)
+            except ValueError as exc:
+                code=str(exc)
+                raise FlowError(code if code in {'delivery_identity_conflict','delivery.v2_required','delivery.not_configured','delivery.identity_time_mismatch'} else 'delivery.failed_closed') from None
+            if refusal is not None:return refusal
+            self._expire(now)
             if row:
                 if row["digest"] != digest:
                     raise FlowError("delivery_identity_conflict")
@@ -447,6 +474,8 @@ class RuntimeFlow:
             outcome = "received" if retained else "invalid" if invalid else "lost"
             availability = "retained" if retained else "rejected_encoding" if invalid == "input.encoding" else "rejected_size"
             reason = invalid or ("input." + pressure if pressure else None)
+            if live_policy is not None:
+                self.db.execute("INSERT INTO live_delivery_epoch VALUES(?,?,?,?,?)",(sb,source,upload_id,position,delivery_time_ms))
             self.db.execute("INSERT INTO obs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 observation, scope["installation_id"], scope["tenant_id"], sb, source, upload_id, position,
                 digest, now, rb if retained else None, size, now+self.policy.ttl_seconds,
@@ -463,7 +492,7 @@ class RuntimeFlow:
                     "duplicate": received["duplicate"]}
         return received
 
-    def ingest_bytes(self, scope, source, upload_id, position, raw):
+    def ingest_bytes(self, scope, source, upload_id, position, raw, *, delivery_time_ms=None):
         """One exact byte frame; record malformed encoding/size without RAW."""
         if type(raw) is not bytes:
             raise FlowError("input_not_bytes")
@@ -474,7 +503,7 @@ class RuntimeFlow:
             except UnicodeError:
                 invalid = "input.encoding"
         received = self._intake_record(scope, source, upload_id, position,
-                                       None if invalid else raw, len(raw), _hash(raw), invalid)
+                                       None if invalid else raw, len(raw), _hash(raw), invalid, delivery_time_ms=delivery_time_ms)
         if received["outcome"] == "received" and received["attempt"] == 1:
             # Recheck inside the same transaction that evaluates. A duplicate
             # transport delivery may never resume an operator replay attempt.
@@ -778,6 +807,8 @@ class RuntimeFlow:
             if r is not None:
                 result['retirement']={**r,'accepted_lifetime':result['accepted']+r['retired_complete'],
                     'duplicate_deliveries_lifetime':result['duplicate_deliveries']+r['retired_duplicate_deliveries']}
+            h=horizon.status(self.db,sb,source)
+            if h is not None:result['delivery_horizon']=h
             return result
 
     def research_candidates(self, scope, source, *, limit=None):

@@ -42,9 +42,13 @@ class LearningTests(TestCase):
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         return json.loads(p.stdout)
 
-    def fixture(self,classification="synthetic_fixture",max_decisions=32):
-        with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
-            _,unknown,raw,pin,docs=prepare(stand,svc,do_prepare=False,ingress_class=classification)
+    def fixture(self,classification="synthetic_fixture",max_decisions=32,*,postgres_schema=None):
+        with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary) as stand:
+            if postgres_schema is not None:
+                from ares_core.stand_knowledge_backend import configure_postgres
+                self.assertEqual(configure_postgres(stand,postgres_schema)["state"],"active")
+            with StandResearch(stand) as svc:
+                _,unknown,raw,pin,docs=prepare(stand,svc,do_prepare=False,ingress_class=classification)
             plan=load_json(docs[0])
             suite=load_json(docs[2])
             self.unknown=unknown

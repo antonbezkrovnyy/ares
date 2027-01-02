@@ -111,8 +111,8 @@ def validated(c):
     return c
 
 
-def render(c):
-    template = (REPO / 'deploy/vector-pilot.toml').read_text(encoding='ascii')
+def render(c, *, v2=False):
+    template = (REPO / ('deploy/vector-pilot-v2.toml' if v2 else 'deploy/vector-pilot.toml')).read_text(encoding='ascii')
     for name, key in NUMERIC.items():
         marker = '${ARES_PILOT_' + name + '}'
         need(marker in template, 'pilot.vector_template')
@@ -237,9 +237,15 @@ def vector_ready(compose, env, config, *, wait_seconds=180):
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('configure', 'install', 'start', 'status', 'url', 'logs', 'stop'):
+    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop'):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
+        q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
+        if name=='activate-horizon':
+            for k in ('delivery-horizon-seconds','clock-skew-seconds','min-completed-age-seconds','max-tombstones'):
+                q.add_argument('--'+k,type=int,required=True)
+            q.add_argument('--approve-v2-expiring-delivery-horizon',required=True,action='store_true')
+            q.add_argument('--approve-discard-unexported-complete',required=True,action='store_true')
         if name == 'start':
             q.add_argument('--ci-synthetic-startup-diagnostics', action='store_true',
                            help='fresh loopback synthetic CI only; show pre-input Vector startup logs on failure')
@@ -260,7 +266,8 @@ def main(argv=None):
     root = a.installation
     try:
         project, password = installation(root)
-        conf, vf = root / 'pilot.json', root / 'pilot-vector.toml'
+        conf, vf = ((root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2 else (root/'pilot.json',root/'pilot-vector.toml'))
+        need(a.action!='activate-horizon' or a.delivery_v2,'pilot.v2_explicit_required')
         if a.action == 'configure':
             c = validated({'source': a.source, 'listen': a.listen, 'port': a.port,
                            'trusted_private_link': a.trusted_private_link, 'batch_rows': a.batch_rows,
@@ -269,11 +276,11 @@ def main(argv=None):
                            'retry_attempts': a.retry_attempts,
                            'local_processing_authorized': a.approve_local_processing})
             write_once(conf, json_bytes(c))
-            write_once(vf, render(c), mode=0o444)
+            write_once(vf, render(c,v2=a.delivery_v2), mode=0o444)
             print('Pilot configuration saved; install/start are explicit.')
             return 0
         c = validated(strict_json(read_file(conf)))
-        need(read_file(vf, private=False) == render(c), 'pilot.vector_configuration_changed')
+        need(read_file(vf, private=False) == render(c,v2=a.delivery_v2), 'pilot.vector_configuration_changed')
         # Host-only Docker invocation, no provider credentials or ambient Compose overrides.
         allow = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'}
         env = {k: v for k, v in os.environ.items() if k in allow}
@@ -288,6 +295,8 @@ def main(argv=None):
                 '-f', str(REPO / 'compose.stand.yaml'), '-f', str(REPO / 'compose.stand-worker.yaml'),
                 '-f', str(REPO / 'compose.stand-pilot.yaml'), '--profile', 'operator',
                 '--profile', 'worker', '--profile', 'pilot']
+        if a.delivery_v2:
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-v2.yaml')]
         def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
                     combine_stderr=False, ci_diagnostic=False):
             return run(base + list(args), env=env, collect=collect, reason=reason,
@@ -296,6 +305,12 @@ def main(argv=None):
         def operator(cmd):
             return compose('run', '--rm', '--no-deps', '--pull', 'never', '-T', 'operator',
                            cmd, collect=True, reason='pilot.stand_unavailable')
+        def existing_volume():
+            volume=project+'_runtime-state'
+            for label,wanted in [('com.docker.compose.project',project),('com.docker.compose.volume','runtime-state')]:
+                value=run(['docker','volume','inspect',volume,'--format','{{ index .Labels "'+label+'" }}'],env=env,collect=True).decode().strip()
+                need(value==wanted,'pilot.runtime_volume')
+
         def wait_command(*args):
             deadline = time.monotonic() + 180
             while True:
@@ -316,17 +331,29 @@ def main(argv=None):
             compose(*validate, reason='pilot.vector_validate')
             print('Images installed; exact Vector configuration validated.')
             return 0
+        if a.action=='activate-horizon':
+            # Explicit, quiescent migration only. No stop, restart, or implicit loss.
+            existing_volume()
+            need(not compose('ps','-q','vector','ingress',collect=True).strip(),'pilot.v2_requires_stopped_collector')
+            # Recovery after a crash between V3 marker and policy transaction
+            # may only use this explicit activation entry point.
+            inspect="from ares_core.runtime_stand import RuntimeStand; from ares_core.contracts import canonical_json; s=RuntimeStand.open('/var/lib/ares',allow_unconfigured_horizon=True); print(canonical_json(s.status()).decode()); s.close()"
+            st=strict_json(compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',inspect,collect=True,reason='pilot.stand_unavailable'))
+            need(st.get('source')==c['source'] and st.get('active') is not None,'pilot.source_not_bootstrapped')
+            need(all(type(v) is int and v>0 for v in (a.delivery_horizon_seconds,a.clock_skew_seconds,a.min_completed_age_seconds,a.max_tombstones)) and a.clock_skew_seconds<a.delivery_horizon_seconds,'pilot.v2_policy')
+            policy={'format':'ares.runtime.delivery-horizon/2','retirement':{'format':'ares.runtime.retirement/1','scope':st['scope'],'source':st['source'],'operator_id':st['operator_id'],'min_completed_age_seconds':a.min_completed_age_seconds,'max_tombstones':a.max_tombstones,'output_disposition':'discard_unexported_complete'},'delivery_horizon_seconds':a.delivery_horizon_seconds,'clock_skew_seconds':a.clock_skew_seconds}
+            # No shell interpolation/credentials: bounded closed identity policy,
+            # written as a private container-owned temporary file, exact digest.
+            helper="import hashlib,os,pathlib,sys,tempfile; from ares_core.stand_delivery_horizon import main; t=tempfile.TemporaryDirectory(); p=pathlib.Path(t.name)/'policy.json'; b=sys.argv[1].encode('ascii'); f=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); os.close(f); p.write_bytes(b); raise SystemExit(main(['--root','/var/lib/ares','--policy',str(p),'--policy-sha256',hashlib.sha256(b).hexdigest(),'--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete']))"
+            compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',helper,json_bytes(policy).decode('ascii'),reason='pilot.v2_activation_failed')
+            print('V2 horizon activated. Start remains explicit.');return 0
         if a.action == 'start':
             # Do not let Compose create a new empty volume for an operator identity.
-            volume = project + '_runtime-state'
-            for label, wanted in [('com.docker.compose.project', project),
-                                  ('com.docker.compose.volume', 'runtime-state')]:
-                value = run(['docker', 'volume', 'inspect', volume, '--format',
-                             '{{ index .Labels "' + label + '" }}'], env=env, collect=True).decode().strip()
-                need(value == wanted, 'pilot.runtime_volume')
+            existing_volume()
             st = strict_json(operator('status'))
             need(st.get('source') == c['source'] and st.get('active') is not None,
                  'pilot.source_not_bootstrapped')
+            need((st.get('format')=='ares.local.stand/3.0.0')==a.delivery_v2 and (not a.delivery_v2 or st['runtime'].get('delivery_horizon',{}).get('configured') is True),'pilot.delivery_version_mismatch')
             cap = st['capacity']
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')

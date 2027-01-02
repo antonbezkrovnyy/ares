@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .contracts import canonical_json, load_json
-from .runtime_stand import (RuntimeStand, StandError, CONFIG, FORMAT, RETIREMENT_FORMAT,
+from .runtime_stand import (RuntimeStand, StandError, CONFIG, FORMAT, RETIREMENT_FORMAT, HORIZON_FORMAT,
                             _owned_file, _read_json, _decode_config)
 from .runtime_retention import RetirementPolicy, retire, need
 
@@ -24,21 +24,21 @@ def _policy(path, digest):
     return RetirementPolicy.parse(load_json(raw))
 
 
-def _upgrade(stand):
+def _upgrade(stand, target=RETIREMENT_FORMAT):
     """Durable old-launcher rejection BEFORE the first retirement transaction."""
     path=stand.root/CONFIG
     document=_read_json(path,32*1024,private=True)
     scope,source,operator,policy,digest=_decode_config(document)
     need((scope,source,operator,policy,digest)==(stand.scope,stand.source,stand.operator_id,stand.policy,stand.runtime_sha256),
          'retirement.scope_denied')
-    if document['format']==RETIREMENT_FORMAT:
+    if document['format']==target:
         return
-    need(document['format']==FORMAT,'retirement.config_format')
+    need(document['format']==FORMAT or (target==HORIZON_FORMAT and document['format']==RETIREMENT_FORMAT),'retirement.config_format')
     tmp=stand.root/('.retirement-config-'+str(uuid4()))
     try:
         fd=_owned_file(tmp,create=True)
         with os.fdopen(fd,'wb') as f:
-            f.write(canonical_json({**document,'format':RETIREMENT_FORMAT})); f.flush(); os.fsync(f.fileno())
+            f.write(canonical_json({**document,'format':target})); f.flush(); os.fsync(f.fileno())
         os.replace(tmp,path)
         fd=os.open(stand.root,os.O_RDONLY|os.O_DIRECTORY)
         try: os.fsync(fd)
@@ -64,6 +64,7 @@ def main(argv=None):
             # fail closed for any stand where this feature was used.
             need(not any(os.path.lexists(stand.root/('projections.db'+suffix)) for suffix in ('','-wal','-shm','-journal')),
                  'retirement.projection_journal_present')
+            need(stand.format!=HORIZON_FORMAT,'delivery.v2_maintenance_only')
             result=retire(stand.flow,policy,limit=a.limit,apply=False)
             if a.apply:
                 _upgrade(stand)

@@ -159,6 +159,9 @@ class ProjectionService:
     def __init__(self,flow,journal_path,scope,source,sink,policy,*,authorize):
         from .runtime_stand import _owned_file
         self.flow=flow;self.scope=validate_scope(scope);self.source=source;self.sink=sink;self.policy=policy;self.authorize=authorize
+        # V2 auto retirement must not race a separately journaled source ref.
+        from .runtime_delivery_horizon import policy_for
+        _need(policy_for(flow.db,canonical_json(self.scope),source) is None,"delivery_horizon_incompatible")
         _need(token(source) and sink.scope==self.scope and sink.source==source and isinstance(policy,ProjectionPolicy) and
               policy.max_events<=flow.policy.max_batch and callable(authorize),"authority")
         validate_id(sink.destination_id);self.key=canonical_json(self.scope).decode();path=Path(journal_path)

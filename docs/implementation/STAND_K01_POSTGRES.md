@@ -64,7 +64,75 @@ research process only.
    Test role is a disposable database owner; the restricted deployment grants
    and persistent Compose are separate acceptance steps.
 
-This first slice is a local CLI integration. PostgreSQL-backed Compose, a
-long-lived Temporal research worker, policy-authorized automatic dispatch and
-a durable runtime/knowledge backup plan still require separate implementation
-and acceptance.
+## Persistent Compose K01 authority (opt-in)
+
+Use a fresh private installation, before any research; existing installations
+are not silently migrated. Native Linux rootful/unremapped Docker Engine 28+
+and Compose v2 are required, as for the existing Vector pilot. The dedicated
+K01 service never receives source traffic, and never modifies NATS, Vector,
+the worker, or the native runtime pin. A separate local app role accesses K01;
+the hot runtime, F02 and control state remain in their verified named volume.
+
+```sh
+D="$HOME/.ares-k01-pilot"
+sh scripts/stand.sh init "$D"
+sh scripts/stand.sh install "$D"
+sh scripts/stand.sh operator "$D" init --demo-policy --source synthetic.audit
+python3 scripts/stand-k01.py init "$D"
+python3 scripts/stand-k01.py install "$D"
+python3 scripts/stand-k01.py provision "$D" --approve-fresh-k01
+python3 scripts/stand-k01.py status "$D"
+```
+
+The existing native sample preparation, admission and activation are separate
+explicit operations. Use the existing Vector pilot unchanged if appropriate.
+Starting the database does not trigger a model call, publication or learning.
+Host `init` generates three different role credentials once; their 0444 bind
+files are inside an owner-only 0700 directory and are readable by the intended
+non-root container process. Keep the installation outside the repository and
+build context, do not log/copy credentials, and trust only your Docker and
+host administrators. The official PostgreSQL image uses its normal startup
+process, a pinned digest plus exact local image ID, SCRAM auth, an internal
+K01-only network, and no published port. Setup uses admin/migration credentials
+only in a dedicated one-shot container; research mounts only app credentials.
+
+`install` explicitly pulls/pins PostgreSQL and checks the existing operator
+image. `provision` separately authorizes initial DB schema and role setup,
+validates fresh/pending local state, and binds the exact remote identity.
+Repeating an active provisioning request performs verified readback only.
+An existing local SQLite registry, incompatible plans/cases, a missing
+bound database volume, a different remote scope, published DB ports or
+wrong image/mount/network fail closed. Setup checks effective table and column privileges (including grant options) before any ACL rewrite; unexpected rights on an interrupted installation are rejected. Research re-verifies exact grants, with UPDATE limited to the K01 head digest column. No reset or fallback.
+
+```sh
+python3 scripts/stand-k01.py research "$D" verify
+python3 scripts/stand-k01.py start "$D"  # restart existing pinned DB only
+python3 scripts/stand-k01.py status "$D"
+```
+
+The readback uses actual app credentials and verifies K01 schema, binding,
+scope and publication high-water mark. Other approved `stand_research`
+commands may be passed to `research "$D" ...`, using private documents
+already inside `/var/lib/ares`. The process has no external route/Temporal
+authorization or ambient provider credentials. Current collector remains
+network-none; no persistent autonomous research worker is added here.
+An explicit `python3 scripts/stand-k01.py stop "$D"` stops only K01,
+preserving all volumes and all other services.
+
+The `k01-postgres` job in existing stand-smoke.yml runs the actual pinned
+PostgreSQL container, restricted app role, deliberately tampered column/grant-option refusal on a fresh synthetic DB, explicit three-domain publication
+with independent Rust controls, replay and exact refs after DB restart.
+Local verification used the same role SQL against an independent disposable
+PostgreSQL 17.12 server, real Rust runtime and scripted local HTTP peer;
+permission denials, publication and reopen passed. Launcher tests use a
+scripted Docker CLI; the exact real Compose job must pass before claiming
+deployment readiness.
+
+The persistent backup/restore procedure is **not automated**. Owner must
+explicitly quiesce all writes (including collector/research), take a coherent
+PostgreSQL schema dump using the migration role and matching private
+runtime-state snapshot, and validate both identities, exact release refs
+and native pin after restore on an isolated fresh target before use.
+No automatic stop, deletion, migration or restore is implemented.
+A long-lived Temporal research worker and policy-authorized autonomous
+dispatch require separate implementation and acceptance.

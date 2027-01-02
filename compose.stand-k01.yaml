@@ -1,0 +1,87 @@
+# Opt-in K01 authority. No host ports, no collector access or model credentials.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  FTP_PROXY: ''
+  ALL_PROXY: ''
+  NO_PROXY: ''
+  http_proxy: ''
+  https_proxy: ''
+  ftp_proxy: ''
+  all_proxy: ''
+  no_proxy: ''
+x-private-oneshot: &private-oneshot
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+  environment: *no-proxy
+  networks: [k01]
+  restart: 'no'
+  logging: {driver: none}
+services:
+  k01-db:
+    profiles: [k01]
+    image: '${ARES_K01_PG_IMAGE:?Explicit install first}'
+    environment:
+      <<: *no-proxy
+      POSTGRES_DB: ares_k01
+      POSTGRES_USER: ares_k01_admin
+      POSTGRES_PASSWORD_FILE: /run/k01/admin
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256'
+    command: [postgres, '-c', 'password_encryption=scram-sha-256', '-c', 'log_statement=none', '-c', 'log_min_error_statement=panic', '-c', 'log_error_verbosity=terse']
+    volumes:
+      - k01-data:/var/lib/postgresql/data
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/admin'
+        target: /run/k01/admin
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, pg_isready, '-h', '127.0.0.1', '-U', ares_k01_admin, '-d', ares_k01]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [k01]
+    restart: unless-stopped
+    logging: {driver: none}
+  k01-setup:
+    <<: *private-oneshot
+    profiles: [k01]
+    entrypoint: [python, -m, ares_core.stand_pg_compose, setup]
+    volumes:
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/admin'
+        target: /run/k01/admin
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/migrate'
+        target: /run/k01/migrate
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+  k01-research:
+    <<: *private-oneshot
+    profiles: [k01]
+    entrypoint: [python, -m, ares_core.stand_pg_compose, research]
+    command: [verify]
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  k01: {internal: true}
+volumes:
+  k01-data:

@@ -63,11 +63,11 @@ def http(port,body=None,*,path='/v1/events',headers=None):
 
 
 @contextmanager
-def running(root):
+def running(root, *, v2=False):
     p=subprocess.Popen([sys.executable,'-m','ares_core.stand_ingress','--root',str(root),
                         '--runtime',str(runtime_binary()),'--source',SOURCE,'--port','0',
                         '--batch-rows','4','--idle-timeout-seconds','1','--poll-seconds','.05',
-                        '--approve-local-processing'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+                        '--approve-local-processing']+(['--delivery-v2'] if v2 else []),stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     received=bytearray();deadline=time.monotonic()+15;ready=None
     try:
         while time.monotonic()<deadline and ready is None:
