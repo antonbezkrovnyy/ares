@@ -115,8 +115,8 @@ def _runtime(db,scope,source,now,stream_mode=None):
         from .runtime_retention import status
         r=status(db,scope,source)
         if r is not None:
-            result['retirement']={**r,'accepted_lifetime':result['accepted_observations']+r['retired_complete'],
-                'duplicate_deliveries_lifetime':result['accepted_duplicate_deliveries']+r['retired_duplicate_deliveries']}
+            result['retirement']={**r,'accepted_lifetime':result['accepted_observations']+r['retired_complete']+r.get('retired_pg_unknown',0),
+                'duplicate_deliveries_lifetime':result['accepted_duplicate_deliveries']+r['retired_duplicate_deliveries']+r.get('retired_pg_unknown_duplicates',0)}
     if _table(db,"live_delivery_policy"):
         from .runtime_delivery_horizon import status
         h=status(db,scope,source)

@@ -23,19 +23,23 @@ on:
 permissions: {}
 concurrency:
   group: compose-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   smoke:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    # Latest exact integration run completed in 48m30s, with further
-    # parser-only, corpus and HTTPS regression coverage added since.
-    # Allow measured CI variance and build/setup headroom, not a model/task cap.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, extras]
+    # Each lane gets actual independent PG/NATS/Temporal services and the exact
+    # native image. Keep the prior timeout as safety headroom, not a task cap.
     timeout-minutes: 65
     steps:
       - name: Check out public commit and verify Linux scripts under Windows-style Git conversion
         shell: bash
         run: |
+          echo "ARES_LANE_START=$(date +%s)" >> "$GITHUB_ENV"
           git clone -c core.autocrlf=true --no-checkout https://github.com/antonbezkrovnyy/ares.git "$RUNNER_TEMP/ares"
           cd "$RUNNER_TEMP/ares"
           git checkout --detach "$GITHUB_SHA"
@@ -47,11 +51,43 @@ jobs:
           fixtures = list(Path('schemas').glob('*/fixtures/*.json'))
           assert fixtures and all(b'\r\n' not in p.read_bytes() for p in fixtures)
           PY
-      - name: Run isolated Docker Compose acceptance
+      - name: Run isolated actual services and the selected full-suite shard
+        if: matrix.shard != 'extras'
         shell: bash
         working-directory: ${{ runner.temp }}/ares
-        run: sh scripts/compose-smoke.sh
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          sh scripts/compose-smoke.sh --shard-index "$SHARD" --shard-count 10 | tee "$RUNNER_TEMP/compose-shard.log"
+          python - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          prefix = 'ARES_ACCEPTANCE_SHARD '
+          rows = [json.loads(line[len(prefix):]) for line in (root/'compose-shard.log').read_text().splitlines() if line.startswith(prefix)]
+          assert len(rows) == 1
+          report = rows[0]
+          assert report['format'] == 'ares.acceptance.shard/1' and report['shard_index'] == int(os.environ['SHARD'])
+          assert report['shard_count'] == 10 and report['planned'] == report['tests_run'] > 0 and report['skipped'] == 0
+          report['elapsed_seconds'] = max(0,int(time.time()) - int(os.environ['ARES_LANE_START']))
+          (root/'compose-shard-report.json').write_text(json.dumps(report,sort_keys=True))
+          PY
+      - name: Retain closed successful shard coverage receipt
+        if: matrix.shard != 'extras'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compose-acceptance-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/compose-shard-report.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Run actual installed pilot, F07 and K06 commands once
+        if: matrix.shard == 'extras'
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares
+        run: sh scripts/compose-smoke.sh --extras-only
       - name: Run standalone F07 command and verify copied outputs
+        if: matrix.shard == 'extras'
         shell: bash
         working-directory: ${{ runner.temp }}/ares
         run: |
@@ -73,12 +109,34 @@ jobs:
           assert set(json.loads(rule_file.read_bytes())) == {"manifest", "source_rules", "control_examples", "format_guide", "validation_summary"}
           PY
 
+      - name: Record completed extras lane wall time
+        if: matrix.shard == 'extras'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'compose-lane-report.json'
+          p.write_text(json.dumps({'lane':'extras','elapsed_seconds':max(0,int(time.time())-int(os.environ['ARES_LANE_START']))}))
+          PY
+      - name: Retain extras timing receipt
+        if: matrix.shard == 'extras'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compose-acceptance-lane-extras
+          path: ${{ runner.temp }}/compose-lane-report.json
+          if-no-files-found: error
+          retention-days: 3
+
   diverse:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
-    # Prior local chain + matrix took ~605s + ~813s. Allow ~24min of
-    # execution, the existing 20min native-build envelope, plus checkout,
-    # dependency/image setup and CI variance. Not a model/task budget.
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [GraphChain, FullMatrix]
+    # These independent extended cases previously ran serially. Preserve each
+    # complete test and run them on separate runners; measure remaining cost.
     timeout-minutes: 60
     steps:
       - name: Check out exact public source for long synthetic acceptance
@@ -86,15 +144,18 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "ARES_LANE_START=$(date +%s)" >> "$GITHUB_ENV"
           src="$RUNNER_TEMP/ares-diverse"
           git init --quiet "$src"
           git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
           git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git -C "$src" checkout --quiet --detach FETCH_HEAD
           [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
-      - name: Build actual Rust Docker image and run both extended K20 tests
+      - name: Build actual Rust Docker image and run exact extended K20 case
         shell: bash
         working-directory: ${{ runner.temp }}/ares-diverse
+        env:
+          DIVERSE_CASE: ${{ matrix.case }}
         run: |
           set -euo pipefail
           image="ares-diverse:$GITHUB_SHA"
@@ -105,7 +166,26 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges \
             --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
             "$image" python -m ares_core.acceptance \
-            --pattern extended_diverse_acceptance.py --expect-count 2
+            --pattern extended_diverse_acceptance.py --class "$DIVERSE_CASE" --expect-count 1
+
+      - name: Record completed diverse lane wall time
+        shell: bash
+        env:
+          DIVERSE_CASE: ${{ matrix.case }}
+        run: |
+          python - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'compose-lane-report.json'
+          p.write_text(json.dumps({'lane':'diverse-'+os.environ['DIVERSE_CASE'],'elapsed_seconds':max(0,int(time.time())-int(os.environ['ARES_LANE_START']))}))
+          PY
+      - name: Retain diverse timing receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compose-acceptance-lane-diverse-${{ matrix.case }}
+          path: ${{ runner.temp }}/compose-lane-report.json
+          if-no-files-found: error
+          retention-days: 3
 
   coordinated_http:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
@@ -119,6 +199,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          echo "ARES_LANE_START=$(date +%s)" >> "$GITHUB_ENV"
           src="$RUNNER_TEMP/ares-coordinated-http"
           git init --quiet "$src"
           git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
@@ -139,3 +220,77 @@ jobs:
             --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
             "$image" python -m ares_core.acceptance \
             --pattern extended_coordinated_chain_http.py --expect-count 1
+
+      - name: Record completed coordinated HTTP lane wall time
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'compose-lane-report.json'
+          p.write_text(json.dumps({'lane':'coordinated-http','elapsed_seconds':max(0,int(time.time())-int(os.environ['ARES_LANE_START']))}))
+          PY
+      - name: Retain coordinated timing receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compose-acceptance-lane-coordinated-http
+          path: ${{ runner.temp }}/compose-lane-report.json
+          if-no-files-found: error
+          retention-days: 3
+
+  complete_coverage:
+    if: always() && github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    needs: [smoke, diverse, coordinated_http]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every full-suite shard, extras and long acceptance lane
+        shell: bash
+        env:
+          SMOKE: ${{ needs.smoke.result }}
+          DIVERSE: ${{ needs.diverse.result }}
+          COORDINATED: ${{ needs.coordinated_http.result }}
+        run: test "$SMOKE" = success && test "$DIVERSE" = success && test "$COORDINATED" = success
+      - name: Read matching successful shard coverage receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: compose-acceptance-shard-*
+          path: ${{ runner.temp }}/compose-coverage
+      - name: Read completed extras and extended-lane timing receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: compose-acceptance-lane-*
+          path: ${{ runner.temp }}/compose-coverage
+      - name: Verify identical complete partition and exactly one successful receipt per shard
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          files = sorted((Path(os.environ['RUNNER_TEMP'])/'compose-coverage').glob('compose-acceptance-shard-*/compose-shard-report.json'))
+          assert len(files) == 10
+          reports = [json.loads(f.read_text()) for f in files]
+          assert {r['shard_index'] for r in reports} == set(range(10))
+          first = reports[0]
+          shared = ('format','plan_digest','shard_count','total','unique_ids','discovered_total','duplicate_occurrences','shard_counts','selection_digests')
+          assert first['format'] == 'ares.acceptance.shard/1' and first['shard_count'] == 10
+          assert re.fullmatch(r'[0-9a-f]{64}',first['plan_digest'])
+          assert len(first['shard_counts']) == len(first['selection_digests']) == 10
+          assert all(type(n) is int and n > 0 for n in first['shard_counts'])
+          assert len(set(first['selection_digests'])) == 10 and all(re.fullmatch(r'[0-9a-f]{64}',d) for d in first['selection_digests'])
+          assert sum(first['shard_counts']) == first['total'] == first['unique_ids']
+          assert first['discovered_total'] == first['total'] + first['duplicate_occurrences']
+          for r in reports:
+              assert all(r[k] == first[k] for k in shared)
+              i = r['shard_index']
+              assert r['planned'] == r['tests_run'] == first['shard_counts'][i] and r['skipped'] == 0
+              assert r['selection_digest'] == first['selection_digests'][i]
+          durations={f'shard-{r["shard_index"]}':r['elapsed_seconds'] for r in reports}
+          lane_files=sorted((Path(os.environ['RUNNER_TEMP'])/'compose-coverage').glob('compose-acceptance-lane-*/compose-lane-report.json'))
+          lanes=[json.loads(f.read_text()) for f in lane_files]
+          assert len(lanes)==4 and {r['lane'] for r in lanes}=={'extras','diverse-GraphChain','diverse-FullMatrix','coordinated-http'}
+          durations.update({r['lane']:r['elapsed_seconds'] for r in lanes})
+          assert all(type(v) is int and v>=0 for v in durations.values())
+          max_duration=max(durations.values())
+          print(json.dumps({'max_lane_seconds':max_duration,'target_600_seconds_met':max_duration<=600,'lane_seconds':durations,'passed':True,'tests_run':first['total'],'discovered_total':first['discovered_total'],'duplicate_occurrences_removed':first['duplicate_occurrences'],'shards':first['shard_counts'],'plan_digest':first['plan_digest'],'all_extras_and_long_lanes_passed':True},sort_keys=True))
+          PY

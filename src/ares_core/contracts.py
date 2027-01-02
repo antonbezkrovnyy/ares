@@ -61,7 +61,7 @@ def _quoted(value: str) -> str:
         value.encode("utf-8", "strict")
     except UnicodeError:
         _bad()
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.encoder.encode_basestring(value)
 
 
 def _canonical(value: Any, depth: int) -> str:
@@ -82,7 +82,7 @@ def _canonical(value: Any, depth: int) -> str:
         if any(type(k) is not str for k in value):
             _bad()
         try:
-            ordered = sorted(value, key=lambda k: k.encode("utf-16-be", "strict"))
+            ordered = sorted(value) if all(k.isascii() for k in value) else sorted(value, key=lambda k: k.encode("utf-16-be", "strict"))
         except UnicodeError:
             _bad()
         return "{" + ",".join(_quoted(k) + ":" + _canonical(value[k], depth + 1)
@@ -108,6 +108,37 @@ def _no_number(_):
     _bad()
 
 
+def _validate_json_tree(value: Any, depth: int) -> None:
+    """The exact canonical profile's validity checks, without serializing.
+
+    Decoded JSON is already built from exact builtin types. Sorting/quoting
+    is necessary for fingerprints, not for checking the decoded tree; preserve
+    the safe integer, scalar Unicode and depth checks used by `_canonical`.
+    """
+    if depth > MAX_DEPTH:
+        _bad()
+    t = type(value)
+    if value is None or t is bool:
+        return
+    if t is int and abs(value) <= MAX_INT:
+        return
+    if t is str:
+        value.encode("utf-8", "strict")
+        return
+    if t is list:
+        for item in value:
+            _validate_json_tree(item, depth + 1)
+        return
+    if t is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                _bad()
+            key.encode("utf-8", "strict")
+            _validate_json_tree(item, depth + 1)
+        return
+    _bad()
+
+
 def load_json(data: bytes | str) -> Any:
     """Decode strict UTF-8 once; reject duplicate keys, floats, invalid Unicode and oversized documents."""
     try:
@@ -123,7 +154,7 @@ def load_json(data: bytes | str) -> Any:
         if data.startswith("\ufeff"):
             _bad()
         value = json.loads(data, object_pairs_hook=_pairs, parse_float=_no_number, parse_constant=_no_number)
-        canonical_json(value)
+        _validate_json_tree(value, 0)
         return value
     except ContractError:
         raise

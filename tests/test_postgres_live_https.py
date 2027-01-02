@@ -71,6 +71,7 @@ class PGLiveHTTPSTests(unittest.TestCase):
         f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp()
         role='ares_live_app_'+fixture.uid().replace('-','');password=secrets.token_hex(32)
         with psycopg.connect(DSN,autocommit=True) as db:
+            database=db.execute('SELECT current_database()').fetchone()[0]
             ident=sql.Identifier(role);schema=sql.Identifier(f.schema)
             db.execute(sql.SQL('CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}').format(ident,sql.Literal(password)))
             db.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(schema,ident))
@@ -90,7 +91,7 @@ class PGLiveHTTPSTests(unittest.TestCase):
         with PostgreSQLStateStore(app,schema=f.schema) as store:
             configure(f.root,store,**{**f.kw,'max_jobs':3,'max_parallel':2})
             raw=canonical_json({'kind':'pg-live-cli','sensor':'isolated-private-sample','reading':17}).decode();f.send(raw.encode(),raw.encode());self.assertEqual(scan_once(f.root,store)['processed'],2)
-            with mock.patch.object(pg,'SCHEMA',f.schema),mock.patch.object(pg,'ROLES',{**pg.ROLES,'app':role}),mock.patch.object(pg,'DB','postgres'),mock.patch.object(pg,'dsn',lambda _:app),mock.patch.object(cli,'SCHEMA',f.schema),mock.patch.object(cli,'dsn',lambda _:app):
+            with mock.patch.object(pg,'SCHEMA',f.schema),mock.patch.object(pg,'ROLES',{**pg.ROLES,'app':role}),mock.patch.object(pg,'DB',database),mock.patch.object(pg,'dsn',lambda _:app),mock.patch.object(cli,'SCHEMA',f.schema),mock.patch.object(cli,'dsn',lambda _:app):
                 pg.verify_app()  # actual least-privilege app role readback
                 args=['--root',str(f.root),'--runtime',str(runtime_binary())];expiry=str(f.f.policy['expires_at_epoch'])
                 with mock.patch('sys.stdin',mock.Mock(buffer=io.BytesIO(b'pg-fixture-key'))),contextlib.redirect_stdout(io.StringIO()) as out:

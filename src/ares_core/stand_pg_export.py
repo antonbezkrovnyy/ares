@@ -8,7 +8,7 @@ from pathlib import Path
 from .contracts import canonical_json,content_digest,digest_bytes,load_json,MAX_WIRE_BYTES,MAX_INT
 from .runtime_stand import CONFIG,_read_json,_decode_config,_private_dir,_owned_file
 from .postgres_control_binding import local_marker,queue_for
-from .postgres_occurrence_queue import require,_KEYS,js
+from .postgres_occurrence_queue import require,_KEYS,js,digest
 from .postgres_overlay_registry import _overlay,pin_for,PostgreSQLProvisionalPublisher
 from .postgres_lexical_candidate import PostgreSQLLexicalCandidates
 from .domains.rules import RuleSet,ref,parser_shape,normalization_shape,taxonomy_shape
@@ -68,7 +68,87 @@ def _candidate(db,q,candidates,publisher,oid,attempt):
     return {'format':OBJECT,'stage':publication['state'] if publication else 'lexical_candidate_staged','domain':'parser','rule':rule,'rule_ref':ref(rule),'candidate_receipt_digest':content_digest(body),'provenance':{'observation_id':oid,'attempt':attempt,'task_id':body['task_id'],'operation_id':body['operation_id'],'source_manifest_digest':body['manifest_digest'],'candidate_ref':body['candidate_ref'],'candidate_digest':body['candidate_digest'],'proof_digest':content_digest(body['proof']),'trace_witness_digest':body['trace']['witness_digest']},'proof':summary,'publication':publication,'capture_semantics_verified':False,'independent_controls_passed':False,'normalization_authority':False,'taxonomy_authority':False}
 
 
-def _collect_pg(q,*,max_candidates,include_candidates):
+def _draft_request(db,q,proposer,domain,receipt):
+    # Fixed SQL and direct immutable F02 task read in the same read-only MVCC
+    # snapshot. Do not call a session method that acquires the writer lock.
+    if domain=='normalization':
+        from .postgres_provisional_normalization import REQUEST,KIND,GOAL
+        query='SELECT body,digest,draft_task,expires FROM p5_norm_draft_request WHERE '+_KEYS+' AND proposer_task=%s'
+    else:
+        from .postgres_provisional_taxonomy import REQUEST,KIND,GOAL
+        query='SELECT body,digest,draft_task,expires FROM p6_tax_draft_request WHERE '+_KEYS+' AND proposer_task=%s'
+    row=db.execute(query,(*q.key,proposer)).fetchone();require(row is not None,'export_draft_request')
+    request=load_json(row['body']);require(content_digest(request)==row['digest']==receipt['request_digest'] and request['format']==REQUEST and request['proposer_task_id']==proposer and request['draft_task_id']==row['draft_task']==receipt['draft_task_id'] and request['expires_at_epoch']==row['expires'] and (request['scope'],request['stream'],request['source'],request['operator_id'])==(q.scope,q.stream,q.source,q.operator),'export_draft_request')
+    task_row=db.execute("SELECT value FROM f02_history WHERE scope=%s AND kind='task' AND id=%s ORDER BY revision DESC LIMIT 1",(q.key[0],receipt['draft_task_id'])).fetchone();require(task_row is not None,'export_draft_task')
+    task=load_json(task_row[0]);require(task['task_id']==receipt['draft_task_id'] and task['scope']==q.scope and task['kind']==KIND and task['owner_domain']==domain and task['state']=='SUCCEEDED' and task['input_refs']==request['input_refs'] and task['trigger_ref']==request['input_refs'][0] and task['goal_criteria']==GOAL,'export_draft_task')
+    return request
+
+
+def _draft(db,q,proposer,domain):
+    from .postgres_provisional_normalization import _execution as norm_execution
+    from .postgres_provisional_taxonomy import _execution as tax_execution
+    from .postgres_independent_review import _execution as review_execution
+    pair=(norm_execution if domain=='normalization' else tax_execution)(db,q,proposer);require(pair is not None,'export_draft')
+    receipt,rule=pair;require(rule is not None and receipt['state'] in (('drafted',) if domain=='normalization' else ('drafted','proposed_unverified')) and (receipt['scope'],receipt['stream'],receipt['source'],receipt['operator_id'])==(q.scope,q.stream,q.source,q.operator) and content_digest(rule)==receipt['candidate_digest'],'export_draft')
+    flags=('semantic_ground_truth_verified','independent_controls_verified','publication_authority','activation_authority');proof=receipt['proof']
+    require(all(receipt[k] is False and proof[k] is False for k in flags),'export_draft_proof')
+    request=_draft_request(db,q,proposer,domain,receipt)
+    row=db.execute('SELECT observation,attempt FROM p3_candidate WHERE '+_KEYS+' AND task=%s',(*q.key,proposer)).fetchone();require(row is not None,'export_draft_parser')
+    candidate,parser=PostgreSQLLexicalCandidates(q)._row(db,row['observation'],row['attempt']);require(candidate['task_id']==proposer,'export_draft_parser')
+    review=review_execution(db,q,proposer);require(review is not None and review['state']=='reviewed' and review['verdict']=='agree' and review['capture_semantics_verified'] is False and review['normalization_authority'] is False,'export_draft_review')
+    upstream=ref(parser);chain={'parser':upstream,'parser_candidate_receipt_digest':content_digest(candidate),'review_receipt_digest':content_digest(review)}
+    if domain=='normalization':
+        normalization_shape(rule);require(rule['parser']==upstream and request['review_receipt_digest']==content_digest(review) and request['observed_capture_map_digest']==proof['input_capture_map_digest'] and proof['native_parity'] is True and proof['draft_applicable'] is True and proof['observed_outcome']=='normalized','export_draft_proof')
+        fields=('native_parity','native_output_digest','artifact_digest','input_capture_map_digest','observed_outcome','draft_applicable',*flags)
+        stage='provisional_normalization_draft'
+    else:
+        taxonomy_shape(rule);norm,norm_rule=norm_execution(db,q,proposer);require(norm_rule is not None and norm['state']=='drafted' and rule['normalization']==ref(norm_rule) and request['normalization_draft_task_id']==norm['draft_task_id'] and request['normalization_draft_receipt_digest']==content_digest(norm) and request['observed_normalized_stage_digest']==norm['proof']['native_output_digest']==proof['input_normalized_stage_digest'],'export_draft_norm')
+        require(proof['proposal_valid'] is True and proof['class_module_semantics_approved'] is False and proof['draft_applicable'] is (receipt['state']=='drafted'),'export_draft_proof')
+        if receipt['state']=='drafted':require(proof['native_preview_executed'] is True and proof['native_parity'] is True and proof['observed_outcome']=='classified','export_draft_proof')
+        upstream=ref(norm_rule);chain.update(normalizer=upstream,normalization_receipt_digest=content_digest(norm))
+        fields=('proposal_valid','matches_owner_catalog','class_module_semantics_approved','input_normalized_stage_digest','native_preview_executed','native_parity','native_output_digest','artifact_digest','observed_outcome','draft_applicable','reason',*flags)
+        stage='provisional_taxonomy_draft' if receipt['state']=='drafted' else 'taxonomy_proposed_unverified'
+    # A model-proposed mapping can contain source-specific literals. Export
+    # owner-authored rule code, never the source capture map or normalized values.
+    require(set(proof)==set(fields) and receipt['trace']['raw_trace_persisted'] is False and digest(receipt['trace']['witness_digest']),'export_draft_proof')
+    require(all(v is None or digest(v) for k,v in proof.items() if k.endswith('_digest')),'export_draft_proof')
+    if domain=='taxonomy':require(proof['observed_outcome'] in (None,'classified','taxonomy_error') and proof['reason'] in (None,'upstream_interface_incomplete') and all(type(proof[k]) is bool for k in ('proposal_valid','matches_owner_catalog','class_module_semantics_approved','native_preview_executed','native_parity','draft_applicable')),'export_draft_proof')
+    return {'format':OBJECT,'stage':stage,'domain':domain,'rule':rule,'rule_ref':ref(rule),'execution_receipt_digest':content_digest(receipt),'upstream_ref':upstream,'provenance':{'proposer_task_id':proposer,'draft_task_id':receipt['draft_task_id'],'request_digest':receipt['request_digest'],'policy_digest':receipt['policy_digest'],'proof_digest':content_digest(proof),'trace_witness_digest':receipt['trace']['witness_digest'],**chain},'proof':{k:proof[k] for k in fields},**dict.fromkeys(flags,False)}
+
+
+def _collect_derived(db,q,d,*,max_candidates,include_candidates):
+    result=[];summary={}
+    for domain,table in (('normalization','p5_norm_draft_execution'),('taxonomy','p6_tax_draft_execution')):
+        states=dict(db.execute('SELECT state,count(*) FROM '+table+' WHERE '+_KEYS+' GROUP BY state',q.key).fetchall());summary[domain+'_draft_states']=states
+        if include_candidates:
+            count=sum(states.get(k,0) for k in ('drafted','proposed_unverified'));require(count<=max_candidates,'export_derived_limit')
+            rows=db.execute("SELECT proposer_task FROM "+table+" WHERE "+_KEYS+" AND state IN ('drafted','proposed_unverified') ORDER BY proposer_task",q.key).fetchall();require(len(rows)==count,'export_draft')
+            for row in rows:result.append((domain+'-draft',_draft(db,q,row[0],domain)))
+    from .runtime_pg_chain_cache import validate_cache
+    from .postgres_independent_review import _execution as review_execution
+    from .postgres_provisional_normalization import _execution as norm_execution
+    from .postgres_provisional_taxonomy import _execution as tax_execution
+    count=db.execute('SELECT count(*) FROM p7_chain_cache WHERE '+_KEYS,q.key).fetchone()[0];require(count<=max_candidates,'export_chain_limit')
+    rows=db.execute('SELECT generation,body,digest FROM p7_chain_cache WHERE '+_KEYS+' ORDER BY generation',q.key).fetchall();require(len(rows)==count,'export_chain');latest=None
+    for generation,row in enumerate(rows,1):
+        wire={'body':load_json(row['body']),'digest':row['digest']};body=validate_cache(wire)
+        require(body['generation']==row['generation']==generation and body['binding_digest']==content_digest(d) and (body['baseline_pin']['scope'],body['baseline_pin']['source_id'])==(q.scope,q.source),'export_chain')
+        overlay=_overlay(db,q,body['parser_overlay_id']);require(overlay['pin']['artifact_digest']==body['parser_overlay_artifact_digest'] and overlay['pin']['baseline_pin']==body['baseline_pin'],'export_chain')
+        entries=[]
+        for entry in body['entries']:
+            proposer=entry['proposer_task_id'];require(any(x['task_id']==proposer and x['parser']==entry['parser'] and x['candidate_digest']==entry['parser_candidate_digest'] for x in overlay['provisional_rules']),'export_chain');review=review_execution(db,q,proposer);norm,normalizer=norm_execution(db,q,proposer)
+            require(review is not None and content_digest(review)==entry['review_digest'] and norm['state']=='drafted' and content_digest(norm)==entry['normalization_receipt_digest'] and ref(normalizer)==entry['normalizer'] and norm['proof']['artifact_digest']==entry['normalization_artifact']['artifact_digest'],'export_chain')
+            if entry['taxonomy'] is not None:
+                tax,taxonomy=tax_execution(db,q,proposer);require(tax['state']=='drafted' and content_digest(tax)==entry['taxonomy_receipt_digest'] and ref(taxonomy)==entry['taxonomy'] and tax['proof']['artifact_digest']==entry['taxonomy_artifact']['artifact_digest'],'export_chain')
+            entries.append({k:entry[k] for k in ('proposer_task_id','parser_candidate_digest','review_digest','normalization_receipt_digest','taxonomy_receipt_digest','parser','normalizer','taxonomy')}|{'normalization_artifact_digest':entry['normalization_artifact']['artifact_digest'],'taxonomy_artifact_digest':entry['taxonomy_artifact']['artifact_digest'] if entry['taxonomy_artifact'] is not None else None})
+        reference={'format':OBJECT,'stage':'provisional_chain_cache_generation','generation':generation,'cache_digest':wire['digest'],'source_digest':body['source_digest'],'runtime_digest':body['runtime_digest'],'parser_overlay_id':body['parser_overlay_id'],'parser_overlay_artifact_digest':body['parser_overlay_artifact_digest'],'baseline_pin':body['baseline_pin'],'entries':entries,'semantic_ground_truth_verified':False,'publication_authority':False,'activation_authority':False}
+        result.append(('provisional-chain-generation-ref',reference));latest=reference
+        if generation==count:result.append(('provisional-chain-cache-artifact',wire))
+    summary['chain_generation_count']=count;summary['latest_chain']=None if latest is None else {k:latest[k] for k in ('generation','cache_digest','source_digest','parser_overlay_id')}
+    return summary,result
+
+
+def _collect_pg(q,d,*,max_candidates,include_candidates):
     q._authorized('knowledge_export');candidates=PostgreSQLLexicalCandidates(q);publisher=PostgreSQLProvisionalPublisher(q);result=[]
     with _read_snapshot(q.session._store) as db:
         head=db.execute('SELECT generation,overlay_id,digest FROM p3_overlay_head WHERE '+_KEYS,q.key).fetchone();overlay=None
@@ -89,7 +169,8 @@ def _collect_pg(q,*,max_candidates,include_candidates):
         if include_candidates:
             require(count<=max_candidates,'export_candidate_limit');rows=db.execute('SELECT observation,attempt FROM p3_candidate WHERE '+_KEYS+' ORDER BY observation,attempt',q.key).fetchall();require(len(rows)==count,'export_candidate')
             for row in rows:result.append(('parser-candidate',_candidate(db,q,candidates,publisher,row['observation'],row['attempt'])))
-        return {'overlay':overlay,'candidate_count':count,'candidate_bodies_included':include_candidates},result
+        derived,objects=_collect_derived(db,q,d,max_candidates=max_candidates,include_candidates=include_candidates);result+=objects
+        return {'overlay':overlay,'candidate_count':count,'candidate_bodies_included':include_candidates,'derived':derived},result
 
 
 def _collect_k01(q,registry,*,max_releases):
@@ -130,14 +211,14 @@ def _publish(directory,filename,data):
 
 def export(root,store,directory,*,max_candidates,max_k01_releases,max_total_bytes,include_candidates=True,k01_registry=None,authorize):
     require(authorize is True and type(include_candidates) is bool and all(type(v) is int and 0<v<=MAX_INT for v in (max_candidates,max_k01_releases,max_total_bytes)),'export_approval')
-    directory=_private_dir(Path(directory).absolute());d,q=export_binding(root,store);pg,objects=_collect_pg(q,max_candidates=max_candidates,include_candidates=include_candidates);k01=None
+    directory=_private_dir(Path(directory).absolute());d,q=export_binding(root,store);pg,objects=_collect_pg(q,d,max_candidates=max_candidates,include_candidates=include_candidates);k01=None
     if k01_registry is not None:k01,extra=_collect_k01(q,k01_registry,max_releases=max_k01_releases);objects+=extra
     refs=[];files={};total=0
     for kind,body in objects:
         data=canonical_json(body);require(len(data)<=MAX_WIRE_BYTES,'export_object_limit');sha=digest_bytes(data);filename=sha+'.'+kind+'.json'
         if filename not in files:files[filename]=data;total+=len(data)
         refs.append({'kind':kind,'sha256':sha,'bytes':len(data),'file':filename})
-    manifest={'format':FORMAT,'scope':q.scope,'source':q.source,'operator_id':q.operator,'stream':q.stream,'binding_digest':content_digest(d),'pg':pg,'k01':k01,'objects':refs,'raw_samples_included':False,'control_bodies_included':False,'credentials_included':False,'model_contexts_included':False,'owner_local_only':True,'exchange_authority':False,'import_authority':False,'xp_export_status':'not_generated_requires_approved_mapping_independent_controls_and_official_sdk','limitations':'Rules include authored pattern literals; review locally before any distribution. Provisional lexical evidence is not capture semantics or full normalized XP.'}
+    manifest={'format':FORMAT,'scope':q.scope,'source':q.source,'operator_id':q.operator,'stream':q.stream,'binding_digest':content_digest(d),'pg':pg,'k01':k01,'objects':refs,'raw_samples_included':False,'control_bodies_included':False,'credentials_included':False,'model_contexts_included':False,'owner_local_only':True,'exchange_authority':False,'import_authority':False,'xp_export_status':'not_generated_requires_approved_mapping_independent_controls_and_official_sdk','limitations':'Rules include authored pattern and derived mapping literals; review locally before any distribution. No capture maps, normalized values, or event samples are exported. Provisional lexical/draft evidence is not semantic ground truth or full normalized XP.'}
     export_id=content_digest(manifest);manifest={**manifest,'export_id':export_id};wire=canonical_json(manifest);require(len(wire)<=MAX_WIRE_BYTES and total+len(wire)<=max_total_bytes,'export_total_limit')
     require(export_binding(root,store)[0]==d,'export_binding')
     for name,data in sorted(files.items()):_publish(directory,name,data)

@@ -29,6 +29,7 @@ COPY .github/workflows/study-live.yml ./.github/workflows/study-live.yml
 COPY .github/workflows/k20-gamma-chain-live.yml ./.github/workflows/k20-gamma-chain-live.yml
 COPY tests ./tests
 COPY scripts/container-check.sh ./scripts/container-check.sh
+COPY scripts/ares-ops.py ./scripts/ares-ops.py
 COPY scripts/check-cisco-independent-live-artifacts.py ./scripts/check-cisco-independent-live-artifacts.py
 COPY scripts/stand-dashboard.sh ./scripts/stand-dashboard.sh
 RUN install -d -m 0700 -o 65532 -g 65532 /var/lib/ares

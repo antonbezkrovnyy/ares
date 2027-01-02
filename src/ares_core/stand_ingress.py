@@ -120,6 +120,7 @@ class VectorIngress:
         self.live_policy_digest=live_origin_policy_digest;self.collector_config_sha256=collector_config_sha256
         self.live_context=None
         self.last_pause=None;self.v2=v2;self.horizon_policy=None;self.clock_anchor=None;self.stream_pool=None
+        self.pg_idle_maintenance=False;self.last_maintenance=time.monotonic()
 
     def report(self,state,**extra):
         # Process-lifetime transport counters only. No raw, IDs, peer or body.
@@ -142,6 +143,7 @@ class VectorIngress:
                         self.horizon_policy=horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source)
                         require(self.horizon_policy is not None,'ingress.horizon_not_configured')
                         self.clock_anchor=(time.time(),time.monotonic())
+                        self.pg_idle_maintenance=os.path.lexists(self.root/'postgres-control.json')
                     try:self.live_context=live_origin.bind(stand.flow,stand.scope,stand.source,stand.operator_id,
                         self.live_policy_digest,self.collector_config_sha256)
                     except live_origin.OriginError as exc:raise IngressError(str(exc)) from None
@@ -160,6 +162,24 @@ class VectorIngress:
         if abs((wall-old_wall)-(mono-old_mono))>self.horizon_policy.clock_skew_seconds:return False
         self.clock_anchor=(wall,mono);return True
 
+    def _idle_maintenance(self):
+        """Same synchronous owner thread; no second SQLite writer/PG access."""
+        if not self.pg_idle_maintenance or self.stop.is_set() or time.monotonic()-self.last_maintenance<1:return
+        self.last_maintenance=time.monotonic()
+        try:
+            with RuntimeIngressStand.open(self.root,runtime_binary=self.binary,busy_timeout_seconds=self.poll,stream_pool=self.stream_pool) as stand:
+                require(_identity(stand)==self.pinned and self.horizon_policy==stand.horizon_policy,'ingress.stand_identity_changed')
+                if not self._clock_ok():
+                    self.counts['maintenance_clock_blocked']+=1;return
+                result=stand.maintain_horizon(self.horizon_policy,limit=stand.policy.max_batch)
+                if result.get('maintenance_deferred_owner_busy'):self.counts['maintenance_deferred_owner_busy']+=1
+                elif result.get('blocked_reason'):self.counts['maintenance_blocked']+=1
+                else:self.counts['idle_maintenance_ticks']+=1
+        except StandError as exc:
+            self.counts['maintenance_deferred_owner_busy' if str(exc)=='stand.busy' else 'maintenance_blocked']+=1
+        except (ValueError,TypeError,KeyError,AttributeError,OSError):
+            self.counts['maintenance_blocked']+=1
+
     def deliver(self,rows):
         """Durable F07 acceptance, not atomic batch, not output/model success."""
         n=new=duplicates=uncertain=stale=0;outcomes=Counter();code=200;reason='all_committed'
@@ -173,6 +193,7 @@ class VectorIngress:
                     require(self.horizon_policy==horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source),'ingress.horizon_policy_changed')
                     if self._clock_ok():
                         maintenance=stand.maintain_horizon(self.horizon_policy,limit=stand.policy.max_batch)
+                        self.last_maintenance=time.monotonic()
                         if maintenance.get('maintenance_deferred_owner_busy'):
                             self.counts['maintenance_deferred_owner_busy']+=1
                         if maintenance.get('blocked_reason') in ('delivery.clock_regression','delivery.clock_step','retirement.projection_journal_present'):
@@ -245,6 +266,7 @@ class VectorIngress:
                                 batch_rows=self.batch_rows,max_body_bytes=self.max_body)
                     while not self.stop.is_set():
                         server.handle_request()
+                        self._idle_maintenance()
                         if self.stream_pool is not None:self.stream_pool.sweep()
                 self.report('stopped')
             finally:

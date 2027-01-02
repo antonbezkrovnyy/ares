@@ -115,13 +115,20 @@ def maintain(flow,policy,*,limit):
         sample=flow._delivery_clock();high,reason=advance(flow.db,row,policy,sample)
         if high is None:return {'blocked_reason':reason}
         cutoff=high-policy.delivery_horizon_seconds*1000
-        rows=flow.db.execute('''SELECT t.upload,t.position FROM retired_delivery t JOIN live_delivery_epoch e
+        rows=flow.db.execute('''SELECT t.upload,t.position,t.body FROM retired_delivery t JOIN live_delivery_epoch e
           ON e.scope=t.scope AND e.source=t.source AND e.upload=t.upload AND e.position=t.position
           WHERE t.scope=? AND t.source=? AND e.birth_ms<=? ORDER BY e.birth_ms,t.upload LIMIT ?''',(sb,source,cutoff,limit)).fetchall()
+        failure_gc=0
         for item in rows:
+            body=load_json(item['body'])
+            if body.get('retirement_kind')=='expired_pg_failure':
+                need(body['outcome']=='unknown_format','delivery.pg_retirement_integrity')
+                failure_gc+=1
             key=sb,source,item['upload'],item['position']
             need(flow.db.execute('DELETE FROM retired_delivery WHERE scope=? AND source=? AND upload=? AND position=?',key).rowcount==1,'delivery.gc_integrity')
             need(flow.db.execute('DELETE FROM live_delivery_epoch WHERE scope=? AND source=? AND upload=? AND position=?',key).rowcount==1,'delivery.gc_integrity')
+        if failure_gc:
+            need(flow.db.execute('UPDATE pg_failure_retirement_rollup SET gc=gc+? WHERE scope=? AND source=?',(failure_gc,sb,source)).rowcount==1,'delivery.pg_retirement_integrity')
         flow.db.execute('UPDATE live_delivery_policy SET gc_count=gc_count+? WHERE scope=? AND source=?',(len(rows),sb,source))
         result=_retire_locked(flow,r,limit=limit,apply=True,now=sample[0]//1000)
         return {**result,'gc_this_batch':len(rows)}

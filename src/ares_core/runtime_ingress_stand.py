@@ -139,5 +139,16 @@ class RuntimeIngressStand:
             self._assert_identity()
             if any(os.path.lexists(self.root/("projections.db"+suffix)) for suffix in ("","-wal","-shm","-journal")):
                 return {"blocked_reason":"retirement.projection_journal_present"}
-            return maintain(self.flow,policy,limit=limit)
+            result=maintain(self.flow,policy,limit=limit)
+            if os.path.lexists(self.root/'postgres-control.json') and result.get('blocked_reason') not in ('delivery.clock_regression','delivery.clock_step','retirement.projection_journal_present'):
+                # Existing TTL is enforced even with no grant file or when
+                # tombstones are full. Only this F07 owner writes local RAW.
+                self.flow.expire()
+            if not result.get('blocked_reason') and os.path.lexists(self.root/'postgres-control.json'):
+                from .runtime_pg_expired_retirement import apply_grants
+                try:result['retired_pg_unknown_this_batch']=apply_grants(self,policy.retirement,limit=limit)
+                except (StandError,ValueError,TypeError,KeyError,AttributeError):
+                    result['retired_pg_unknown_this_batch']=0
+                    result['pg_retirement_grant_unavailable']=True
+            return result
         finally:os.close(fd)

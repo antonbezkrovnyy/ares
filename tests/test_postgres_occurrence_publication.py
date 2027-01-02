@@ -38,9 +38,11 @@ class PublicationPostgres(unittest.TestCase):
             from dataclasses import replace
             from ares_core.runtime_flow import BufferLimit
             original=fixture.live_fixture.provision
+            original_horizon=fixture.live_fixture.configure_horizon
             cap=BufferLimit(128,128*4096)
             def capacity(root,policy):return original(root,replace(policy,installation=cap,tenant=cap,source=cap,max_observations=128))
-            with mock.patch.object(fixture.live_fixture,'provision',side_effect=capacity):f.setUp()
+            def horizon(flow,p):return original_horizon(flow,replace(p,retirement=replace(p.retirement,max_tombstones=128)))
+            with mock.patch.object(fixture.live_fixture,'provision',side_effect=capacity),mock.patch.object(fixture.live_fixture,'configure_horizon',side_effect=horizon):f.setUp()
         else:f.setUp()
         configure(f.root,f.store,**f.kw)
         self.raw=canonical_json({'kind':'pg-live-wire','sensor':'isolated-private-sample','reading':17,'time':'2031-04-15T11:22:33Z','verb':'READ' if neutral else 'read','actor':'fixture-original-actor','target':'fixture-original-target'}).decode();raw=self.raw;model='qwen4-unlim-xl';src=f.f.policy['source'];posts=[]
@@ -256,6 +258,24 @@ class PublicationPostgres(unittest.TestCase):
             wire=load_json((f.root/CHAIN_CACHE).read_bytes())
             self.assertEqual(wire['body']['entries'][0]['taxonomy'] is None,incomplete)
             self.assertNotIn('p7-later-private-target',str(wire))
+            # Owner export includes actual draft proof provenance and immutable
+            # P7 generations, not observed values, raw inputs or model contexts.
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from psycopg.conninfo import make_conninfo
+            from ares_core.stand_pg_export import export as owner_export
+            from ares_core.contracts import digest_bytes
+            with TemporaryDirectory() as output,PostgreSQLStateStore(make_conninfo(DSN,options='-c default_transaction_read_only=on'),schema=f.schema) as readonly:
+                with mock.patch('sqlite3.connect',side_effect=AssertionError('no local db read in owner export')):
+                    ex=owner_export(f.root,readonly,Path(output),max_candidates=10,max_k01_releases=10,max_total_bytes=8*1024*1024,authorize=True)
+                manifest=load_json((Path(output)/ex['manifest_file']).read_bytes());self.assertEqual(manifest['pg']['derived']['chain_generation_count'],cache['generation']);objects={}
+                for o in manifest['objects']:
+                    data=(Path(output)/o['file']).read_bytes();self.assertEqual(digest_bytes(data),o['sha256'])
+                    for forbidden in (raw.encode(),changed,b'isolated-private-sample',b'independent-later-value',b'fixture-later-actor',b'fixture-later-target',b'pg-fixture-key'):self.assertNotIn(forbidden,data)
+                    objects.setdefault(o['kind'],[]).append(load_json(data))
+                nd=objects['normalization-draft'][0];self.assertEqual(nd['execution_receipt_digest'],content_digest(draft));self.assertEqual(nd['stage'],'provisional_normalization_draft');self.assertFalse(nd['semantic_ground_truth_verified'])
+                tx=objects['taxonomy-draft'][0];self.assertEqual(tx['execution_receipt_digest'],content_digest(td));self.assertEqual(tx['stage'],'taxonomy_proposed_unverified' if incomplete else 'provisional_taxonomy_draft');self.assertFalse(tx['semantic_ground_truth_verified'])
+                self.assertEqual(len(objects['provisional-chain-generation-ref']),cache['generation']);self.assertEqual(objects['provisional-chain-cache-artifact'],[wire]);self.assertFalse(manifest['exchange_authority']);self.assertFalse(manifest['raw_samples_included'])
             # Each send re-attaches actual native F07, including after PG session reopen.
             later['sensor']='p7-final-private-sensor';later['target']='p7-final-private-target'
             f.send(canonical_json(later));f.send(canonical_json(later))
@@ -346,6 +366,41 @@ class PublicationPostgres(unittest.TestCase):
                     'observed_eps_milli':round(100/elapsed*1000),'latency_p50_us':round(sorted(latencies)[49]*1000000),'latency_p95_us':round(sorted(latencies)[94]*1000000),
                     'latency_max_us':round(max(latencies)*1000000),'raw_count_before_expiry':counts['retained'],'raw_bytes_before_expiry':counts['bytes'],
                     'raw_count_after_expiry':0,'metadata_count_after_expiry':counts['n'],'metadata_cap':128,'official_complete':0,'new_provider_handoffs':0}).decode(),flush=True)
+                # Now explicitly retire only expired metadata after PG grants.
+                # All 100 new P7 events and 10 setup observations have durable
+                # scanner dispositions; review/draft tasks are terminal.
+                from ares_core.postgres_expired_retirement import approve_retirement,_export
+                from ares_core.runtime_retention import status as retirement_status
+                approved=approve_retirement(f.root,f.store,authorize=True)
+                marker,origin_doc,rq=verify_binding(f.root,f.store)
+                fake_now=counts['expiry']+1
+                rq.clock=lambda:fake_now
+                retired=0
+                for _ in range(5):
+                    g=_export(f.root,marker,origin_doc,rq)
+                    with RuntimeIngressStand.open(f.root,runtime_binary=runtime_binary(),busy_timeout_seconds=1) as ingress:
+                        original_clock=ingress.flow.clock
+                        try:
+                            ingress.flow.clock=lambda:fake_now
+                            m=ingress.maintain_horizon(ingress.horizon_policy,limit=ingress.policy.max_batch)
+                        finally:ingress.flow.clock=original_clock
+                        retired+=m.get('retired_pg_unknown_this_batch',0)
+                    if retired==counts['n']:break
+                self.assertEqual(retired,counts['n'])
+                with local_read(f.root,'runtime.db') as native_db:
+                    rr=retirement_status(native_db,canonical_json(q.scope),q.source)
+                    self.assertEqual(rr['retired_pg_unknown'],counts['n']);self.assertEqual(rr['retired_complete'],0)
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM obs').fetchone()[0],0)
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM research_failures').fetchone()[0],0)
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM pg_chain_preview_attempt').fetchone()[0],0)
+                    self.assertLessEqual(rr['tombstones'],128)
+                with q.session._native_occurrence_atomic() as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM p8_retirement_grant').fetchone()[0],counts['n'])
+                    self.assertEqual(db.execute('SELECT count(*) FROM p2_ingress_disposition').fetchone()[0],counts['n'])
+                    self.assertEqual(db.execute('SELECT count(*) FROM k06_feedback').fetchone()[0],counts['n'])
+                print(canonical_json({'p8_actual_pg_bounded_retirement':True,'retired_pg_unknown':retired,
+                     'local_obs_after_retirement':0,'local_failure_journal_after_retirement':0,'local_chain_attempts_after_retirement':0,
+                     'pg_grants':retired,'pg_dispositions':retired,'pg_feedback':retired,'official_complete':0}).decode(),flush=True)
             self.assertEqual(q.status()['counts'],{'staged':1})
             with q.session._native_occurrence_atomic() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],19)

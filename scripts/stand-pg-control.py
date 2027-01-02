@@ -34,9 +34,10 @@ def k01_observer(root,create=False):
     return d
 
 def checked(doc,project):
-    need(type(doc) is dict and set(doc) in ({'project','binding_id',*NUM},{'project','binding_id','max_provider_handoffs',*NUM}) and doc['project']==project and P.UUID.fullmatch(doc['binding_id']),'configuration')
+    need(type(doc) is dict and {'project','binding_id',*NUM}<=set(doc)<={'project','binding_id',*NUM,'max_provider_handoffs','retirement_approved'} and doc['project']==project and P.UUID.fullmatch(doc['binding_id']),'configuration')
     need(all(type(doc[k]) is int and 0<doc[k]<=MAX_INT for k in NUM),'capacity')
     need(type(doc.get('max_provider_handoffs',MAX_INT)) is int and 0<doc.get('max_provider_handoffs',MAX_INT)<=MAX_INT,'provider_handoff_budget')
+    need(type(doc.get('retirement_approved',False)) is bool,'retirement_approval')
     need(doc['parallel']<=min(12,doc['max_jobs']) and doc['expires_at_epoch']<=MAX_INT//1000 and doc['deadline']<=86400 and doc['timeout']+25<doc['deadline'] and doc['model_calls']<=120 and doc['tool_calls']<=240,'capacity')
     return doc
 
@@ -48,6 +49,7 @@ def config(root,project,args):
     if args.action=='init':
         requested={k:getattr(args,k) for k in NUM}
         if args.max_provider_handoffs is not None:requested['max_provider_handoffs']=args.max_provider_handoffs
+        if args.approve_expired_provisional_retirement:requested['retirement_approved']=True
         old=P.strict_json(P.read_file(f)) if os.path.lexists(f) else None
         d=checked({'project':project,'binding_id':old['binding_id'] if old else str(uuid4()),**requested},project)
         need(old is None or old==d,'configuration_changed')
@@ -72,6 +74,7 @@ def parse(argv=None):
         if action=='init':
             for k in NUM:q.add_argument('--'+k.replace('_','-'),type=int,required=True)
             q.add_argument('--max-provider-handoffs',type=int)
+            q.add_argument('--approve-expired-provisional-retirement',action='store_true')
             q.add_argument('--approve-fresh-postgres-control',action='store_true',required=True)
         if action in ('provision','start'):q.add_argument('--approve-live-neuraldeep',action='store_true',required=True)
         if action=='provision-embedding':q.add_argument('--approve-live-embedding',action='store_true',required=True)
@@ -137,6 +140,8 @@ def main(argv=None):
             additions=['-f',str(P.REPO/'compose.stand-pg-export.yaml')]
             if a.include_k01:additions+=['-f',str(P.REPO/'compose.stand-pg-export-k01.yaml')]
             base[base.index('--profile'):base.index('--profile')]=additions;base+=['--profile','pg-export']
+        if d.get('retirement_approved'):
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(P.REPO/'compose.stand-pg-retirement.yaml')]
         active_override=root/'pg-live-worker-active.yaml'
         command=worker_command(d)+(['--enable-live-embedding'] if embedding is not None else [])+(['--enable-public-search'] if search is not None else [])
         command+=['--approve-independent-review','--approve-provisional-normalization-draft','--approve-provisional-taxonomy-draft','--approve-provisional-chain-preview']
@@ -195,6 +200,10 @@ def main(argv=None):
             need(state('pg-control-scan')['running'] and state('pg-results-publisher')['running'],'scanner_or_results_not_running')
             verify_private_service('pg-control-scan',('pg-control',),[(str(sd/'app'),'/run/pg-control/app',False)],['run','--poll-seconds','2'],readonly_state=True)
             verify_private_service('pg-results-publisher',('pg-control','k01'),[(str(sd/'observer'),'/run/pg-control/observer',False),(str(kd/'observer'),'/run/k01/observer',False)])
+            if d.get('retirement_approved'):
+                compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','pg-retirement-publisher')
+                need(state('pg-retirement-publisher')['running'],'retirement_not_running')
+                verify_private_service('pg-retirement-publisher',('pg-control',),[(str(sd/'app'),'/run/pg-control/app',False)],['run','--approve-expired-provisional-retirement','--poll-seconds','2'])
         no_legacy();verify_volume('runtime-state');compose('config','--quiet')
         if a.action=='provision':
             # No external transport or collector can run during fresh binding.
@@ -208,6 +217,7 @@ def main(argv=None):
                 output(one('pg-live-admin','approve-derived','--domain',domain,'--expires-at-epoch',str(d['expires_at_epoch']),'--approve-derived-egress'))
             output(one('pg-live-admin','approve-neutral-provisional-normalization-draft-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-provisional-derived-draft'))
             output(one('pg-live-admin','approve-neutral-provisional-taxonomy-draft-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-provisional-derived-draft'))
+            if d.get('retirement_approved'):output(one('pg-retirement-publisher','approve','--approve-expired-provisional-retirement'))
             output(read_ready());return 0
         if a.action=='provision-embedding':
             need(not state('pg-live-parser')['running'] and (not os.path.lexists(active_override) or embedding is not None),'fresh_worker_required')
@@ -245,13 +255,13 @@ def main(argv=None):
             print('PostgreSQL scanner and provisional Parser worker started; semantic downstream authority is separate.');return 0
         if a.action=='status':
             inspect_db(True)
-            print(P.json_bytes({s:state(s) for s in ('pg-control-db','pg-control-scan','pg-live-parser','pg-results-publisher')}).decode(),end='',flush=True)
+            print(P.json_bytes({s:state(s) for s in ('pg-control-db','pg-control-scan','pg-live-parser','pg-results-publisher',*(['pg-retirement-publisher'] if d.get('retirement_approved') else []))}).decode(),end='',flush=True)
             output(one('pg-live-admin','status'));return 0
         if a.action=='logs':
-            output(compose('logs','--no-color','--tail','50','pg-control-scan','pg-live-parser','pg-results-publisher',collect=True,timeout=30));return 0
+            output(compose('logs','--no-color','--tail','50','pg-control-scan','pg-live-parser','pg-results-publisher',*(['pg-retirement-publisher'] if d.get('retirement_approved') else []),collect=True,timeout=30));return 0
         if a.action=='stop':
-            compose('stop','--timeout',str(d['deadline']+30),'pg-live-parser','pg-control-scan','pg-results-publisher')
-            need(not state('pg-live-parser')['running'] and not state('pg-control-scan')['running'] and not state('pg-results-publisher')['running'],'worker_stop')
+            compose('stop','--timeout',str(d['deadline']+30),'pg-live-parser','pg-control-scan','pg-results-publisher',*(['pg-retirement-publisher'] if d.get('retirement_approved') else []))
+            need(not state('pg-live-parser')['running'] and not state('pg-control-scan')['running'] and not state('pg-results-publisher')['running'] and (not d.get('retirement_approved') or not state('pg-retirement-publisher')['running']),'worker_stop')
             if search is not None and state('searxng')['running']:
                 P.search_container(project,env,compose,search,require=True);compose('stop','searxng')
             print('PostgreSQL workers stopped; databases and queue retained.');return 0

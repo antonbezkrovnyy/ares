@@ -15,9 +15,9 @@ from .postgres_occurrence_control import op
 _FIELDS=('scope','source','operator_id','generation_id','classification','collector_config_sha256','runtime_stream_id')
 
 
-def page(root,d,origin,after,limit):
+def page(root,d,origin,after,limit,*,expired_before=None):
     """Read an immutable bounded projection in a WAL-aware SQLite transaction."""
-    require(type(after) is int and after>=0 and 1<=limit<=128,'page')
+    require(type(after) is int and after>=0 and 1<=limit<=128 and (expired_before is None or pos(expired_before)),'page')
     sb=canonical_json(d['scope'])
     with local_read(root,'runtime.db') as db:
         cfg=policy_for(db,sb,d['source'])
@@ -36,7 +36,9 @@ def page(root,d,origin,after,limit):
             FROM research_failures j JOIN attempts a ON a.observation=j.observation AND a.revision=j.revision
             JOIN obs o ON o.id=j.observation LEFT JOIN live_origin_receipt p ON p.observation=o.id
             LEFT JOIN live_delivery_epoch e ON e.scope=o.scope AND e.source=o.source AND e.upload=o.upload AND e.position=o.position
-            WHERE j.scope=? AND j.source=? AND j.seq>? ORDER BY j.seq LIMIT ?""",(sb,d['source'],after,limit)).fetchall()
+            WHERE j.scope=? AND j.source=? AND j.seq>?"""+
+            (" AND o.expires<=? AND o.active_attempt=1 AND o.outcome='unknown_format' AND a.revision=1" if expired_before is not None else "")+
+            " ORDER BY j.seq LIMIT ?",(sb,d['source'],after,*(() if expired_before is None else (expired_before,)),limit)).fetchall()
         result=[]
         for r in rows:
             pin=load_json(r['pin'])

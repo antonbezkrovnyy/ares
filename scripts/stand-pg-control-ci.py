@@ -30,7 +30,7 @@ FAKE_KEY=b'PG-CI-FAKE-KEY-NEVER-EXTERNAL'
 ALPHA='pg-ci-alpha';BETA='pg-ci-beta';GAMMA='pg-ci-fault'
 ENV_KEYS={'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}
 DEPENDENCIES={'nats','k01-db','pg-control-db'}
-PILOT={'vector','dashboard','ingress','snapshot-anchor','pg-control-scan','pg-results-publisher'}
+PILOT={'vector','dashboard','ingress','snapshot-anchor','pg-control-scan','pg-results-publisher','pg-retirement-publisher'}
 FORBIDDEN={'stand-control','worker','live-parser','pg-live-parser','k01-supervisor'}
 
 
@@ -95,7 +95,7 @@ def main():
             rows=running()
             need(not set(rows)&FORBIDDEN,'legacy_or_real_provider_running')
             need(DEPENDENCIES|PILOT<=set(rows),'missing_services')
-            for name in DEPENDENCIES|{'ingress','snapshot-anchor','pg-control-scan','pg-results-publisher'}:
+            for name in DEPENDENCIES|{'ingress','snapshot-anchor','pg-control-scan','pg-results-publisher','pg-retirement-publisher'}:
                 value=json.loads(docker('inspect',rows[name],'--format','{{json .HostConfig.PortBindings}}'))
                 need(value in (None,{}),'unexpected_public_port')
             return rows
@@ -199,7 +199,7 @@ def main():
             need(approved['active'] and approved['classification']=='synthetic_live_test','origin_receipt')
             k01('provision','--approve-fresh-k01')
             pg('init','--max-jobs','32','--parallel','2','--expires-at-epoch',str(expiry),'--deadline','300','--timeout','5',
-               '--model-calls','8','--tool-calls','16','--approve-fresh-postgres-control')
+               '--model-calls','8','--tool-calls','16','--approve-fresh-postgres-control','--approve-expired-provisional-retirement')
             pg('provision','--approve-live-neuraldeep',secret=FAKE_KEY+b'\n');provisioned=True
             ready=last_json(pg('readiness'))
             need(ready['source']=='synthetic.audit' and ready['active'] is not None,'pre_vector_readiness')

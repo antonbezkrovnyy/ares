@@ -918,8 +918,8 @@ class RuntimeFlow:
                                           for s in ("pending", "failed", "confirmed")}}
             r=retention.status(self.db,sb,source)
             if r is not None:
-                result['retirement']={**r,'accepted_lifetime':result['accepted']+r['retired_complete'],
-                    'duplicate_deliveries_lifetime':result['duplicate_deliveries']+r['retired_duplicate_deliveries']}
+                result['retirement']={**r,'accepted_lifetime':result['accepted']+r['retired_complete']+r.get('retired_pg_unknown',0),
+                    'duplicate_deliveries_lifetime':result['duplicate_deliveries']+r['retired_duplicate_deliveries']+r.get('retired_pg_unknown_duplicates',0)}
             h=horizon.status(self.db,sb,source)
             if h is not None:result['delivery_horizon']=h
             return result

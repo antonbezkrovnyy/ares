@@ -17,6 +17,15 @@ and publication receipt digests, and closed lexical proof summaries. A stage
 label identifies staged, provisional published, reused or blocked candidates,
 not capture semantics or independent controls. Cache export state is recorded,
 but runtime application is not probed.
+Provisional normalization and taxonomy drafts are separate objects with exact
+upstream rule refs, draft request/execution receipt digests and closed proof
+fields. A shape-valid `taxonomy_proposed_unverified` object is not executable
+or semantically accepted. The export includes every immutable P7 chain generation
+reference (with exact draft/reviewer and artifact digests), and the latest full
+provisional chain cache artifact. Earlier generation artifact bodies are omitted.
+No observed capture map, normalized/classified values or original event is copied.
+Draft dictionaries may contain deliberately authored mapping literals from
+observations; these remain owner-local code, not anonymous/distributable data.
 
 Optional `--include-k01` exports the exact bound K01 release snapshot: released
 typed rule bodies across domains and metadata references for other assets.
@@ -44,6 +53,6 @@ docker compose --profile pg-export run --rm --no-deps -T pg-live-export \
 
 Limits are explicit owner output budgets, not parser/runtime caps. If a budget
 is too small the export fails before writing files; no silent truncation.
-`--overlay-only` omits staged candidate bodies, `--include-k01` enables K01.
+`--max-candidates` bounds candidate bodies, each derived draft lane, and immutable chain generation references separately. `--overlay-only` omits staged parser and derived draft bodies, retaining current parser/chain preview artifacts and chain generation refs; `--include-k01` enables K01.
 A return receipt identifies the manifest filename/SHA and object count. Files
 are stored for owner inspection, not printed or sent to external endpoints.

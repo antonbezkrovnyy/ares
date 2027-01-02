@@ -16,10 +16,10 @@
 
 The previous observed load was 10 EPS. The installer uses the chosen `--live-expected-eps` times the explicit raw retention to size the pending RAW buffer and job capacity, and times the delivery horizon to size the tombstone allowance. This is a declared capacity policy, **not an assertion that 12 model slots can learn arbitrary new formats at 10 EPS**. Sustained unmatched input can exceed research throughput. Observe queue lag, buffer utilization, expiry and reconciliation, and adjust owner policy/host resources based on measured load.
 
-The future verified release command will use the immutable tag and exact source commit plus:
+The explicit retirement grant allows F07 to delete expired local unknown/provisional metadata only after PostgreSQL has durable exact disposition and terminal evidence, preserving typed tombstones and rollups, independent of provider availability. The future verified release command will use the immutable tag and exact source commit plus:
 
 - `--approve-fresh-install --approve-persistent-raw-buffer`
-- `--approve-live-neuraldeep --approve-postgres-control`
+- `--approve-live-neuraldeep --approve-postgres-control --approve-expired-provisional-retirement`
 - `--approve-live-embedding` for the separate private embedding key
 - `--approve-public-query-egress` for the source-pinned general public documentation catalogue (or a private custom catalogue and exact SHA)
 - an explicitly approved non-loopback Vector bind and port, if receiving external traffic

@@ -6,7 +6,15 @@ case "${ARES_TEST_NATS_URL:?}" in nats://ares:*@nats:4222) ;; *) echo 'Refusing 
 test "${TEMPORAL_ADDRESS:?}" = temporal:7233
 # Installed package used rather than source PYTHONPATH.
 # Use an importable main so multiprocessing.spawn can load child targets.
-python -m ares_core.acceptance
+case "$#" in
+    0) python -m ares_core.acceptance ;;
+    1) test "$1" = --extras-only || exit 2 ;;
+    4) test "$1" = --shard-index && test "$3" = --shard-count || exit 2
+       python -m ares_core.acceptance "$@"
+       exit 0 ;;
+    *) echo 'Invalid acceptance shard selection.' >&2; exit 2 ;;
+esac
+# Full default or the one independent extras lane only.
 python -m ares_core.pilot --vectors schemas/f01/fixtures/contract-vectors.json
 
 # All F07 Rust tests have already run in the builder; this runs the installed

@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs= live_expected_eps=10 pg=0 live_tombstones=128 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 search_default=0 embedding=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs= live_expected_eps=10 pg=0 retire=0 live_tombstones=128 live_buffer= live_metadata= live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 search_default=0 embedding=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
 while (($#)); do
     case "$1" in
       --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-expected-eps|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls|--search-catalog|--search-catalog-sha256|--monitoring-port|--monitoring-retention-days|--monitoring-retention-bytes)
@@ -27,6 +27,7 @@ while (($#)); do
       --approve-direct-https) https=1; shift;;
       --approve-live-neuraldeep) live=1; shift;;
       --approve-postgres-control) pg=1; shift;;
+      --approve-expired-provisional-retirement) retire=1; shift;;
       --approve-live-embedding) embedding=1; shift;;
       --approve-public-query-egress) search=1; shift;;
       --approve-monitoring) monitor=1; shift;;
@@ -65,6 +66,10 @@ PY
 [[ "$approve" == 1 && "$raw" == 1 ]] || die 'Explicit fresh-host system upgrade and persistent RAW buffer approvals required.'
 plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
 if ((public_vector)); then plan+=$'\npublic_vector_ingress=1'; fi
+if ((retire)); then
+    ((pg && live)) || die 'Expired provisional retirement requires explicit PG live approval.'
+    plan+=$'\npostgres_expired_retirement=1'
+fi
 if ((pg)); then
     ((live)) || die 'PostgreSQL control requires explicit live NeuralDeep approval.'
     plan+=$'\npostgres_control=1'
@@ -77,6 +82,10 @@ if ((live)); then
     [[ -n "$live_jobs" ]] || live_jobs=$((live_expected_eps*live_deadline))
     [[ -n "$live_buffer" ]] || live_buffer=$live_jobs
     live_tombstones=$((live_expected_eps*600))
+    if [[ -z "$live_metadata" ]]; then
+        if ((retire)); then live_metadata=$((live_expected_eps*(live_deadline+600))); else live_metadata=9007199254740991; fi
+    fi
+
     for v in "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls"; do
         [[ "$v" =~ ^[1-9][0-9]{0,15}$ ]] || die 'Invalid positive live learning parameter.'
     done
@@ -266,7 +275,8 @@ PYTHON
     }
     phase live-origin configure_live_origin
     if ((pg)); then
-        phase pg-control-init python3 scripts/stand-pg-control.py init "$D" --max-jobs "$live_jobs" --parallel "$live_parallel" --expires-at-epoch "$live_until" --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --approve-fresh-postgres-control
+        pg_retire_flags=(); ((retire==0)) || pg_retire_flags+=(--approve-expired-provisional-retirement)
+        phase pg-control-init python3 scripts/stand-pg-control.py init "$D" --max-jobs "$live_jobs" --parallel "$live_parallel" --expires-at-epoch "$live_until" --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --approve-fresh-postgres-control "${pg_retire_flags[@]}"
     fi
     provision_live(){
         local key

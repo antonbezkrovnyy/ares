@@ -83,6 +83,7 @@ class PGExportTests(unittest.TestCase):
         f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp();configure(f.root,f.store,**f.kw)
         role='ares_export_app_'+uuid4().hex;password=secrets.token_hex(32)
         with psycopg.connect(DSN,autocommit=True) as db:
+            database=db.execute('SELECT current_database()').fetchone()[0]
             ident=sql.Identifier(role);schema=sql.Identifier(f.schema)
             db.execute(sql.SQL('CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD {}').format(ident,sql.Literal(password)))
             db.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(schema,ident))
@@ -98,7 +99,7 @@ class PGExportTests(unittest.TestCase):
                 db.execute(sql.SQL('DROP OWNED BY {}').format(sql.Identifier(role)));db.execute(sql.SQL('DROP ROLE {}').format(sql.Identifier(role)))
         self.addCleanup(cleanup)
         app=make_conninfo(DSN,user=role,password=password);directory=Path(self.enterContext(TemporaryDirectory()))
-        with mock.patch.object(pg,'SCHEMA',f.schema),mock.patch.object(pg,'ROLES',{**pg.ROLES,'app':role}),mock.patch.object(pg,'DB','postgres'),mock.patch.object(pg,'dsn',lambda _:app),mock.patch('sqlite3.connect',side_effect=AssertionError('no local db read')),contextlib.redirect_stdout(io.StringIO()) as out:
+        with mock.patch.object(pg,'SCHEMA',f.schema),mock.patch.object(pg,'ROLES',{**pg.ROLES,'app':role}),mock.patch.object(pg,'DB',database),mock.patch.object(pg,'dsn',lambda _:app),mock.patch('sqlite3.connect',side_effect=AssertionError('no local db read')),contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(['--root',str(f.root),'--output-dir',str(directory),'--max-candidates','1','--max-k01-releases','1','--max-total-bytes','65536','--approve-local-export']),0,out.getvalue())
             result=load_json(out.getvalue());self.assertEqual(result['objects'],0);self.assertEqual(result['candidate_count'],0);self.assertNotIn(password,out.getvalue())
             manifest=load_json((directory/result['manifest_file']).read_bytes());self.assertIsNone(manifest['pg']['overlay']);self.assertEqual(manifest['objects'],[])

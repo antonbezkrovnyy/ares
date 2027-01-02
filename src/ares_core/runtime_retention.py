@@ -51,9 +51,14 @@ def lookup_retired(db,sb,source,upload,position,digest):
     if row is None:return None
     if row['digest']!=digest:raise ValueError('delivery_identity_conflict')
     body=load_json(row['body'])
-    need(body['scope']==load_json(sb) and body['source']==source and body['outcome']=='complete' and body['attempt']==1 and body['observation_id']==row['observation'],'retirement.receipt_integrity')
+    failure=body.get('retirement_kind')=='expired_pg_failure'
+    need(body['scope']==load_json(sb) and body['source']==source and body['outcome']==('unknown_format' if failure else 'complete') and body['attempt']==1 and body['observation_id']==row['observation'],'retirement.receipt_integrity')
+    if failure:
+        g=body.get('retirement_grant_digest')
+        need(isinstance(g,str) and len(g)==64 and all(c in '0123456789abcdef' for c in g),'retirement.receipt_integrity')
     db.execute('UPDATE retired_delivery SET duplicates=duplicates+1 WHERE scope=? AND source=? AND upload=? AND position=?',(sb,source,upload,position))
-    need(db.execute('UPDATE retirement_rollup SET duplicates=duplicates+1 WHERE scope=? AND source=?',(sb,source)).rowcount==1,'retirement.rollup_integrity')
+    rollup='pg_failure_retirement_rollup' if failure else 'retirement_rollup'
+    need(db.execute('UPDATE '+rollup+' SET duplicates=duplicates+1 WHERE scope=? AND source=?',(sb,source)).rowcount==1,'retirement.rollup_integrity')
     return {**body,'duplicates':row['duplicates']+1}
 
 def status(db,sb,source):
@@ -65,8 +70,16 @@ def status(db,sb,source):
     horizon=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_delivery_policy'").fetchone()
     horizon=horizon and db.execute("SELECT gc_count FROM live_delivery_policy WHERE scope=? AND source=?",(sb,source)).fetchone()
     gc=horizon[0] if horizon else 0
-    need((r is None and n==0 and gc==0) or (r is not None and r['retired']==n+gc),'retirement.rollup_integrity')
-    return {'configured':True,'output_disposition':policy.output_disposition,'min_completed_age_seconds':policy.min_completed_age_seconds,
+    failure_table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pg_failure_retirement_rollup'").fetchone()
+    failure=db.execute('SELECT * FROM pg_failure_retirement_rollup WHERE scope=? AND source=?',(sb,source)).fetchone() if failure_table else None
+    failure_n=db.execute("SELECT count(*) FROM retired_delivery WHERE scope=? AND source=? AND json_extract(body,'$.retirement_kind')='expired_pg_failure'",(sb,source)).fetchone()[0] if failure_table else 0
+    failure_gc=failure['gc'] if failure else 0
+    need(failure_n+failure_gc==(failure['retired'] if failure else 0) and failure_gc<=gc,'retirement.pg_rollup_integrity')
+    complete_n,complete_gc=n-failure_n,gc-failure_gc
+    need((r is None and complete_n==0 and complete_gc==0) or (r is not None and r['retired']==complete_n+complete_gc),'retirement.rollup_integrity')
+    extra={'retired_pg_unknown':failure['retired'] if failure else 0,'retired_pg_unknown_duplicates':failure['duplicates'] if failure else 0,
+           'pg_unknown_tombstones':failure_n,'expired_pg_unknown_tombstones':failure_gc} if failure_table else {}
+    return {**extra,'configured':True,'output_disposition':policy.output_disposition,'min_completed_age_seconds':policy.min_completed_age_seconds,
         'tombstone_limit':policy.max_tombstones,'tombstones':n,'tombstones_installation':total,'tombstones_remaining':policy.max_tombstones-total,
         'retired_complete':r['retired'] if r else 0,'retired_duplicate_deliveries':r['duplicates'] if r else 0,
         'first_retired_received':r['first_received'] if r else None,'last_retired_received':r['last_received'] if r else None,'tombstone_expiry_supported':bool(horizon)}

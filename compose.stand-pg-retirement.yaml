@@ -1,0 +1,24 @@
+# Explicit expiry approval and independently persistent PG retirement publisher.
+# No provider network, credentials or application write authority in local SQLite.
+services:
+  pg-retirement-publisher:
+    profiles: [pg-control]
+    image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    entrypoint: [python,-m,ares_core.stand_pg_retirement_compose]
+    command: [run,--approve-expired-provisional-retirement,--poll-seconds,'2']
+    networks: [pg-control]
+    restart: unless-stopped
+    logging: {driver: local,options: {max-size: '4m',max-file: '2'}}
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+        target: /run/pg-control/app
+        read_only: true
+        bind: {create_host_path: false}

@@ -28,6 +28,8 @@ class InstallerTests(TestCase):
         for field in ('postgres_control=1','live_expected_eps=20','live_max_jobs=72000','live_buffer_count=72000','live_horizon_tombstones=12000'):
             self.assertIn(field,plan)
         self.run_plan('--approve-postgres-control',ok=False)
+        bounded=self.run_plan('--approve-live-neuraldeep','--approve-postgres-control','--approve-expired-provisional-retirement')
+        self.assertIn('live_metadata_limit=42000',bounded);self.assertIn('postgres_expired_retirement=1',bounded)
         self.run_plan('--approve-live-neuraldeep','--live-expected-eps','0',ok=False)
 
     def test_exact_pins_and_directory(self):
