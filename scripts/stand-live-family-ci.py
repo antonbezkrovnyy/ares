@@ -26,7 +26,12 @@ def wait_snapshot(token,count,*,classified=None):
             got=r.get('retirement',{}).get('accepted_lifetime')
             if got is not None and got>count:raise RuntimeError('live_family.unexpected_traffic')
             if got==count and d.get('available') and d.get('hot_attested_observations')==count:
-                if r['latest_outcomes']['unknown_format']!=count:raise RuntimeError('live_family.unexpected_outcome')
+                outcomes=r['latest_outcomes'];unknown=outcomes['unknown_format'];pending=outcomes['received']
+                # Durable intake precedes terminal parser evaluation. A WAL
+                # snapshot can correctly observe the intermediate received row.
+                if unknown+pending!=count:raise RuntimeError('live_family.unexpected_outcome')
+                if unknown!=count:
+                    time.sleep(.5);continue
                 if classified is None or d.get('counts',{}).get('classified')==classified:
                     if d['source_classification']!='synthetic_live_test' or d.get('external_model_authorized') is not False:
                         raise RuntimeError('live_family.origin_classification')

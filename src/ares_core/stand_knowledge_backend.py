@@ -118,7 +118,8 @@ def open_registry(stand,gate,*,require_existing=False):
     if p is None:
         need(DSN_ENV not in os.environ,"backend_not_configured")
         if require_existing:
-            os.close(_owned_file(stand.root/"research"/"knowledge.db",writable=False))
+            from .sqlite_file_identity import private_sqlite_stat
+            private_sqlite_stat(stand.root/"research"/"knowledge.db")
         return KnowledgeRegistry(stand.root/"research"/"knowledge.db",gate=gate)
     _local_absent(stand)
     need(p["state"]=="active","provisioning_incomplete")

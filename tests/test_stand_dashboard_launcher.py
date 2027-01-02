@@ -24,6 +24,12 @@ elif a[:2]==["volume","inspect"]:
     if 'com.docker.compose.project' in a[-1]:print(os.environ.get("FIXTURE_VOLUME_PROJECT","ares-stand-0123456789abcdef"))
     else:print("runtime-state")
 elif a[:2]==["image","inspect"]:print("sha256:"+"a"*64)
+elif a and a[0]=="run" and "-d" in a:
+    with open(os.environ["FIXTURE_ARGS"]+".anchor","w") as f:json.dump(a,f)
+    print("b"*64)
+elif a[:2]==["exec","b"*64]:sys.exit(0)
+elif a[:2]==["stop","--time"] and a[-1]=="b"*64:
+    with open(os.environ["FIXTURE_ARGS"]+".stopped","w") as f:f.write(a[-1])
 elif a and a[0]=="run":
     with open(os.environ["FIXTURE_ARGS"],"w") as f:json.dump(a,f)
     print("scripted launcher argv recorded")
@@ -48,6 +54,11 @@ class LauncherTests(TestCase):
     def test_exact_readonly_host_loopback_container_launch(self):
         result=self.invoke()
         self.assertEqual(result.returncode,0,result.stderr)
+        anchor=json.loads(Path(str(self.args)+".anchor").read_text())
+        self.assertEqual(anchor[anchor.index("--network")+1],"none")
+        self.assertEqual(anchor[anchor.index("--mount")+1],"type=volume,src="+PROJECT+"_runtime-state,dst=/var/lib/ares")
+        self.assertEqual(Path(str(self.args)+".stopped").read_text(),"b"*64)
+        self.assertNotIn(PASSWORD," ".join(anchor))
         args=json.loads(self.args.read_text())
         self.assertIn("--read-only",args);self.assertIn("--cap-drop",args);self.assertEqual(args[args.index("--network")+1],"host")
         self.assertEqual(args[args.index("--name")+1],PROJECT+"-dashboard-8765")

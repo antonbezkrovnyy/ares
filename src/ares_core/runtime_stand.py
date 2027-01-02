@@ -84,16 +84,12 @@ def _owned_file(path, *, create=False, writable=True, transient_sidecar=False):
 
 
 def _check_db_files(root):
+    from .sqlite_file_identity import private_sqlite_stat
     for name in _FILES[:-1]:
-        os.close(_owned_file(root/name))
+        private_sqlite_stat(root/name,writable=True)
         for suffix in ("-wal","-shm","-journal"):
-            # Ingress and detached workers connect without the owner lock.
-            # A concurrent legitimate last SQLite close can unlink a sidecar
-            # at any instant. Absence isn't corruption; an unsafe existing
-            # object (including symlink, hardlink or non-private mode) is.
-            try:fd=_owned_file(root/(name+suffix),transient_sidecar=True)
+            try:private_sqlite_stat(root/(name+suffix),writable=True)
             except FileNotFoundError:continue
-            os.close(fd)
 
 
 def _read_json(path, max_bytes=2*1024*1024, *, private=False):

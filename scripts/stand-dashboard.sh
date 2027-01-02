@@ -55,11 +55,39 @@ label_volume="$(docker volume inspect "$volume" --format '{{ index .Labels "com.
 image="$(docker image inspect "${project}-operator" --format '{{.Id}}' 2>/dev/null)" ||
     fail 'Dashboard requires an updated existing operator image. Build it with the approved stand install step first.'
 printf '%s\n' "$image" | grep -Eq '^sha256:[0-9a-f]{64}$' || fail 'Invalid local operator image.'
+# The private read-only dashboard needs SQLite WAL/index sidecars even when
+# no writer is currently connected. Own one isolated helper for this launch;
+# it holds query-only, autocommit connections and no read transaction.
+anchor=""
+cleanup_anchor() {
+    [ -n "$anchor" ] || return 0
+    timeout 20 docker stop --time 5 "$anchor" >/dev/null 2>&1 ||
+        ! docker container inspect "$anchor" >/dev/null 2>&1 ||
+        { printf '%s\n' 'Dashboard WAL anchor stop not verified.' >&2; return 1; }
+}
+trap 'status=$?; trap - EXIT HUP INT TERM; cleanup_anchor || status=1; exit "$status"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+anchor="$(docker run --rm -d --pull never --network none --read-only --cap-drop ALL \
+    --name "$project-dashboard-anchor-$port" --label "com.ares.dashboard.anchor.project=$project" \
+    --security-opt no-new-privileges:true --init --log-driver none --user 65532:65532 \
+    --mount "type=volume,src=$volume,dst=/var/lib/ares" \
+    --entrypoint python "$image" -m ares_core.stand_observation_anchor --root /var/lib/ares)" ||
+    fail 'Cannot start private dashboard WAL anchor.'
+if ! printf '%s\n' "$anchor" | grep -Eq '^[0-9a-f]{64}$'; then
+    anchor=""
+    fail 'Invalid dashboard WAL anchor container receipt.'
+fi
+i=0
+until timeout 5 docker exec "$anchor" python -m ares_core.stand_observation_anchor --root /var/lib/ares --check >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -lt 20 ] || fail 'Dashboard WAL anchor did not become ready.'
+    sleep 0.25
+done
 # Host network is Linux-only. The application itself is fixed to IPv4
 # 127.0.0.1; there is no -p, no public listener and no Docker socket mount.
 # The private access URL is streamed to this attached owner terminal, not
 # persisted by a Docker logging driver.
-exec docker run --rm --pull never --network host --read-only --cap-drop ALL \
+docker run --rm --pull never --network host --read-only --cap-drop ALL \
     --name "$project-dashboard-$port" --label "com.ares.dashboard.project=$project" "$@" \
     --security-opt no-new-privileges:true --init --log-driver none --user 65532:65532 \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \

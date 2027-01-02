@@ -13,6 +13,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from ares_core import runtime_stand as owner, stand_control as control
+from ares_core import sqlite_file_identity
 
 
 class OwnerConcurrencyTests(TestCase):
@@ -23,7 +24,7 @@ class OwnerConcurrencyTests(TestCase):
             path.touch(mode=0o600)
         self.db=self.root/'runtime.db'
 
-    def close_between(self, *, after_open):
+    def close_between(self, *, after_stat):
         wal=Path(str(self.db)+'-wal')
         ready,release,finished=Event(),Event(),Event()
         def keeper():
@@ -41,43 +42,37 @@ class OwnerConcurrencyTests(TestCase):
             try:
                 self.assertTrue(ready.wait(5))
                 self.assertTrue(wal.exists())
-                real_owned=owner._owned_file
-                real_fstat=os.fstat
-                triggered=[]
-                if after_open:
-                    # SQLite last connection closes after owner opened sidecar
-                    # FD but before fstat; actual descriptor has link count zero.
-                    def fstat(fd):
-                        if not triggered and os.readlink('/proc/self/fd/'+str(fd))==str(wal):
-                            release.set();self.assertTrue(finished.wait(5))
-                            self.assertEqual(real_fstat(fd).st_nlink,0);triggered.append(True)
-                        return real_fstat(fd)
-                    guard=patch.object(owner.os,'fstat',side_effect=fstat)
-                else:
-                    # Genuine SQLite last-close occurs after selecting optional
-                    # sidecar path but before attempting to open it.
-                    def opening(path, **kw):
-                        if path==wal:
-                            release.set();self.assertTrue(finished.wait(5))
-                            self.assertFalse(wal.exists());triggered.append(True)
-                        return real_owned(path,**kw)
-                    guard=patch.object(owner,'_owned_file',side_effect=opening)
-                with guard:owner._check_db_files(self.root)
+                real_lstat=os.lstat;triggered=[]
+                def inspecting(path, *args, **kw):
+                    if Path(path)==wal and not triggered:
+                        # Both sides of the actual lstat instant are safe:
+                        # before -> absent optional sidecar; after -> valid
+                        # immutable metadata sample of the old sidecar.
+                        st=real_lstat(path,*args,**kw) if after_stat else None
+                        release.set();self.assertTrue(finished.wait(5))
+                        self.assertFalse(wal.exists());triggered.append(True)
+                        if after_stat:
+                            self.assertEqual(st.st_nlink,1);return st
+                    return real_lstat(path,*args,**kw)
+                # No extra Python open/close of live SQLite files is allowed.
+                # SQLite's own C-level connection close is unaffected.
+                with patch.object(sqlite_file_identity.os,'lstat',side_effect=inspecting),patch.object(owner,'_owned_file',side_effect=AssertionError('unexpected descriptor open')),patch.object(owner.os,'open',side_effect=AssertionError('unexpected descriptor open')):
+                    owner._check_db_files(self.root)
                 self.assertTrue(triggered)
             finally:release.set()
             future.result(timeout=5)
         self.assertFalse(wal.exists())
 
-    def test_legitimate_last_close_before_optional_wal_open(self):
-        self.close_between(after_open=False)
+    def test_legitimate_last_close_before_optional_wal_lstat(self):
+        self.close_between(after_stat=False)
 
-    def test_legitimate_last_close_after_optional_wal_open(self):
-        self.close_between(after_open=True)
+    def test_legitimate_last_close_after_optional_wal_lstat(self):
+        self.close_between(after_stat=True)
 
     def test_unsafe_sidecar_and_missing_primary_fail_closed(self):
         side=Path(str(self.db)+'-wal')
         side.symlink_to(self.root/'does-not-exist')
-        with self.assertRaises(OSError):owner._check_db_files(self.root)
+        with self.assertRaisesRegex(owner.StandError,"stand.private_file_required"):owner._check_db_files(self.root)
         side.unlink()
         os.link(self.db,side)
         with self.assertRaisesRegex(owner.StandError,'stand.private_file_required'):

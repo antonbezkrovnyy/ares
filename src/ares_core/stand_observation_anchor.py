@@ -12,7 +12,8 @@ from pathlib import Path
 import signal
 import sqlite3
 import threading
-from .runtime_stand import _owned_file,_private_dir
+from .runtime_stand import _private_dir
+from .sqlite_file_identity import private_sqlite_stat
 
 WAL_DB_NAMES=("runtime.db","state.db")
 class AnchorError(ValueError):pass
@@ -22,14 +23,14 @@ def _need(ok):
 
 def _sidecars(p):
     for suffix in ("-wal","-shm"):
-        os.close(_owned_file(Path(str(p)+suffix),writable=False))
+        private_sqlite_stat(Path(str(p)+suffix))
 
 @contextmanager
 def anchor(root):
     root=_private_dir(Path(root))
     with ExitStack() as stack:
         for name in WAL_DB_NAMES:
-            p=root/name;os.close(_owned_file(p,writable=False))
+            p=root/name;private_sqlite_stat(p,writable=True)
             # mode=rw is needed only to initialize and retain SQLite-managed
             # WAL/index files. query_only prevents application writes.
             db=sqlite3.connect(p.absolute().as_uri()+"?mode=rw",uri=True,timeout=3,isolation_level=None)

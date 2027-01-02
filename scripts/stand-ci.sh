@@ -36,7 +36,7 @@ stop_dashboard() {
     if kill -0 "$dashboard_pid" 2>/dev/null; then
         kill -TERM "$dashboard_pid" 2>/dev/null || true
         i=0
-        while kill -0 "$dashboard_pid" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+        while kill -0 "$dashboard_pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i+1)); done
         if kill -0 "$dashboard_pid" 2>/dev/null; then kill -KILL "$dashboard_pid" 2>/dev/null || true; fi
     fi
     wait "$dashboard_pid" 2>/dev/null || true
@@ -162,6 +162,7 @@ dashboard_project="$(sed -n '1s/^ARES_STAND_PROJECT=//p' "$d/stand.env")"
 printf '%s\n' "$dashboard_project" | grep -Eq '^ares-stand-[0-9a-f]{16}$'
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 dashboard_name="$dashboard_project-dashboard-$port"
+anchor_name="$dashboard_project-dashboard-anchor-$port"
 if docker container inspect "$dashboard_name" >/dev/null 2>&1; then
     echo 'Disposable dashboard name already exists; refusing launch.' >&2; exit 1
 fi
@@ -205,7 +206,14 @@ except Exception:
     raise SystemExit("Read-only dashboard acceptance did not match the actual stand.") from None
 print("Dashboard acceptance: authenticated loopback, 3 actual observations (1 complete / 2 unknown), 2 awaiting plans; no raw or capability displayed.")
 PYDASH
+# Verify actual standalone helper and dashboard have distinct mount authority.
+[ "$(docker container inspect "$anchor_name" --format '{{.HostConfig.NetworkMode}}')" = none ]
+[ "$(docker container inspect "$anchor_name" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/ares"}}{{.RW}}{{end}}{{end}}')" = true ]
+[ "$(docker container inspect "$dashboard_name" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/ares"}}{{.RW}}{{end}}{{end}}')" = false ]
 stop_dashboard
+if docker container inspect "$anchor_name" >/dev/null 2>&1; then
+    echo 'Standalone dashboard anchor did not stop.' >&2; exit 1
+fi
 
 # A new operator invocation and restarted real broker reuse the same volumes.
 stand stop

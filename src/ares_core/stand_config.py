@@ -175,18 +175,19 @@ class StandConfig:
 
     @staticmethod
     def _check_files(root, *, initialize=False):
+        from .sqlite_file_identity import private_sqlite_stat
         path = root / DB_NAME
         if initialize and not path.exists() and not path.is_symlink():
             os.close(_owned_file(path, create=True))
         else:
             try:
-                os.close(_owned_file(path))
+                private_sqlite_stat(path,writable=True)
             except FileNotFoundError:
                 raise ConfigError("config.not_initialized") from None
         for suffix in ("-journal", "-wal", "-shm"):
             side = root / (DB_NAME + suffix)
-            if side.exists() or side.is_symlink():
-                os.close(_owned_file(side))
+            try:private_sqlite_stat(side,writable=True)
+            except FileNotFoundError:pass
         return path
 
     def _verify_db(self, db):

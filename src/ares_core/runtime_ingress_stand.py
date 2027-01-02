@@ -12,11 +12,9 @@ from .runtime_stream import StreamPool
 from . import runtime_stream_guard as stream_guard
 from .runtime_stand import (StandError,CONFIG,HORIZON_FORMAT,_private_dir,_owned_file,
                             _read_json,_decode_config,_binary_digest,_verify_event_artifact,_evaluate_stream,_lock,_need)
+from .sqlite_file_identity import private_sqlite_stat
 def _file_token(path,*,writable=False):
-    fd=_owned_file(path,writable=writable)
-    try:
-        st=os.fstat(fd);return st.st_dev,st.st_ino
-    finally:os.close(fd)
+    st=private_sqlite_stat(path,writable=writable);return st.st_dev,st.st_ino
 class RuntimeIngressStand:
     """Existing stand only, exact pinned identity, only F07 runtime write/read ports."""
     @classmethod

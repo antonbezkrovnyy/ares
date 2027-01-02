@@ -158,6 +158,7 @@ def _build(rows,header,policy,max_event_bytes):
 class ProjectionService:
     def __init__(self,flow,journal_path,scope,source,sink,policy,*,authorize):
         from .runtime_stand import _owned_file
+        from .sqlite_file_identity import private_sqlite_stat
         self.flow=flow;self.scope=validate_scope(scope);self.source=source;self.sink=sink;self.policy=policy;self.authorize=authorize
         # V2 auto retirement must not race a separately journaled source ref.
         from .runtime_delivery_horizon import policy_for
@@ -166,10 +167,11 @@ class ProjectionService:
               policy.max_events<=flow.policy.max_batch and callable(authorize),"authority")
         validate_id(sink.destination_id);self.key=canonical_json(self.scope).decode();path=Path(journal_path)
         try:os.close(_owned_file(path,create=True))
-        except FileExistsError:os.close(_owned_file(path))
+        except FileExistsError:private_sqlite_stat(path,writable=True)
         for suffix in ("-wal","-shm","-journal"):
             side=Path(str(path)+suffix)
-            if side.exists() or side.is_symlink():os.close(_owned_file(side))
+            try:private_sqlite_stat(side,writable=True)
+            except FileNotFoundError:pass
         self.db=sqlite3.connect(path,isolation_level=None,timeout=10);self.db.row_factory=sqlite3.Row
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("""CREATE TABLE IF NOT EXISTS projection_ops(scope TEXT,source TEXT,operation TEXT,body TEXT NOT NULL,

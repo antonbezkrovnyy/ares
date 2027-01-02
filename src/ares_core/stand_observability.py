@@ -42,16 +42,14 @@ def _timestamp(now):return datetime.fromtimestamp(now,timezone.utc).isoformat(ti
 @contextmanager
 def _readonly(root,name):
     """SQLite read transaction: never ignore WAL or assume a live DB immutable."""
-    from .runtime_stand import _owned_file
-    p=root/name;os.close(_owned_file(p,writable=False));sides={};db=None
+    from .sqlite_file_identity import private_sqlite_stat
+    p=root/name;private_sqlite_stat(p);sides={};db=None
     try:
         for suffix in ("-wal","-shm","-journal"):
             side=root/(name+suffix)
             if side.exists() or side.is_symlink():
-                try:fd=_owned_file(side,writable=False)
+                try:sides[suffix]=private_sqlite_stat(side).st_size
                 except FileNotFoundError:raise ObservationError("observe.uncheckpointed_state") from None
-                try:sides[suffix]=os.fstat(fd).st_size
-                finally:os.close(fd)
         # A nonempty rollback journal or WAL without a readable index may
         # require recovery. This observer never performs recovery.
         if sides.get("-journal",0) or (sides.get("-wal",0) and "-shm" not in sides):

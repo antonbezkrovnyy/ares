@@ -5,6 +5,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -246,6 +247,32 @@ def main():
                 if isinstance(record,dict) and record.get('format')==format:events.append(record)
             return events
 
+        def assert_stable(services,initial):
+            try:
+                current=exact_running(docker,services)
+                if current==initial:return
+            except RuntimeError:
+                current={}
+            # Never print arbitrary Docker logs or identifiers. Only closed
+            # service names and existing bounded phase/category/error fields.
+            for name,cid in services.items():
+                if current.get(name)==initial.get(name):continue
+                try:
+                    fields=docker('inspect',cid,'--format','{{.State.Status}} {{.State.Running}} {{.State.Restarting}} {{.State.OOMKilled}} {{.State.ExitCode}} {{.RestartCount}}').decode().split()
+                    if len(fields)==6 and fields[0] in ('created','running','restarting','exited','paused','dead') and all(x in ('true','false') for x in fields[1:4]) and all(x.isdigit() for x in fields[4:]):
+                        print(json.dumps({'service':name,'state':fields[0],'running':fields[1]=='true','restarting':fields[2]=='true','oom':fields[3]=='true','exit':int(fields[4]),'restart_count':int(fields[5])}),flush=True)
+                    if name in (LIVE,FAKE,'stand-control'):
+                        got=subprocess.run(['docker','logs','--tail','10',cid],cwd=REPO,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10,check=False).stdout
+                        for line in got.splitlines():
+                            try:v=json.loads(line)
+                            except (ValueError,TypeError):continue
+                            if not isinstance(v,dict):continue
+                            allowed={k:v[k] for k in ('event','error','phase','category','error_class') if type(v.get(k)) is str and re.fullmatch(r'[A-Za-z0-9_.]{1,80}',v[k])}
+                            if allowed and ('error' in allowed or allowed.get('event')=='failed_closed'):
+                                print(json.dumps({'service':name,**allowed}),flush=True)
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            raise RuntimeError('unified_pilot.service_restart_detected')
+
         def live_status():
             deadline=time.monotonic()+45
             while time.monotonic()<deadline:
@@ -344,7 +371,7 @@ def main():
             assert all(initial[k]['restarts']==0 for k in (LIVE,'stand-control','ingress','vector'))
             def watchdog():
                 assert running()==together
-                assert exact_running(docker,together)==initial
+                assert_stable(together,initial)
                 prove_offline(live_id)
             sent,elapsed=exercise_load(port,known,watchdog,LOAD_ROWS)
             wait_known_load(token,watchdog)
@@ -387,7 +414,7 @@ def main():
             assert snapshot[FAKE]['restarts']==0 and all(snapshot[k]==initial[k] for k in before)
             def fake_watchdog():
                 assert running()==mix
-                assert exact_running(docker,mix)==snapshot
+                assert_stable(mix,snapshot)
                 fake_network(fake_id)
             # While both detached learning jobs execute real F03/F04/native
             # tools against the fake peer, continue 10 EPS through actual Vector.

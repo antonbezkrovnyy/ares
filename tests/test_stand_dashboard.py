@@ -238,7 +238,7 @@ class DashboardTests(unittest.TestCase):
                 deadline=time.monotonic()+15
                 while t.is_alive() and time.monotonic()<deadline:
                     code,_,body=request(port,token=token)
-                    self.assertEqual(code,200)
+                    self.assertEqual(code,200,json.loads(body).get("reason"))
                     self.assertNotIn(marker.encode(),body)
                     report=json.loads(body)["snapshot"]
                     self.assertEqual(report["consistency"],"per_database_read_transaction_not_cross_database_atomic")
