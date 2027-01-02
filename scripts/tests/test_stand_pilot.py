@@ -71,7 +71,10 @@ elif a[:1]==['compose']:
  elif a[-1]=='--check':print('pilot.dashboard_listener_verified')
  elif a[-1]=='--print-url':print('http://127.0.0.1:8765/#'+'X'*43)
  elif 'port' in a:print(os.environ['ARES_PILOT_LISTEN']+':'+os.environ['ARES_PILOT_PORT'])
- elif 'ps' in a and '-q' in a:print({CID!r})
+ elif 'ps' in a and '-q' in a:
+  with open({str(self.log)!r}) as f:
+   running=any(json.loads(line)[-2:]==['worker','vector'] for line in f)
+  if running:print({CID!r})
  elif 'ps' in a:print('fake state')
 elif a[:1]==['update']:raise AssertionError(a)
 else:raise AssertionError(a)
@@ -182,6 +185,35 @@ else:raise AssertionError(a)
         self.env.pop('GITHUB_ACTIONS',None)
         r=self.cli('start','--ci-synthetic-startup-diagnostics',success=False)
         self.assertIn(b'pilot.ci_diagnostics_requires_fresh_synthetic_stand',r.stderr)
+
+    def test_ci_diagnostic_overlay_only_after_baseline_validation(self):
+        self.cli('configure',*self.opts)
+        self.cli('install')
+        self.log.unlink()
+        self.env['GITHUB_ACTIONS']='true'
+        self.cli('start','--ci-synthetic-startup-diagnostics')
+        calls=self.calls()
+        validation=next(a for a in calls if 'validate' in a)
+        overlay=str(pilot.REPO/'compose.stand-pilot-ci.yaml')
+        self.assertNotIn(overlay, validation)
+        self.assertNotIn(overlay,next(a for a in calls if a[-2:]==['dashboard','ingress']))
+        self.assertIn(overlay,next(a for a in calls if 'config' in a and '--quiet' in a))
+        self.assertIn(overlay,next(a for a in calls if a[-2:]==['worker','vector']))
+        conn,_=self.listener.accept()
+        with conn:self.assertEqual(conn.recv(1),b'')
+
+    def test_ci_failure_output_redacts_and_normal_failure_remains_closed(self):
+        args=[sys.executable,'-c',
+              'import sys; print("actual failing command details "+sys.argv[1]); '
+              'print("Authorization: Bearer private-token",file=sys.stderr);sys.exit(1)',PASSWORD]
+        script='import sys,importlib.util; s=importlib.util.spec_from_file_location("p",sys.argv[1]); p=importlib.util.module_from_spec(s);s.loader.exec_module(p);p.run(sys.argv[3:],ci_failure_password=sys.argv[2] if sys.argv[2] else None)'
+        for diagnostic in (True,False):
+            r=subprocess.run([sys.executable,'-c',script,str(SCRIPT),PASSWORD if diagnostic else '',*args],
+                             capture_output=True,timeout=10)
+            self.assertNotEqual(r.returncode,0)
+            self.assertNotIn(PASSWORD.encode(),r.stderr)
+            self.assertNotIn(b'private-token',r.stderr)
+            self.assertEqual(b'actual failing command details' in r.stderr,diagnostic)
 
     def test_tampered_config_fails_before_docker(self):
         self.cli('configure',*self.opts);f=self.root/'pilot-vector.toml'

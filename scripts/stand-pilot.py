@@ -121,13 +121,30 @@ def render(c):
     return template.encode('ascii')
 
 
-def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=None, combine_stderr=False):
+def ci_diagnostic_output(raw, password):
+    if not raw:
+        return
+    # Fresh synthetic, pre-input only. Never print the local NATS credential
+    # or bearer header, even if a daemon includes it in an error message.
+    raw = raw.replace(password.encode(), b'[redacted]')
+    raw = re.sub(rb'(?i)authorization:[^\r\n]*', b'Authorization: [redacted]', raw)
+    raw = re.sub(rb'(?i)bearer [A-Za-z0-9._-]+', b'Bearer [redacted]', raw)
+    raw = re.sub(rb'[^\x09\x0a\x0d\x20-\x7e]', b'?', raw)
+    sys.stderr.buffer.write(raw[-16384:] + b'\n')
+
+
+def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=None,
+        combine_stderr=False, ci_failure_password=None):
     try:
-        p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect else subprocess.DEVNULL,
-                           stderr=subprocess.STDOUT if combine_stderr else subprocess.DEVNULL,
+        p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect or ci_failure_password else subprocess.DEVNULL,
+                           stderr=subprocess.STDOUT if combine_stderr or ci_failure_password else subprocess.DEVNULL,
                            check=False, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        if ci_failure_password:
+            ci_diagnostic_output(e.stdout, ci_failure_password)
         raise PilotError(reason) from None
+    if p.returncode and ci_failure_password:
+        ci_diagnostic_output(p.stdout, ci_failure_password)
     need(p.returncode == 0, reason)
     return p.stdout if collect else None
 
@@ -271,9 +288,11 @@ def main(argv=None):
                 '-f', str(REPO / 'compose.stand.yaml'), '-f', str(REPO / 'compose.stand-worker.yaml'),
                 '-f', str(REPO / 'compose.stand-pilot.yaml'), '--profile', 'operator',
                 '--profile', 'worker', '--profile', 'pilot']
-        def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None, combine_stderr=False):
+        def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
+                    combine_stderr=False, ci_diagnostic=False):
             return run(base + list(args), env=env, collect=collect, reason=reason,
-                       timeout=timeout, combine_stderr=combine_stderr)
+                       timeout=timeout, combine_stderr=combine_stderr,
+                       ci_failure_password=password if ci_diagnostic else None)
         def operator(cmd):
             return compose('run', '--rm', '--no-deps', '--pull', 'never', '-T', 'operator',
                            cmd, collect=True, reason='pilot.stand_unavailable')
@@ -320,9 +339,10 @@ def main(argv=None):
                      and c['listen'] == '127.0.0.1' and st['runtime']['accepted'] == 0
                      and not compose('ps','-a','-q','vector',collect=True).strip(),
                      'pilot.ci_diagnostics_requires_fresh_synthetic_stand')
-                base[base.index('--profile'):base.index('--profile')] = [
-                    '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
-            compose(*validate, reason='pilot.vector_validate')
+            # Identical production Compose configuration to installation.
+            # The CI-only logging overlay is irrelevant to Vector config validation;
+            # never let it alter the one-shot validation container.
+            compose(*validate, reason='pilot.vector_validate', ci_diagnostic=diagnostics)
             up = ('up', '--pull', 'never', '--no-build', '--detach', '--wait', '--wait-timeout', '180')
             # Keep a pre-existing NATS process running (no implicit recreate).
             compose(*up, '--no-recreate', 'nats')
@@ -332,7 +352,11 @@ def main(argv=None):
                          'import http.client; c=http.client.HTTPConnection("127.0.0.1",5515,timeout=4); '
                          'c.request("GET","/health"); r=c.getresponse(); assert r.status==200; c.close()')
             try:
-                compose(*up, 'worker', 'vector')
+                if diagnostics:
+                    base[base.index('--profile'):base.index('--profile')] = [
+                        '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
+                    compose('config','--quiet',reason='pilot.ci_overlay_invalid',ci_diagnostic=True)
+                compose(*up, 'worker', 'vector', ci_diagnostic=diagnostics)
                 vector_ready(compose, env, c)
             except PilotError:
                 if diagnostics:
@@ -341,7 +365,7 @@ def main(argv=None):
                         # exact project/service. No container env or credentials.
                         output = compose('logs','--no-color','--tail','30','vector',
                                          collect=True,timeout=10,combine_stderr=True)
-                        sys.stderr.buffer.write(output[-16384:])
+                        ci_diagnostic_output(output, password)
                     except PilotError:
                         print('pilot.ci_startup_log_unavailable',file=sys.stderr)
                 raise
