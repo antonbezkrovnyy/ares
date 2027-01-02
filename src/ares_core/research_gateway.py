@@ -133,6 +133,8 @@ _MODULE_TOOL_EFFECTS = {
     "taxonomy.module.draft": "draft_mutation", "taxonomy.module.repair": "draft_mutation",
     "taxonomy.module.preview": "validate", "taxonomy.module.test": "validate",
     "taxonomy.module.stage": "draft_mutation",
+    "taxonomy.report_feedback": "draft_mutation",
+    "taxonomy.list_open_feedback": "read", "taxonomy.get_feedback": "read",
 }
 _MODULE_TOOL_HELP = {
     "profile_get": "Read the exact released source-binding profile and authorized independent definitions.",
@@ -147,6 +149,7 @@ _MODULE_TOOL_HELP = {
     "taxonomy.module.preview": "Execute the exact selected draft or catalog definition on authorized semantic teaching evidence; not source normalization.",
     "taxonomy.module.test": "Run independent frozen module-definition controls and inspect bounded outcomes; no publication.",
     "taxonomy.module.stage": "Stage only the actual checked independent definition as a private dictionary candidate, not a release.",
+    **{"taxonomy."+name:_TOOL_HELP[name] for name in ("report_feedback","list_open_feedback","get_feedback")},
 }
 _CLASS_TASK_TYPE = "research_class_definition"
 _CLASS_TOOL_EFFECTS = {k.replace("taxonomy.module.", "taxonomy.class."):v for k,v in _MODULE_TOOL_EFFECTS.items()}
@@ -159,6 +162,7 @@ _CLASS_TOOL_HELP = {
     "taxonomy.class.preview":"Evaluate selected class against actual authorized abstract teaching evidence.",
     "taxonomy.class.test":"Run frozen owner controls; no publication.",
     "taxonomy.class.stage":"Stage checked class dictionary candidate; owner publication is separate.",
+    **{"taxonomy."+name:_TOOL_HELP[name] for name in ("report_feedback","list_open_feedback","get_feedback")},
 }
 _ALLOWED = frozenset({"read", "validate", "draft_mutation"})
 _SHAPE = {"parser": parser_shape, "normalization": normalization_shape, "taxonomy": taxonomy_shape}

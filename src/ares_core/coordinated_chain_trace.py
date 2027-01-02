@@ -57,7 +57,8 @@ def _slot(b):
 
 def _allowed_tools(role):
     if role.role=="parser":return {"parser.graph."+n for n in _BASE_TOOLS}
-    if role.role in {"module","class"}:return {"taxonomy."+role.role+"."+n for n in _BASE_TOOLS}
+    if role.role in {"module","class"}:return {"taxonomy."+role.role+"."+n for n in _BASE_TOOLS}|{
+        "taxonomy."+n for n in ("report_feedback","list_open_feedback","get_feedback")}
     if role.role=="normalization":return {"normalization.profile_"+n for n in ("get","check","materialize")}
     if role.role=="taxonomy":return {"taxonomy."+n for n in _TOOLS["taxonomy"]|_FEEDBACK_TOOLS}
     tools={"normalization.asset."+n for n in _BASE_TOOLS}|{

@@ -118,7 +118,7 @@ class ModuleAuthoringGatewayTests(unittest.TestCase):
     finish=author.Authoring.finish
     publish=author.Authoring.publish
 
-    def wire(self,d,callback,*,formats=None,override=None):
+    def wire(self,d,callback,*,formats=None,override=None,feedback=False):
         peer=Peer(lambda view:response(callback(view)));self.addCleanup(peer.close)
         self.enterContext(patch.dict(os.environ,{"ARES_K05_TEST_ONLY":KEY}))
         material=self.enterContext(ResearchMaterial(self.path/(d.rule_id+"-model.sqlite"),self.scope))
@@ -141,6 +141,7 @@ class ModuleAuthoringGatewayTests(unittest.TestCase):
         a=scheduler.start(t["task_id"],uid(),expected_revision=t["revision"],operation_id=uid(),ttl_seconds=300)
         material.authorize_task(a["task_ref"],route,"taxonomy",synthetic_authorized=True)
         policy=FixturePolicy(self.scope);policy.permissions|={"tool.validate"}
+        if feedback:policy.permissions|={"taxonomy.feedback.read","taxonomy.feedback.write"}
         authoring=override(d.proposal_context(None)) if override else None
         bridge=ResearchBridge(workflow,material,d,a,route,provider,authoring=authoring,policy=policy,
                               max_input_tokens=262144,max_output_tokens=2048)
@@ -175,7 +176,7 @@ class ModuleAuthoringGatewayTests(unittest.TestCase):
         for payload in peer.payloads:
             view=json.loads(payload["messages"][1]["content"])
             self.assertEqual(view["rule_format"],TAXONOMY_MODULE_FORMAT)
-            self.assertTrue(all(t["name"].startswith("taxonomy.module.") for t in view["tools"]))
+            self.assertTrue(all(t["name"].startswith("taxonomy.module.") or t["name"] in {"taxonomy.report_feedback", "taxonomy.list_open_feedback", "taxonomy.get_feedback"} for t in view["tools"]))
             self.assertEqual(payload["response_format"]["json_schema"]["name"],"ares_research_taxonomy_module_v10")
             self.assertNotIn("teach-user",json.dumps(payload))
             self.assertNotIn("size_bytes",json.dumps(payload))

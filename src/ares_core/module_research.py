@@ -21,6 +21,8 @@ from .engine_types import (DomainDescriptor, EngineError, NoEffect, ToolDescript
 from .knowledge_registry import KnowledgeError, to_version_ref
 from .knowledge_search import KnowledgeSearch, SearchError
 from .research_material import MAX_OBSERVATION_BYTES
+from .research_feedback import FEEDBACK_TOOLS
+from .taxonomy_aux_feedback import TaxonomyAuxFeedback, descriptor_with_feedback
 
 TASK = "research_module_definition"
 REV = "1.0.0"
@@ -77,14 +79,15 @@ def _descriptor(scope):
                                    "input": asdict(inp), "output": asdict(output)})
         tools.append(ToolDescriptor(tid, REV, "taxonomy", effect, ("owner", "domain", "worker"),
                                     (), "local", "readback", pin, inp, output))
-    return DomainDescriptor("taxonomy", REV, _fref(scope, "descriptor", [t.definition_ref for t in tools]),
+    descriptor = DomainDescriptor("taxonomy", REV, _fref(scope, "descriptor", [t.definition_ref for t in tools]),
         _fref(scope, "instruction", {"profile": TASK, "format": MODULE_FORMAT,
                                    "reuse": "exact_owner_approved_before_new", "publish": False}),
         _fref(scope, "validator", {"profile": TASK, "format": MODULE_FORMAT,
                                  "controls": CONTROLS_FORMAT}), (TASK,), tuple(tools))
+    return descriptor_with_feedback(scope, descriptor, MODULE_FORMAT)
 
 
-class ModuleResearchDomain:
+class ModuleResearchDomain(TaxonomyAuxFeedback):
     """One frozen semantic goal with owner-approved abstract teaching slots.
 
     `training` contains authorized normalized envelopes, explicit slot bindings
@@ -165,6 +168,8 @@ class ModuleResearchDomain:
             "through": self._through, "expected_head": self._expected_head})
         self._vault = _Vault(state_path, content_digest({"controls": self._control_ref,
             "teaching": self._teaching_ref, "boundary": self._boundary}))
+
+        self._init_feedback()
 
     def close(self):
         self._vault.close()
@@ -361,13 +366,13 @@ class ModuleResearchDomain:
     def preconditions(self, task, tool_id, typed_args):
         require(self._bound(task) and tool_id in self._tool, "module.research_task")
         self._authorized()
-        return tuple(self.task_inputs)
+        return self._feedback_preconditions(task, tool_id, typed_args)
 
     def _valid_call(self, call):
         self._task(call.task_id)
         d = self._tool.get(call.tool_id)
         require(d is not None and call.scope == self.scope and call.tool_ref == d.definition_ref
-                and list(call.input_refs) == self.task_inputs and list(call.precondition_refs) == self.task_inputs
+                and list(call.input_refs) == self.task_inputs and self._valid_feedback_preconditions(call)
                 and d.input.check(call.typed_args["data"],"schema.invalid") == call.typed_args,
                 "module.research_call")
         return d
@@ -409,6 +414,7 @@ class ModuleResearchDomain:
             material = {"omitted":"size_limit"}
         self._vault.put(call.task_id,"result."+call.invocation_id,
             {"ref":rr,"data":data,"material":material if self._allow else None})
+        self._record_feedback_basis(call, rr)
         return result
 
     def _prior(self, call):
@@ -417,6 +423,11 @@ class ModuleResearchDomain:
             return None
         require(old["binding"]==self._intent(call),"module.research_receipt")
         r=old["result"]
+        suffix = call.tool_id.split(".",1)[1]
+        if suffix in FEEDBACK_TOOLS:
+            row = self._read_result(call.task_id, r["result_ref"])
+            require(row["data"]==r["data"], "feedback.integrity")
+            self._check_feedback_result(call.task_id, r["result_ref"], row, tool=suffix)
         return ToolResult(r["data"],r["result_ref"],tuple(r["evidence_refs"]),r["effect_ref"])
 
     def _read_result(self, task_id, result_ref):
@@ -425,6 +436,8 @@ class ModuleResearchDomain:
         checked_ref(result_ref,self.scope)
         row=self._vault.get(task_id,"result."+result_ref["entity"]["id"])
         require(row is not None and row["ref"]==result_ref,"module.research_result")
+        with self._vault.lock:
+            self._check_feedback_result(task_id, result_ref, row)
         return row
 
     def model_summary(self, task_id, result_ref):
@@ -455,6 +468,7 @@ class ModuleResearchDomain:
             call.reauthorize()
             prior = self._prior(call)
             if prior is not None:
+                if call.tool_id.split(".",1)[1] in FEEDBACK_TOOLS:call.reauthorize()
                 return prior
             if call.tool_id != "taxonomy.module.stage":
                 return None
@@ -480,7 +494,10 @@ class ModuleResearchDomain:
             call.reauthorize()
             prior=self._prior(call)
             if prior is not None:
+                if call.tool_id.split(".",1)[1] in FEEDBACK_TOOLS:call.reauthorize()
                 return prior
+            if call.tool_id in {"taxonomy."+name for name in FEEDBACK_TOOLS}:
+                return self._execute_feedback(call,d)
             if tool=="inspect":
                 material=self._inspect_material()
                 return self._receipt(call,d,{"observations":len(self._teaching),"slots":len(self._slots)},

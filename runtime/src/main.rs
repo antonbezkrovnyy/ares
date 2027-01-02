@@ -951,6 +951,10 @@ fn decoded_record(x:&Input)->Option<Obj>{
         m.iter().map(|(k,v)|(k.clone(),v.clone())).collect::<Obj>()))
 }
 fn parse_input<'a>(all:&'a [Parser],components:&[V],x:&Input)->Res<Match<'a>>{
+    parse_input_with(all,x,|p,raw|parser_graph::run(p,components,raw))
+}
+fn parse_input_with<'a,F>(all:&'a[Parser],x:&Input,run_graph:F)->Res<Match<'a>>
+where F:FnMut(&'a Parser,&str)->Res<V>{
     x.validate()?;
     let ps:Vec<_>=all.iter().filter(|p|p.source==x.source).collect();
     if ps.is_empty(){return Ok(Err(failure("unknown_format",&[],"parser.source")));}
@@ -959,9 +963,14 @@ fn parse_input<'a>(all:&'a [Parser],components:&[V],x:&Input)->Res<Match<'a>>{
     let all_json=ps.iter().all(|p|p.codec==Codec::JsonObject);
     // The deployed reference remains exhaustive. Candidate selection is an
     // isolated experiment over the same evaluator, not a runtime option.
-    parse_candidates(ps.into_iter(),components,x,jr.as_ref(),all_json)
+    parse_candidates_with(ps.into_iter(),x,jr.as_ref(),all_json,run_graph)
 }
+#[cfg(test)]
 fn parse_candidates<'a>(ps:impl IntoIterator<Item=&'a Parser>,components:&[V],x:&Input,jr:Option<&Obj>,all_json:bool)->Res<Match<'a>>{
+    parse_candidates_with(ps,x,jr,all_json,|p,raw|parser_graph::run(p,components,raw))
+}
+fn parse_candidates_with<'a,F>(ps:impl IntoIterator<Item=&'a Parser>,x:&Input,jr:Option<&Obj>,all_json:bool,mut run_graph:F)->Res<Match<'a>>
+where F:FnMut(&'a Parser,&str)->Res<V>{
         let mut hits = vec![];
         let mut errors = vec![];
         for p in ps {
@@ -970,7 +979,7 @@ fn parse_candidates<'a>(ps:impl IntoIterator<Item=&'a Parser>,components:&[V],x:
                 continue;
             }
             if p.codec==Codec::ComponentGraph{
-                let r=parser_graph::run(p,components,&x.raw)?;
+                let r=run_graph(p,&x.raw)?;
                 match r["outcome"].as_str(){
                     Some("unique_match")=>{
                         let caps:Caps<'a>=p.captures.iter().map(|c|{
@@ -1057,6 +1066,25 @@ fn parser_preview_result(result:Match<'_>)->V {
         }
     }
 }
+// A borrowed view of the exact validated parser list. Per-row scan and
+// diagnostics remain exhaustive; only graph preparation gets reused.
+struct PreparedParsers<'a>{parsers:&'a[Parser],graphs:BTreeMap<&'a str,parser_graph::PreparedGraph<'a>>}
+impl<'a> PreparedParsers<'a>{
+    fn new(parsers:&'a[Parser],components:&'a[V])->Res<Self>{
+        let mut graphs=BTreeMap::new();
+        for p in parsers{
+            if p.codec==Codec::ComponentGraph{
+                let graph=parser_graph::PreparedGraph::new(p,components)?;
+                check(graphs.insert(p.r.id.as_str(),graph).is_none(),"parser.graph.reference")?;
+            }
+        }
+        Ok(Self{parsers,graphs})
+    }
+    fn parse(&self,x:&Input)->Res<Match<'a>>{
+        parse_input_with(self.parsers,x,|p,raw|self.graphs.get(p.r.id.as_str()).ok_or("parser.graph.contract")?.run_for(p,raw))
+    }
+    fn preview(&self,x:&Input)->Res<V>{Ok(parser_preview_result(self.parse(x)?))}
+}
 fn parser_preview_all(ps:&[Parser],components:&[V],x:&Input)->Res<V>{
     Ok(parser_preview_result(parse_input(ps,components,x)?))
 }
@@ -1132,7 +1160,10 @@ fn semantic_lineage(event:&V)->Res<V> {
 }
 impl Bundle {
     fn evaluate(&self,x:&Input)->Res<V> {
-        let (p,caps,matched)=match parse_input(&self.a.parsers,self.a.parser_components.as_deref().unwrap_or(&[]),x)? {Ok(m)=>m,Err(v)=>return Ok(v)};
+        self.evaluate_match(x,parse_input(&self.a.parsers,self.a.parser_components.as_deref().unwrap_or(&[]),x)?)
+    }
+    fn evaluate_match(&self,x:&Input,matched:Match<'_>)->Res<V>{
+        let (p,caps,matched)=match matched {Ok(m)=>m,Err(v)=>return Ok(v)};
         let Some(n) = self.a.normalizers.iter().find(|n| n.parser == p.r) else {
             return Ok(failure(
                 "normalization_error",
@@ -1305,6 +1336,14 @@ impl Bundle {
         )
     }
 }
+// The view borrows a loaded bundle; it cannot outlive or modify that bundle.
+struct PreparedBundle<'a>{bundle:&'a Bundle,parsers:PreparedParsers<'a>}
+impl<'a> PreparedBundle<'a>{
+    fn new(bundle:&'a Bundle)->Res<Self>{
+        Ok(Self{bundle,parsers:PreparedParsers::new(&bundle.a.parsers,bundle.a.parser_components.as_deref().unwrap_or(&[]))?})
+    }
+    fn evaluate(&self,x:&Input)->Res<V>{self.bundle.evaluate_match(x,self.parsers.parse(x)?)}
+}
 struct Preview{parsers:Vec<Parser>,components:Vec<V>}
 fn load_preview_all(v:V)->Res<Preview>{
     let graph=v["parser_extension"]==parser_graph::EXTENSION;
@@ -1351,10 +1390,11 @@ fn run() -> Res<V> {
         if args[1]=="inspect-graph"{
             check(preview.parsers.len()==1&&preview.parsers[0].codec==Codec::ComponentGraph,"preview.graph_single")?;
             let p=&preview.parsers[0];
+            let graph=parser_graph::PreparedGraph::new(p,&preview.components)?;
             let mut out=Vec::new();let mut size=2usize;
             for x in &inputs{
                 x.validate()?;check(x.source==p.source,"parser.source")?;
-                let row=parser_graph::run(p,&preview.components,&x.raw)?;
+                let row=graph.run(&x.raw)?;
                 let bytes=serde_json_canonicalizer::to_vec(&row).map_err(|_|"preview.response_resource")?.len();
                 size=size.checked_add(bytes+usize::from(!out.is_empty())).ok_or("preview.response_resource")?;
                 // Existing F01 wire bound, not an arbitrary operational cap.
@@ -1362,7 +1402,8 @@ fn run() -> Res<V> {
             }
             return Ok(V::Array(out));
         }
-        return Ok(V::Array(inputs.iter().map(|x| parser_preview_all(&preview.parsers,&preview.components,x)).collect::<Res<_>>()?));
+        let prepared=PreparedParsers::new(&preview.parsers,&preview.components)?;
+        return Ok(V::Array(inputs.iter().map(|x|prepared.preview(x)).collect::<Res<_>>()?));
     }
     let b = Bundle::load(file(&args[2])?)?;
     match args[1].as_str() {
@@ -1375,8 +1416,9 @@ fn run() -> Res<V> {
             };
             let inputs: Vec<Input> = decode(rows)?;
             check(inputs.len() <= 256, "input.batch_limit")?;
+            let prepared=PreparedBundle::new(&b)?;
             Ok(V::Array(
-                inputs.iter().map(|x| b.evaluate(x)).collect::<Res<_>>()?,
+                inputs.iter().map(|x|prepared.evaluate(x)).collect::<Res<_>>()?,
             ))
         }
         _ => Err("cli.usage"),
@@ -1406,6 +1448,150 @@ mod tests {
         let result=parser_graph::run(p,b.a.parser_components.as_deref().unwrap(),&input(ex).raw).unwrap();
         assert_eq!(result["outcome"],"unique_match");assert_eq!(result["captures"],ex["expected"]["parser_captures"]);
         assert!(result["trace"].is_array());assert_eq!(result["resource_usage"]["layers"],3);
+    }
+    #[test]
+    fn prepared_bundle_matches_cold_frozen_controls_and_fresh_graph_meter(){
+        let b=Bundle::load(fixture(GRAPH_BUNDLE)).unwrap();
+        let components=b.a.parser_components.as_deref().unwrap();
+        let prepared=PreparedBundle::new(&b).unwrap();
+        let p=b.a.parsers.iter().find(|p|p.codec==Codec::ComponentGraph).unwrap();
+        let graph=parser_graph::PreparedGraph::new(p,components).unwrap();
+        let examples=fixture(GRAPH_EXAMPLES);
+        let rows=examples.as_array().unwrap();
+        for row in rows{
+            let x=input(row);
+            assert_eq!(b.evaluate(&x),prepared.evaluate(&x));
+            assert_eq!(parser_preview_all(&b.a.parsers,components,&x),prepared.parsers.preview(&x));
+            if x.source==p.source{assert_eq!(parser_graph::run(p,components,&x.raw),graph.run(&x.raw));}
+        }
+        // Deliberately fail between repeated successful observations: nothing
+        // from the previous observation (including trace/usage) may survive.
+        let good=input(&rows[12]);let first=graph.run(&good.raw).unwrap();
+        let oversized="x".repeat(MAX_INPUT+1);
+        let failure=graph.run(&oversized).unwrap();
+        assert_eq!(failure["outcome"],"parser_error");
+        assert_eq!(failure["diagnostics"],json!(["parser.resource"]));
+        assert_eq!(failure,parser_graph::run(p,components,&oversized).unwrap());
+        assert_eq!(graph.run(&good.raw).unwrap(),first);
+        assert_eq!(graph.run_for(&b.a.parsers[0],&good.raw),Err("parser.graph.reference"));
+        // Even a separately decoded parser with equal content is not the
+        // same borrowed parser in this snapshot.
+        let other=Bundle::load(fixture(GRAPH_BUNDLE)).unwrap();
+        assert_eq!(graph.run_for(&other.a.parsers[1],&good.raw),Err("parser.graph.reference"));
+        for (raw,source) in [("bad prefix".to_owned(),good.source.clone()),
+                            (oversized,good.source.clone()),(good.raw.clone(),"foreign.source".to_owned())]{
+            let mut x=input(&rows[12]);x.raw=raw;x.source=source;
+            assert_eq!(b.evaluate(&x),prepared.evaluate(&x));
+            assert_eq!(parser_preview_all(&b.a.parsers,components,&x),prepared.parsers.preview(&x));
+        }
+    }
+    // Reconstruct source refs for intentionally varied, shape-valid synthetic
+    // graph programs. Admission itself is not bypassed in the CLI paths.
+    fn graph_test_source(b:&V)->V{
+        let mut src=b["artifact"]["parsers"][1].clone();
+        let old:Ref=decode(src.as_object_mut().unwrap().remove("ref").unwrap()).unwrap();
+        src["id"]=json!(old.id);src["version"]=json!(old.version);src["format"]=json!(parser_graph::FORMAT);src
+    }
+    fn lower_test_parser(mut src:V)->Parser{
+        let hash=digest(&src);let o=src.as_object_mut().unwrap();
+        let id=o.remove("id").unwrap();let ver=o.remove("version").unwrap();o.remove("format");
+        o.insert("ref".into(),json!({"id":id,"version":ver,"digest":hash}));
+        let p:Parser=decode(src).unwrap();assert!(p.r.valid());validate_parser(&p).unwrap();p
+    }
+    #[test]
+    fn prepared_graph_resource_failures_and_exact_diagnostic_trace(){
+        let b=fixture(GRAPH_BUNDLE);let defs=b["artifact"]["parser_components"].as_array().unwrap();
+        let examples=fixture(GRAPH_EXAMPLES);let good=input(&examples[12]);
+        for (limit,reason) in [("max_work","parser.graph.resource.work"),("max_trace_rows","parser.graph.resource.trace_rows"),
+                               ("max_trace_bytes","parser.graph.resource.trace_bytes"),("max_value_bytes","parser.graph.resource.value_bytes")]{
+            let mut src=graph_test_source(&b);src["execution_limits"][limit]=json!(1);
+            let ps=[lower_test_parser(src)];let p=&ps[0];
+            let graph=parser_graph::PreparedGraph::new(p,defs).unwrap();
+            let warm=PreparedParsers::new(&ps,defs).unwrap();
+            let cold=parser_graph::run(p,defs,&good.raw).unwrap();
+            assert_eq!(cold["outcome"],"parser_error", "{limit}: {cold}");
+            assert_eq!(cold["diagnostics"],json!([reason]), "{limit}: {cold}");
+            assert_eq!(graph.run(&good.raw).unwrap(),cold);
+            assert_eq!(graph.run("bad prefix").unwrap(),parser_graph::run(p,defs,"bad prefix").unwrap());
+            assert_eq!(graph.run(&good.raw).unwrap(),cold);
+            assert_eq!(warm.preview(&good),parser_preview_all(&ps,defs,&good));
+        }
+        let mut src=graph_test_source(&b);src["max_bytes"]=json!(3);
+        let ps=[lower_test_parser(src)];let warm=PreparedParsers::new(&ps,defs).unwrap();
+        let cold=parser_preview_all(&ps,defs,&good).unwrap();
+        assert_eq!(cold["diagnostics"],json!(["parser.resource"]));
+        assert_eq!(warm.preview(&good).unwrap(),cold);
+    }
+    #[test]
+    fn prepared_graph_preserves_both_match_order_and_internal_choice_ambiguity(){
+        let b=fixture(GRAPH_BUNDLE);let defs=b["artifact"]["parser_components"].as_array().unwrap();
+        let examples=fixture(GRAPH_EXAMPLES);let good=input(&examples[12]);
+        let src=graph_test_source(&b);let mut another=src.clone();another["id"]=json!("graph.document.another");
+        let mut ps=vec![lower_test_parser(src.clone()),lower_test_parser(another)];
+        let mut result=None;
+        for _ in 0..2{
+            let warm=PreparedParsers::new(&ps,defs).unwrap();
+            let cold=parser_preview_all(&ps,defs,&good).unwrap();
+            assert_eq!(cold["outcome"],"ambiguous_parser");
+            assert_eq!(cold["matched_parsers"].as_array().unwrap().len(),2);
+            assert_eq!(cold["matched_parsers"][0]["id"],"graph.document");
+            assert_eq!(cold["diagnostics"],json!(["parser.multiple"]));
+            assert_eq!(warm.preview(&good).unwrap(),cold);
+            if let Some(ref earlier)=result{assert_eq!(&cold,earlier);}result=Some(cold);
+            drop(warm);ps.reverse();
+        }
+        // Make one exact component choice with two distinct branches pointing
+        // at the same matching existing frame; neither branch is pruned.
+        let mut src=src;
+        let frame_ref=src["graph"]["layers"][0]["operation"]["component_ref"].clone();
+        let mut choice=json!({"format":parser_graph::COMPONENT_FORMAT,"id":"choice-test","version":"1.0.0",
+            "description":"Synthetic ambiguity control","kind":"composite","expression":{"kind":"choice","alternatives":[
+                {"id":"first","component_ref":frame_ref},{"id":"second","component_ref":frame_ref}]}});
+        let hash=digest(&choice);let o=choice.as_object_mut().unwrap();o.remove("id");o.remove("version");o.remove("format");
+        let choice_ref=json!({"id":"choice-test","version":"1.0.0","digest":hash});
+        o.insert("ref".into(),choice_ref.clone());
+        let mut defs=defs.clone();defs.push(choice);
+        src["graph"]["layers"][0]["operation"]["component_ref"]=choice_ref;
+        let ps=[lower_test_parser(src)];let graph=parser_graph::PreparedGraph::new(&ps[0],&defs).unwrap();
+        let cold=parser_graph::run(&ps[0],&defs,&good.raw).unwrap();
+        assert_eq!(cold["outcome"],"parser_error");
+        assert_eq!(cold["diagnostics"],json!(["parser.graph.component_ambiguous"]));
+        assert!(cold["trace"].as_array().unwrap().iter().any(|r|r["status"]=="ambiguous"));
+        assert_eq!(graph.run(&good.raw).unwrap(),cold);
+        let warm=PreparedParsers::new(&ps,&defs).unwrap();
+        assert_eq!(warm.preview(&good),parser_preview_all(&ps,&defs,&good));
+    }
+    #[test]
+    fn prepared_mixed_source_checks_all_candidates_before_returning_a_match(){
+        let b=fixture(GRAPH_BUNDLE);let defs=b["artifact"]["parser_components"].as_array().unwrap();
+        let mut src=graph_test_source(&b);src["execution_limits"]["max_work"]=json!(1);
+        let literal=json!({"format":"ares.parser/1.0.0","id":"legacy.good","version":"1.0.0",
+            "source":src["source"],"capture_schema":"1.0.0","codec":"literal-template","max_bytes":4096,
+            "discriminators":{},"captures":[{"name":"value","key":"value","required":true}],
+            "template":{"parts":[{"literal":"X|","key":"value","mode":"token","words":1}],"suffix":";"}});
+        let mut ps=vec![lower_test_parser(literal),lower_test_parser(src)];
+        let mut x=input(&fixture(GRAPH_EXAMPLES)[12]);x.raw="X|value;".into();
+        for _ in 0..2{
+            let warm=PreparedParsers::new(&ps,defs).unwrap();
+            let cold=parser_preview_all(&ps,defs,&x).unwrap();
+            assert_eq!(cold["outcome"],"parser_error");
+            assert_eq!(cold["diagnostics"],json!(["parser.graph.resource.work"]));
+            assert_eq!(cold["matched_parsers"].as_array().unwrap().len(),1);
+            assert_eq!(cold["matched_parsers"][0]["id"],"legacy.good");
+            assert_eq!(warm.preview(&x).unwrap(),cold);
+            drop(warm);ps.reverse();
+        }
+        // Same immutable preparation must preserve the existing all-JSON
+        // decode diagnostic and the other legacy codec outcomes verbatim.
+        for (bundle,examples) in [(KV,KEX),(JSON,JEX),(TEMPLATE_BUNDLE,TEMPLATE_EXAMPLES),
+            (include_str!("../../schemas/f07/fixtures/multimodule-bundle.json"),include_str!("../../schemas/f05/fixtures/multimodule-examples.json"))]{
+            let b=Bundle::load(fixture(bundle)).unwrap();let prepared=PreparedBundle::new(&b).unwrap();
+            let defs=b.a.parser_components.as_deref().unwrap_or(&[]);
+            for row in fixture(examples).as_array().unwrap(){
+                let x=input(row);assert_eq!(prepared.evaluate(&x),b.evaluate(&x));
+                assert_eq!(prepared.parsers.preview(&x),parser_preview_all(&b.a.parsers,defs,&x));
+            }
+        }
     }
     #[test]
     fn graph_native_rehashed_dispatch_and_component_tamper_refused(){

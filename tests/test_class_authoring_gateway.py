@@ -65,7 +65,7 @@ class ClassGateway(unittest.TestCase):
         self.assertEqual(len(peer.payloads),len(ledger["calls"]));self.assertTrue(all(x["state"]=="settled" for x in ledger["calls"]))
         for payload in peer.payloads:
             view=json.loads(payload["messages"][1]["content"])
-            self.assertTrue(all(t["name"].startswith("taxonomy.class.") for t in view["tools"]))
+            self.assertTrue(all(t["name"].startswith("taxonomy.class.") or t["name"] in {"taxonomy.report_feedback", "taxonomy.list_open_feedback", "taxonomy.get_feedback"} for t in view["tools"]))
             self.assertEqual(payload["response_format"]["json_schema"]["name"],"ares_research_taxonomy_class_v10")
             self.assertNotIn("teaching-actor",json.dumps(view));self.assertNotIn("teaching.op",json.dumps(view))
         with self.assertRaisesRegex(DomainError,"class.publish_denied"):

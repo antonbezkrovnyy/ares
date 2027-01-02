@@ -466,8 +466,24 @@ pub(super) fn capture_path(p:&Parser,key:&str)->Res<String>{
     let(g,_)=graph_parts(p)?;let x=arr(&g["exports"])?.iter().find(|x|x["key"]==key).ok_or(INVALID)?;
     Ok(format!("graph:{}{}",st(&x["layer"])?,st(&x["pointer"])?))
 }
+// Borrow the already validated, immutable parser and exact component closure.
+// This object is scoped to one loaded snapshot (never cached across bundles).
+pub(super) struct PreparedGraph<'a>{parser:&'a Parser,program:Program<'a>}
+impl<'a> PreparedGraph<'a>{
+    pub(super) fn new(p:&'a Parser,definitions:&'a[V])->Res<Self>{
+        Ok(Self{parser:p,program:Program::new(p,definitions)?})
+    }
+    pub(super) fn run(&self,raw:&str)->Res<V>{run_prepared(self.parser,&self.program,raw)}
+    pub(super) fn run_for(&self,p:&Parser,raw:&str)->Res<V>{
+        check(std::ptr::eq(p,self.parser),"parser.graph.reference")?;self.run(raw)
+    }
+}
+// Cold reference used by the gate and differential tests.
 pub(super) fn run(p:&Parser,definitions:&[V],raw:&str)->Res<V>{
-    let program=Program::new(p,definitions)?;let(g,limits)=graph_parts(p)?;let mut m=Meter::default();
+    PreparedGraph::new(p,definitions)?.run(raw)
+}
+fn run_prepared(p:&Parser,program:&Program<'_>,raw:&str)->Res<V>{
+    let(g,limits)=graph_parts(p)?;let mut m=Meter::default();
     let result=(||->Res<Obj>{
         check(raw.len()<=p.max_bytes&&raw.len()as u64<=limits.max_input_bytes,"parser.resource")?;
         let mut values:BTreeMap<String,V>=BTreeMap::new();

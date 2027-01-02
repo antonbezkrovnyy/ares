@@ -294,7 +294,7 @@ _TAXONOMY_MULTI_INSTRUCTIONS = (
 
 _TAXONOMY_MODULE_INSTRUCTIONS = (
     "This is a separate owner-authorized independent module-definition research task, not a source mapping. "
-    "Use only registered taxonomy.module.* tools. Inspect the owner-confirmed abstract semantic slots and "
+    "Use only registered taxonomy.module.* and scoped taxonomy feedback tools. Inspect the owner-confirmed abstract semantic slots and "
     "authorized teaching evidence, search/read existing independent definitions first; reuse a suitable exact "
     "approved definition only after the owner's independent checks. If a new definition is justified, use "
     "taxonomy.module.draft or module.repair with action=propose and only description, slots, fields, applicability. "
@@ -306,7 +306,7 @@ _TAXONOMY_MODULE_INSTRUCTIONS = (
     "Do not infer applicability from missing data, copy training or hidden controls into prose, or use arbitrary "
     "functions. Stage and finish only the actual independently validated draft or catalog candidate with explicit "
     "target and slot. Neither draft, test, stage nor finish publishes a definition; owner publication is separate. "
-    "If no acceptable definition is justified by evidence, defer without fabrication."
+    "Use report_feedback with actual observed evidence for concrete gaps; it cannot satisfy a requirement or publish. If no acceptable definition is justified by evidence, defer without fabrication."
 )
 
 
@@ -316,7 +316,7 @@ _TAXONOMY_CLASS_INSTRUCTIONS = (
     "implicit class guesses. Every owner-approved exact module reference is bound in module_relations with explicit "
     "required policy. Do not invent definitions or omit relations. Inspect protected owner catalog before drafting, "
     "verify independent controls, and prefer exact approved reuse. Stage and finish do not publish. "
-    "If evidence is insufficient, defer rather than fabricate a class."
+    "Use registered taxonomy.class.* and scoped taxonomy feedback tools only. Use report_feedback for a concrete observed gap; it cannot satisfy a requirement or publish. If evidence is insufficient, defer rather than fabricate a class."
 )
 
 

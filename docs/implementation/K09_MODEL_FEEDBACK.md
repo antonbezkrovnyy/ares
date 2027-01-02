@@ -53,3 +53,36 @@ PYTHONPATH=src:tests python -m unittest -v test_normalization_asset_feedback
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_research_feedback*.py' -v
 ```
 Тесты используют настоящие F03/K01, три предметных владельца, независимые синтетические проверки Parser, положительный отзыв владельца, отказ в проверке, scope isolation, блокировку произвольного текста, устойчивое сохранение, повтор операции и отказ перед commit. Внешнего API, реальных секретов, клиентских событий или оценки качества реальной LLM нет.
+
+## Independent Taxonomy module/class authoring
+
+`research_module_definition` and `research_class_definition` add the same three
+`taxonomy.report_feedback`, `taxonomy.list_open_feedback`, and
+`taxonomy.get_feedback` K09 tools. The eight earlier tool pins and owner
+validator stay exact; the new descriptor identity explicitly includes the
+format and `toolset_revision=1.1.0` (F03 interface remains 1.0.0). The engine
+will not reopen an active checkpoint pinned to the previous descriptor. A new
+explicitly admitted task is required; unknown prior effects are not replayed.
+No format/version of native module/class definitions is changed.
+
+The report selects current-task evidence only: actual inspect/preview receipt
+(observation), search/read (catalog), test (validation), draft/repair/stage
+(draft), or the immutable task inputs. Even a catalog miss is an observed
+receipt, not invented evidence. The existing private K01 access boundary,
+synthetic material grant and exact F03 feedback permissions apply to all K09
+operations. Effects, private receipt and provenance commit together in the
+original owner vault; recovery reads those original receipts and never retries
+K01 stage for a missing K09 receipt. Notes, original unprojected normalized
+values, abstract teaching and frozen controls remain private. Dynamic short
+literal strings (four or more characters) are checked in addition to the
+existing exact-copy and syntactic screens; this is not universal DLP. Actual
+fixed protocol metadata is exempt only at known validated envelope positions.
+Owner review is a separate verified CAS transition, not publication, validation,
+interdomain requirement or native activation. K20 public trace uses the closed
+role-specific feedback catalog and retains only bounded codes/counts/digests.
+
+Synthetic checks (no external model):
+
+```sh
+PYTHONPATH=src:tests python -m unittest -v test_taxonomy_aux_feedback
+```
