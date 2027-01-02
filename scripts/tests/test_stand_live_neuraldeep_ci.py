@@ -51,14 +51,14 @@ class Tests(unittest.TestCase):
         td=tempfile.TemporaryDirectory();self.addCleanup(td.cleanup);root=Path(td.name);scope={'installation_id':'i','tenant_id':'t','environment_id':'e'};sb=C.wire(scope);key=sb.decode();source=C.SOURCE;(root/'stand.json').write_bytes(C.wire({'scope':scope,'source':source}))
         rt=sqlite3.connect(root/'runtime.db');st=sqlite3.connect(root/'state.db');self.addCleanup(rt.close);self.addCleanup(st.close)
         rt.executescript('''CREATE TABLE obs(id,scope,source,digest,outcome,active_attempt); CREATE TABLE parser_preview_attempt(observation,state,body); CREATE TABLE parser_preview_active(scope,source); CREATE TABLE parser_preview_operation(scope,source);''')
-        st.executescript('''CREATE TABLE k06_occurrences(scope,observation,revision,feedback); CREATE TABLE k06_work(scope,feedback,domain,task); CREATE TABLE stand_live_raw_candidate(scope,source,observation,attempt,receipt); CREATE TABLE stand_live_provisional(scope,source,observation,attempt,body); CREATE TABLE stand_live_parser_job(scope,source,state); CREATE TABLE f04_call(scope,call_id,task_id,state,request,result); CREATE TABLE provider_egress_handoff(scope,call_id,recorded_at_ms); CREATE TABLE provider_egress_policy(scope,source,body); CREATE TABLE f04_limit(installation,dimension,bucket,body);''')
+        st.executescript('''CREATE TABLE k06_occurrences(scope,observation,revision,feedback); CREATE TABLE k06_work(scope,feedback,domain,task); CREATE TABLE stand_live_raw_candidate(scope,source,observation,attempt,receipt); CREATE TABLE stand_live_provisional(scope,source,observation,attempt,body); CREATE TABLE stand_live_parser_job(scope,source,state); CREATE TABLE f04_call(scope,call_id,task_id,state,request,result,operation_id); CREATE TABLE f02_history(scope,kind,id,revision,value); CREATE TABLE provider_egress_handoff(scope,call_id,recorded_at_ms); CREATE TABLE provider_egress_policy(scope,source,body); CREATE TABLE f04_limit(installation,dimension,bucket,body);''')
         d=C.digests()
         for family in range(2):
             for i in range(C.COPIES):
                 oid=f'init{family}{i}';fid=f'feedback{family}{i}';tid=f'task{family}{i}';call=f'call{family}{i}';rt.execute('INSERT INTO obs VALUES(?,?,?,?,?,?)',(oid,sb,source,d['initial'][family],'unknown_format',1));st.execute('INSERT INTO k06_occurrences VALUES(?,?,?,?)',(key,oid,1,fid));st.execute('INSERT INTO k06_work VALUES(?,?,?,?)',(key,fid,'parser',tid))
                 receipt={'state':'staged' if i==0 else 'blocked','proof':{'capture_semantics_verified':False},'trace':{'witness_verified':True,'tool_calls_recorded':2,'feedback_count':1}};st.execute('INSERT INTO stand_live_raw_candidate VALUES(?,?,?,?,?)',(key,source,oid,1,json.dumps(receipt)))
                 if i==0:st.execute('INSERT INTO stand_live_provisional VALUES(?,?,?,?,?)',(key,source,oid,1,json.dumps({'state':'provisional_published','parser':{'id':str(family)},'capture_semantics_verified':False,'independent_controls_passed':False})))
-                req={'data_categories':['live_raw_teaching'],'estimated_input_tokens':100,'estimated_output_tokens':100,'requested_model':'qwen4-unlim-xl'};res={'actual_input_tokens':70,'actual_output_tokens':40};st.execute('INSERT INTO f04_call VALUES(?,?,?,?,?,?)',(key,call,tid,'settled',json.dumps(req),json.dumps(res)));st.execute('INSERT INTO provider_egress_handoff VALUES(?,?,?)',(key,call,1000+i*100))
+                req={'data_categories':['live_raw_teaching'],'estimated_input_tokens':100,'estimated_output_tokens':100,'requested_model':'qwen4-unlim-xl'};res={'actual_input_tokens':70,'actual_output_tokens':40};st.execute('INSERT INTO f04_call VALUES(?,?,?,?,?,?,?)',(key,call,tid,'settled',json.dumps(req),json.dumps(res),'op'+call));st.execute('INSERT INTO provider_egress_handoff VALUES(?,?,?)',(key,call,1000+i*100))
                 oid=f'repeat{family}{i}';rt.execute('INSERT INTO obs VALUES(?,?,?,?,?,?)',(oid,sb,source,d['repeat'][family],'unknown_format',1));rt.execute('INSERT INTO parser_preview_attempt VALUES(?,?,?)',(oid,'unique_match','{"present_captures":2}'))
             rt.execute('INSERT INTO obs VALUES(?,?,?,?,?,?)',(f'known{family}',sb,source,d['known'][family],'complete',1));rt.execute('INSERT INTO parser_preview_operation VALUES(?,?)',(sb,source))
         rt.execute('INSERT INTO parser_preview_active VALUES(?,?)',(sb,source));st.execute('INSERT INTO provider_egress_policy VALUES(?,?,?)',(key,source,json.dumps({'plan':C.ACCOUNT,'account_id':'a','max_handoffs':1440,'max_input_total':1440*121616,'max_output_total':1440*16384})));st.execute('INSERT INTO f04_limit VALUES(?,?,?,?)',('i','provider','egress.a','{"max_concurrent":12,"max_calls":1440}'));rt.commit();st.commit();return root,rt,st,key
@@ -67,14 +67,22 @@ class Tests(unittest.TestCase):
         # schema fixture, not a provider or a production database.
         package=types.ModuleType('ares_core');contracts=types.ModuleType('ares_core.contracts');contracts.canonical_json=C.wire
         import io,contextlib
+        provenance=types.ModuleType('ares_core.transport_provenance')
+        source=SCRIPT.parents[1]/'src/ares_core/transport_provenance.py'
+        exec(compile(source.read_text(),str(source),'exec'),provenance.__dict__)
         out=io.StringIO();inp=io.StringIO(json.dumps(C.digests()))
         code=C.READBACK.replace("Path('/var/lib/ares')",'Path('+repr(str(root))+')')
-        with patch.dict(sys.modules,{'ares_core':package,'ares_core.contracts':contracts}),patch.object(sys,'stdin',inp),contextlib.redirect_stdout(out):exec(compile(code,'<synthetic-readback>','exec'),{})
+        with patch.dict(sys.modules,{'ares_core':package,'ares_core.contracts':contracts,'ares_core.transport_provenance':provenance}),patch.object(sys,'stdin',inp),contextlib.redirect_stdout(out):exec(compile(code,'<synthetic-readback>','exec'),{})
         return json.loads(out.getvalue())
     def test_readonly_exact_probe_and_closed_acceptance(self):
         root,rt,st,key=self.fixture();v=self.aggregate(root)
         self.assertEqual(v['observations'],26);self.assertEqual(v['distinct_feedback'],12);self.assertEqual(v['distinct_parser_tasks'],12);self.assertEqual(v['published_per_format'],[1,1]);self.assertEqual(v['repeat_hot_unique'],[6,6]);self.assertEqual(v['known_complete'],[1,1]);self.assertTrue(C.terminal_ready(v));self.assertTrue(C.repeat_ready(v,v));self.assertFalse(v['semantic_claim']);self.assertNotIn('PRIVATE_E2E_',json.dumps(v));self.assertNotIn('task00',json.dumps(v))
-        st.execute("UPDATE f04_call SET state='unknown' WHERE task_id='task00'");st.commit();v2=self.aggregate(root)
+        st.execute("UPDATE f04_call SET state='unknown' WHERE task_id='task00'")
+        effect={'state':'UNKNOWN','task_id':'task00','effect_id':'opcall00','request':{'call_id':'call00'},'evidence':{'reason_code':'effect.unknown','transport_provenance':{'stage':'response_headers','handoff':'possible','category':'http_status_non200','status_class':'4xx'}}}
+        st.execute('INSERT INTO f02_history VALUES(?,?,?,?,?)',(key,'effect','opcall00',1,json.dumps(effect)));st.commit();v2=self.aggregate(root)
+        self.assertEqual(v2['unknown_transport_categories'],{'response_headers:http_status_non200:4xx':1});self.assertEqual(v2['unknown_without_provenance'],0)
+        effect['evidence']['transport_provenance']['category']='PRIVATE_E2E_SECRET';st.execute('INSERT INTO f02_history VALUES(?,?,?,?,?)',(key,'effect','opcall00',2,json.dumps(effect)));st.commit();v3=self.aggregate(root)
+        self.assertEqual(v3['unknown_transport_categories'],{});self.assertEqual(v3['unknown_without_provenance'],1);self.assertNotIn('PRIVATE_E2E_SECRET',json.dumps(v3))
         with self.assertRaisesRegex(C.CIError,'uncertain_provider_effect_no_retry'):C.terminal_ready(v2)
     def test_acceptance_rejects_rate_grouping_and_semantic_substitution(self):
         root,rt,st,key=self.fixture();v=self.aggregate(root)

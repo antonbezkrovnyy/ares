@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: false
+      confirm_provider_capability_probe:
+        description: Authorize only read-only GET /v1/models and GET /v1/limits on existing NeuralDeep key (zero inference, no retry)
+        type: boolean
+        required: false
+        default: false
       confirm_synthetic_pg_embedding:
         description: Authorize only one fixed synthetic K01 metadata document plus one fixed synthetic structural query using separate embedding key
         type: boolean
@@ -74,7 +79,7 @@ jobs:
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == true &&
-      inputs.confirm_synthetic_pg_embedding == false &&
+      inputs.confirm_synthetic_pg_embedding == false && inputs.confirm_provider_capability_probe == false &&
       inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -150,7 +155,7 @@ jobs:
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == false &&
-      inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_included_embedding_two_calls == true
+      inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_provider_capability_probe == false && inputs.confirm_included_embedding_two_calls == true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -203,3 +208,39 @@ jobs:
         if: always()
         shell: bash
         run: docker rm --force "ares-embedding-${GITHUB_RUN_ID}-1" >/dev/null 2>&1 || true
+
+  provider-capability:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
+      github.sha == inputs.approved_source_commit && inputs.confirm_provider_capability_probe == true &&
+      inputs.confirm_synthetic_live_provider == false && inputs.confirm_synthetic_pg_embedding == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Exact public source and offline capability tests (no secrets)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_source_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          src="$RUNNER_TEMP/ares-provider-capability-source"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          python3 -m unittest discover -s scripts/tests -p test_neuraldeep_capability_probe.py
+      - name: Owner-authorized read-only NeuralDeep capability probe (zero chat/embedding calls)
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-provider-capability-source
+        env:
+          PARSER_AI_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          PARSER_AI_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          PARSER_AI_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+        run: |
+          set -euo pipefail
+          python3 scripts/neuraldeep-capability-probe.py --expected-sha "$GITHUB_SHA" --approve-read-only-provider-capability

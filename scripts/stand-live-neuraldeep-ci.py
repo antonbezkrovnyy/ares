@@ -58,6 +58,7 @@ import json,sqlite3,sys
 from bisect import bisect_right
 from pathlib import Path
 from ares_core.contracts import canonical_json
+from ares_core.transport_provenance import checked_provenance
 root=Path('/var/lib/ares');c=json.loads((root/'stand.json').read_bytes());scope=canonical_json(c['scope']);key=scope.decode();source=c['source'];wanted=json.load(sys.stdin)
 def connect(name):
  d=sqlite3.connect((root/name).as_uri()+'?mode=ro',uri=True,timeout=5);d.execute('PRAGMA query_only=ON');d.execute('BEGIN');return d
@@ -98,6 +99,17 @@ for call,task,state,request,result in calls:
   settled_ids.add(call);r=json.loads(result);a=r.get('actual_input_tokens');b=r.get('actual_output_tokens')
   if type(a) is int and type(b) is int and a>=0 and b>=0:input_tokens+=a;output_tokens+=b
   else:usage_complete=False
+# Exact latest F02 UNKNOWN effect only, joined to its F04 operation.
+# Group by closed provenance stage/category/status class, never IDs or body.
+transport={};unknown_without_provenance=0
+if table(st,'f04_call') and table(st,'f02_history'):
+ for cid,operation,tid in st.execute("SELECT call_id,operation_id,task_id FROM f04_call WHERE scope=? AND state='unknown'",(key,)):
+  r=st.execute("SELECT value FROM f02_history WHERE scope=? AND kind='effect' AND id=? ORDER BY revision DESC LIMIT 1",(key,operation)).fetchone()
+  effect=json.loads(r[0]) if r else {};ev=effect.get('evidence') or {};req=effect.get('request') or {}
+  p=checked_provenance(ev.get('transport_provenance')) if effect.get('state')=='UNKNOWN' and effect.get('task_id')==tid and effect.get('effect_id')==operation and req.get('call_id')==cid and ev.get('reason_code')=='effect.unknown' else None
+  if p is None:unknown_without_provenance+=1;continue
+  tag=':'.join((p['stage'],p['category'],p.get('status_class','none')));transport[tag]=transport.get(tag,0)+1
+else:unknown_without_provenance=states_calls.get('unknown',0)
 hands=st.execute('SELECT call_id,recorded_at_ms FROM provider_egress_handoff WHERE scope=? ORDER BY recorded_at_ms',(key,)).fetchall() if table(st,'provider_egress_handoff') else []
 stamps=[r[1] for r in hands];rolling=max((i+1-bisect_right(stamps,t-60000) for i,t in enumerate(stamps)),default=0)
 plan=None;slot_cap=None;campaign_cap=None;campaign_tokens=None;ledger_call_cap=None
@@ -112,7 +124,7 @@ if table(st,'provider_egress_policy'):
 claimed_jobs=count(st,"SELECT count(*) FROM stand_live_parser_job WHERE scope=? AND source=? AND state='claimed'",(key,source)) if table(st,'stand_live_parser_job') else 0
 active_count=count(rt,'SELECT count(*) FROM parser_preview_active WHERE scope=? AND source=?',(scope,source)) if table(rt,'parser_preview_active') else 0
 exports=count(rt,'SELECT count(*) FROM parser_preview_operation WHERE scope=? AND source=?',(scope,source)) if table(rt,'parser_preview_operation') else 0
-out={'observations':all_obs,'initial_rows':[len(g) for g in initial],'initial_unknown':[sum(out=='unknown_format' and att==1 for _,out,att in g) for g in initial],'repeat_rows':[len(g) for g in rep],'repeat_hot_unique':ready_rep,'known_complete':[sum(out=='complete' and att==1 for _,out,att in g) for g in known],'distinct_feedback':len(feedback),'distinct_parser_tasks':len(tasks),'candidate_states':states,'claimed_jobs':claimed_jobs,'staged':staged,'published_per_format':published,'distinct_published_parsers':len(published_parsers),'active_overlay_count':active_count,'runtime_export_operations':exports,'trace_verified_tasks':trace_verified,'tool_calls':tool_calls,'feedback_tools':feedback_tools,'call_states':states_calls,'model_calls':len(calls),'tasks_with_calls':len(call_tasks),'all_calls_initial_tasks':call_tasks<=tasks,'max_calls_per_task':max(per_task.values(),default=0),'possible_handoffs':len(hands),'handoffs_exact_settled':{x[0] for x in hands}==settled_ids,'rolling_possible_handoffs_60s':rolling,'provider_plan':plan,'provider_slot_cap':slot_cap,'campaign_handoff_cap':campaign_cap,'campaign_token_caps':campaign_tokens,'ledger_call_cap':ledger_call_cap,'request_budgets_valid':bool(budget_ok),'settled_usage_complete':usage_complete,'settled_input_tokens':input_tokens,'settled_output_tokens':output_tokens,'semantic_claim':False}
+out={'observations':all_obs,'initial_rows':[len(g) for g in initial],'initial_unknown':[sum(out=='unknown_format' and att==1 for _,out,att in g) for g in initial],'repeat_rows':[len(g) for g in rep],'repeat_hot_unique':ready_rep,'known_complete':[sum(out=='complete' and att==1 for _,out,att in g) for g in known],'distinct_feedback':len(feedback),'distinct_parser_tasks':len(tasks),'candidate_states':states,'claimed_jobs':claimed_jobs,'staged':staged,'published_per_format':published,'distinct_published_parsers':len(published_parsers),'active_overlay_count':active_count,'runtime_export_operations':exports,'trace_verified_tasks':trace_verified,'tool_calls':tool_calls,'feedback_tools':feedback_tools,'call_states':states_calls,'unknown_transport_categories':transport,'unknown_without_provenance':unknown_without_provenance,'model_calls':len(calls),'tasks_with_calls':len(call_tasks),'all_calls_initial_tasks':call_tasks<=tasks,'max_calls_per_task':max(per_task.values(),default=0),'possible_handoffs':len(hands),'handoffs_exact_settled':{x[0] for x in hands}==settled_ids,'rolling_possible_handoffs_60s':rolling,'provider_plan':plan,'provider_slot_cap':slot_cap,'campaign_handoff_cap':campaign_cap,'campaign_token_caps':campaign_tokens,'ledger_call_cap':ledger_call_cap,'request_budgets_valid':bool(budget_ok),'settled_usage_complete':usage_complete,'settled_input_tokens':input_tokens,'settled_output_tokens':output_tokens,'semantic_claim':False}
 print(json.dumps(out,sort_keys=True,separators=(',',':')));st.close();rt.close()
 '''
 
@@ -304,5 +316,10 @@ def main(argv=None):
         if a.action=='prepare' and h is not None and h.step in PREPARE_STEPS:report['prepare_step']=h.step
         if h is not None and h.last is not None:
             report.update({n:h.last[n] for n in ('observations','distinct_parser_tasks','model_calls','possible_handoffs','staged','distinct_published_parsers') if type(h.last.get(n)) is int})
+            # Both maps are closed projections from the no-network readback. Do
+            # not print exceptions, request/result refs, IDs or provider bodies.
+            report['call_states']=h.last.get('call_states',{})
+            report['unknown_transport_categories']=h.last.get('unknown_transport_categories',{})
+            report['unknown_without_provenance']=h.last.get('unknown_without_provenance',0)
         print(json.dumps(report,sort_keys=True),flush=True);return 1
 if __name__=='__main__':raise SystemExit(main())
