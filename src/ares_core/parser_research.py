@@ -133,7 +133,7 @@ class ParserResearchDomain:
     def __init__(self, scope, *, source, rule_id, training, controls, catalog=None, competing_rules=(),
                  version="1.0.0", capture_schema="1.0.0", store_path=":memory:", search_tags=(),
                  catalog_snapshot=None, synthetic_authorized=False, model_catalog_refs=(), owner_contract=None,
-                 semantic_query: FrozenParserQuery | DeferredParserQuery | None = None):
+                 semantic_query: FrozenParserQuery | DeferredParserQuery | None = None, live_raw_source=None):
         self.scope = validate_contract("Scope", scope)
         ensure(token(source) and token(rule_id) and valid_version(version) and valid_version(capture_schema)
                and type(synthetic_authorized) is bool, "parser.binding_invalid")
@@ -155,7 +155,11 @@ class ParserResearchDomain:
         ensure(not any(digest_bytes(record_bytes(row["raw"])) in training_digests for row in self._controls),
                "parser.training_control_overlap")
         self._peers = tuple(check_rule(p) for p in competing_rules)
+        from .live_raw_contract import check_source
+        self._live_raw_source=None if live_raw_source is None else check_source(live_raw_source,material=True)
+        ensure(self._live_raw_source is None or (synthetic_authorized is False and str(store_path)==":memory:" and self._live_raw_source["scope"]==self.scope and self._live_raw_source["source"]==source and not model_catalog_refs and catalog is None),"parser.binding_invalid")
         self._allow_synthetic, self._export = synthetic_authorized, copy.deepcopy(tuple(model_catalog_refs))
+        self._allow_material=synthetic_authorized or self._live_raw_source is not None
         self._contract = copy.deepcopy(owner_contract or {})
         self._catalog = catalog
         self._search = None if catalog is None else KnowledgeSearch(catalog)
@@ -192,6 +196,7 @@ class ParserResearchDomain:
                   ("parser_peer_set", list(self._peers)),
                   ("catalog_snapshot", {"through": self._through, "tags": list(self._tags), "configured": catalog is not None,
                                         "semantic": query_identity})]
+        if self._live_raw_source is not None:inputs[0][1]["live_raw_source_digest"]=content_digest(self._live_raw_source)
         self._inputs = [_ref(self.scope, kind, body) for kind, body in inputs]
         self._ns = content_digest(self._inputs)
         self._lock = RLock()
@@ -205,6 +210,7 @@ class ParserResearchDomain:
             finally:
                 os.close(fd)
         self._db = sqlite3.connect(store_path, check_same_thread=False, timeout=5, isolation_level=None)
+        if self._live_raw_source is not None:self._db.execute("PRAGMA temp_store=MEMORY")
         self._db.execute("""CREATE TABLE IF NOT EXISTS k03_private_v1 (
             ns TEXT NOT NULL, task TEXT NOT NULL, lane TEXT NOT NULL, addr TEXT NOT NULL, val BLOB NOT NULL,
             PRIMARY KEY(ns,task,lane,addr))""")
@@ -281,7 +287,7 @@ class ParserResearchDomain:
     def bind_feedback(self, task_id, step_id, slot, feedback):
         """Trusted settled K05 authoring handoff, separately synthetic-only."""
         with self._transaction():
-            return self._feedback.bind(task_id, step_id, slot, feedback, authorized=self._allow_synthetic,
+            return self._feedback.bind(task_id, step_id, slot, feedback, authorized=self._allow_material,
                                        corpora=(self._training, self._controls))
 
     def read_feedback(self, task, slot, *, authorize, exact_ref=None):
@@ -474,7 +480,7 @@ class ParserResearchDomain:
                     material["rule"] = rule
             evidence.append(binding)
         elif op == "report_feedback":
-            data, refs, effect = self._feedback.report(call, authorized=self._allow_synthetic)
+            data, refs, effect = self._feedback.report(call, authorized=self._allow_material)
             evidence.extend(refs)
         elif op == "list_open_feedback":
             data, refs = self._feedback.list_open(tid, args)
@@ -557,7 +563,7 @@ class ParserResearchDomain:
             effect = _ref(self.scope, "research_signal", signal_payload)
             self._put(tid, "evidence", effect["content_digest"], {"ref": effect, "value": signal_payload})
             evidence.append(effect)
-        return data, evidence, material if self._allow_synthetic else None, signal, effect
+        return data, evidence, material if self._allow_material else None, signal, effect
 
     def _call(self, call):
         ensure(call.scope == self.scope and list(call.input_refs) == self._inputs
@@ -651,7 +657,7 @@ class ParserResearchDomain:
         """For an authorized synthetic gateway ONLY; not a general evidence resolver."""
         with self._lock:
             row = self._observed(task_id, result_ref)
-            if not self._allow_synthetic:
+            if not self._allow_material:
                 return None
             if row["material"] is not None and row["record"]["tool"] in ("parser.get", "parser.read"):
                 entry = self._get(task_id, "catalog", row["args"]["slot"])

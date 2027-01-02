@@ -12,8 +12,8 @@ from .runtime_stand import RuntimeStand,_private_dir
 from .stand_worker import _daemon_lock,WorkerError
 from .stand_research import _read_private,_document
 from .stand_learning import need,js,LearningError
-from .stand_parser_round import ParserRound
-from .stand_parser_round_https import ReviewedHTTPSRound,FORMAT as PROJECTED_APPROVAL,INDEPENDENT_FORMAT,_gate,_denied,_local_digest,draft_tenant_transition,approve_tenant_transition
+from .stand_parser_round import ParserRound,LIVE_CLASS,LIVE_TRANSPORT,HTTPS_MODES
+from .stand_parser_round_https import ReviewedHTTPSRound,FORMAT as PROJECTED_APPROVAL,INDEPENDENT_FORMAT,LIVE_FORMAT,_gate,_denied,_local_digest,draft_tenant_transition,approve_tenant_transition
 from .provider_egress_gate import EgressError
 from .provider_https_transport import approve_https,_load_approval
 from .cisco_teaching_projection import FORMAT as PROJECTED,_private_read
@@ -24,7 +24,7 @@ MODEL='qwen4-unlim-xl'
 
 
 def _neuraldeep(policy):
-    need(policy['endpoint']==ENDPOINT and policy['model']==MODEL and policy['classification']=='synthetic_fixture','parser_round_cli_neuraldeep_route')
+    need(policy['endpoint']==ENDPOINT and policy['model']==MODEL and policy['classification'] in ('synthetic_fixture',LIVE_CLASS),'parser_round_cli_neuraldeep_route')
 
 
 def _installed(rounds):
@@ -37,13 +37,18 @@ def _installed(rounds):
 
 
 def _draft(rounds,review,rid,family):
-    p,v,_=rounds._get(rid);need(v['state']=='prepared' and p.get('transport') in ('approved_https_projection','approved_https_independent'),'parser_round_cli_task')
+    p,v,_=rounds._get(rid);need(v['state']=='prepared' and p.get('transport') in HTTPS_MODES,'parser_round_cli_task')
     gate,e,h,d,hd=_installed(rounds)
-    raw=_private_read(review.root/'manifest.json',2*1024*1024);manifest=load_json(raw)
-    need(type(manifest) is dict and type(manifest.get('files')) is dict and family in manifest['files'],'parser_round_cli_manifest')
     common={**rounds.identity,'round_id':rid,'task_id':v['task_id'],'family':family,'teaching_digests':[digest_bytes(x.encode('utf-8','strict')) for x in p['training']],
             'owner_contract_digest':content_digest(p['owner_contract']),'local_controls_digest':_local_digest(p),'egress_policy_digest':d,'https_approval_digest':hd,
             'expires_at_ms':min(p['expires_at_epoch']*1000,e['expires_at_ms'],h['expires_at_ms']),'original_or_holdout_egress':False}
+    if p.get('transport')==LIVE_TRANSPORT:
+        x=rounds._live_projection(p);m=x['manifest'];need(family==m['family'],'parser_round_cli_live_family')
+        common['expires_at_ms']=min(common['expires_at_ms'],x['representative']['expires']*1000)
+        a={'format':LIVE_FORMAT,**common,'classification':LIVE_CLASS,'live_manifest_digest':content_digest(m),'origin_receipt_digest':content_digest(x['origin_receipt'])}
+        review._validate(p,v,a,gate);return a
+    raw=_private_read(review.root/'manifest.json',2*1024*1024);manifest=load_json(raw)
+    need(type(manifest) is dict and type(manifest.get('files')) is dict and family in manifest['files'],'parser_round_cli_manifest')
     if manifest['format']==PROJECTED:
         a={'format':PROJECTED_APPROVAL,**common,'classification':'synthetic_projected_teaching','projection_manifest_sha256':digest_bytes(raw),'projection_file_sha256':manifest['files'][family]['sha256']}
     elif manifest['format']==INDEPENDENT:
@@ -131,7 +136,7 @@ def main(argv=None):
             elif args.command=='approve-tenant-quota-transition':
                 _,ep,_,_,_=_installed(rounds);result=approve_tenant_transition(rounds,ep,_read_private(args.policy),args.sha256,authorize=True)
             elif args.command=='approve-round':
-                body=_read_private(args.plan);p=_document(body,args.sha256);need(p.get('transport') in ('approved_https_projection','approved_https_independent'),'parser_round_cli_transport');_installed(rounds);result=rounds.approve(body,args.sha256,authorize=True)
+                body=_read_private(args.plan);p=_document(body,args.sha256);need(p.get('transport') in HTTPS_MODES,'parser_round_cli_transport');_,e,_,_,_=_installed(rounds);need(e['classification']==(LIVE_CLASS if p.get('transport')==LIVE_TRANSPORT else 'synthetic_fixture'),'parser_round_cli_transport');result=rounds.approve(body,args.sha256,authorize=True)
             elif args.command=='prepare':result=rounds.prepare(args.round_id,authorize=True)
             elif args.command=='draft-material':
                 a=_draft(rounds,review,args.round_id,args.family);body=canonical_json(a);_write_private(args.output,body)

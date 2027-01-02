@@ -5,8 +5,11 @@ from copy import deepcopy
 from .contracts import canonical_json,content_digest,digest_bytes,load_json,MAX_WIRE_BYTES
 from .llm_provider import MAX_WIRE,PARSER_ASSET_FORMATS
 from .research_gateway import ResearchProviderConfig,OpenAIResearchProvider
-from .research_material import ResearchMaterial
-from .provider_egress_gate import ProviderEgressGate,EgressError,need,is_digest,_deadline_ms,HTTPS_APPROVAL_SCHEMA
+from .research_material import ResearchMaterial,CATEGORY
+from .live_raw_contract import CATEGORY as LIVE_RAW
+from .llm_provider import OpenAIProposalProvider
+from .gateway import ContextAccess
+from .provider_egress_gate import EGRESS_CLASSES,ProviderEgressGate,EgressError,need,is_digest,_deadline_ms,HTTPS_APPROVAL_SCHEMA
 from .provider_egress_transport import LocalFixtureProvider
 from .transport_provenance import TransportUnknown,provenance
 FORMAT='ares.provider.https-approval/1'
@@ -16,7 +19,7 @@ SCHEMA=HTTPS_APPROVAL_SCHEMA
 def _config(p,a):
     return ResearchProviderConfig(p['endpoint'],p['model'],'ARES_UNUSED_HTTPS_KEY',p['route_kind'],p['payer'],p['max_cost']['currency'],p['input_rate'],p['output_rate'],timeout_seconds=a['timeout_seconds'],supported_rule_formats=tuple(a['supported_rule_formats']))
 def _check(gate,p,d,a):
-    need(type(a) is dict and FIELDS<=set(a)<=FIELDS|{'temperature','completion_token_field'} and ('temperature' not in a or (type(a['temperature']) is int and a['temperature']==0)) and ('completion_token_field' not in a or (a['completion_token_field']=='max_tokens' and a['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions')) and a['format']==FORMAT and a['policy_digest']==d and all(a[k]==p[k] for k in ROUTE_FIELDS) and a['domain']=='parser' and a['classification']=='synthetic_fixture','https_approval_binding')
+    need(type(a) is dict and FIELDS<=set(a)<=FIELDS|{'temperature','completion_token_field'} and ('temperature' not in a or (type(a['temperature']) is int and a['temperature']==0)) and ('completion_token_field' not in a or (a['completion_token_field']=='max_tokens' and a['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions')) and a['format']==FORMAT and a['policy_digest']==d and all(a[k]==p[k] for k in ROUTE_FIELDS) and a['domain']=='parser' and a['classification'] in EGRESS_CLASSES,'https_approval_binding')
     need(type(a['expires_at_ms']) is int and gate._now()<a['expires_at_ms']<=p['expires_at_ms'] and type(a['streaming']) is bool and type(a['timeout_seconds']) is int and 0<a['timeout_seconds']<=ResearchProviderConfig.timeout_ceiling,'https_approval_deadline')
     need(type(a['max_response_wire_bytes']) is int and 0<a['max_response_wire_bytes']<=(MAX_WIRE_BYTES if a['streaming'] else MAX_WIRE) and type(a['max_key_bytes']) is int and 0<a['max_key_bytes']<=MAX_WIRE,'https_approval_bounds')
     f=a['supported_rule_formats'];need(type(f) is list and bool(f) and all(type(x) is str and x in ('ares.parser/1.0.0',*PARSER_ASSET_FORMATS) for x in f) and len(f)==len(set(f)),'https_approval_formats')
@@ -30,7 +33,7 @@ def approve_https(gate,body,sha256,*,authorize):
             db.execute(SCHEMA);old=db.execute('SELECT body,digest,file_sha FROM provider_https_approval WHERE scope=? AND source=? AND operator_id=?',gate.key).fetchone()
             if old:need(load_json(old[0])==a and old[1]==digest and old[2]==sha256,'https_approval_conflict')
             else:db.execute('INSERT INTO provider_https_approval VALUES(?,?,?,?,?,?)',(*gate.key,canonical_json(a).decode(),digest,sha256))
-        return {'approval_digest':digest,'classification':'synthetic_fixture','transport':'approved_https_parser'}
+        return {'approval_digest':digest,'classification':a['classification'],'transport':'approved_https_parser'}
     except EgressError:raise
     except Exception:raise EgressError('egress.https_approval_invalid') from None
 def _load_approval(gate,expected):
@@ -85,14 +88,22 @@ class ApprovedHTTPSProvider(LocalFixtureProvider):
         need(authorize_https is True and type(gate) is ProviderEgressGate and type(material) is ResearchMaterial and material.scope==gate.scope,'https_approval_required')
         self.gate=gate;self.approval_digest=approval_digest;self.secret_directory=Path(secret_directory)
         p,a=_load_approval(gate,approval_digest);self._settings=deepcopy(a);self.policy_digest=a['policy_digest'];self.secret_version=a['secret_version'];self.account_id=a['account_id']
-        OpenAIResearchProvider.__init__(self,_config(p,a),material,allowed_endpoints=(p['endpoint'],),clock=material.clock)
+        if p['classification']==LIVE_RAW:
+            need(material.category==LIVE_RAW and material.live_source is not None and all(material.live_source[k]==v for k,v in p['raw_source'].items()),'https_live_source')
+            OpenAIProposalProvider.__init__(self,_config(p,a),material,clock=material.clock)
+        else:OpenAIResearchProvider.__init__(self,_config(p,a),material,allowed_endpoints=(p['endpoint'],),clock=material.clock)
+    def access(self,request):
+        if self.store.category!=LIVE_RAW:return super().access(request)
+        try:self._preflight(request);return ContextAccess(True,(LIVE_RAW,),False)
+        except Exception:return ContextAccess(False,(LIVE_RAW,),False)
     def _pinned(self):
         p,a=_load_approval(self.gate,self.approval_digest)
+        if p['classification']==LIVE_RAW:need(self.store.category==LIVE_RAW and all(self.store.live_source[k]==v for k,v in p['raw_source'].items()),'https_live_source')
         need(a==self._settings and self.policy_digest==a['policy_digest'] and self.account_id==a['account_id'] and self.secret_version==a['secret_version'] and self.config==_config(p,a),'https_approval_changed');return p
     def _credential(self):
         return _key(self.secret_directory,self.secret_version,self._settings['max_key_bytes'])
     def _preflight(self,r):
-        self._pinned();self.store.grant(r.task_ref,r.route_policy_ref,'parser');need(_deadline_ms(r.deadline)<=self._settings['expires_at_ms'],'https_approval_deadline')
+        p=self._pinned();g=self.store.grant(r.task_ref,r.route_policy_ref,'parser');need(g['category']==(LIVE_RAW if p['classification']==LIVE_RAW else CATEGORY),'https_live_source');need(_deadline_ms(r.deadline)<=self._settings['expires_at_ms'],'https_approval_deadline')
         env,key,timeout=OpenAIResearchProvider._preflight(self,r);need(env['view']['domain']=='parser','https_approval_domain');return env,key,timeout
     def before_intent(self,r):
         try:self._preflight(r)

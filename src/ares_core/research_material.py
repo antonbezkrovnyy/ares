@@ -19,6 +19,7 @@ from ._f04 import check_id, timestamp
 from .contracts import canonical_json, content_digest, load_json, validate_contract
 from .engine_types import EngineError, checked_ref, require
 from .control_capacity import MAX_TASK_MODEL_CALLS
+from .live_raw_contract import CATEGORY as LIVE_RAW_CATEGORY,check_source
 
 CATEGORY = "synthetic"
 OWNERS = frozenset({"parser", "normalization", "taxonomy"})
@@ -37,11 +38,11 @@ def _encode(value, limit):
         raise EngineError("schema.invalid") from None
 
 
-def _ref(scope, kind, value, until):
+def _ref(scope, kind, value, until, category=CATEGORY):
     r = {"version": {"entity": {"scope": copy.deepcopy(scope), "kind": kind,
                                 "id": str(uuid4())}, "revision": 1,
                      "content_digest": content_digest(value)},
-         "content_kind": kind, "size_bytes": len(canonical_json(value)), "category": CATEGORY}
+         "content_kind": kind, "size_bytes": len(canonical_json(value)), "category": category}
     if until is not None:
         r["available_until"] = until
     return validate_contract("ProtectedRef", r)
@@ -54,9 +55,12 @@ class ResearchMaterial:
     constructed ResearchBridge has to install current owner/admission read guards.
     Deletion and volume encryption are operator responsibilities; revoke cuts off reads.
     """
-    def __init__(self, path, scope, *, clock=None):
+    def __init__(self, path, scope, *, clock=None, live_source=None):
         self.scope = validate_contract("Scope", scope)
         self._scope = canonical_json(self.scope).decode()
+        self.live_source = None if live_source is None else check_source(live_source,material=True)
+        self.category = CATEGORY if self.live_source is None else LIVE_RAW_CATEGORY
+        require(self.live_source is None or (str(path)==":memory:" and self.live_source["scope"]==self.scope),"policy.denied")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if str(path) != ":memory:":
             file = Path(path)
@@ -70,6 +74,7 @@ class ResearchMaterial:
                 os.close(fd)
         self._db = sqlite3.connect(path, isolation_level="IMMEDIATE", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        if self.live_source is not None:self._db.execute("PRAGMA temp_store=MEMORY")
         self._lock, self._guards = RLock(), {}
         with self._db:
             self._db.executescript("""
@@ -108,17 +113,27 @@ class ResearchMaterial:
         A research_id is correlation only. It is not authority to read another task.
         An existing grant is immutable. Revocation cannot be reversed by registering it again.
         """
-        require(synthetic_authorized is True and domain in OWNERS, "policy.denied")
+        require(synthetic_authorized is True and self.category==CATEGORY and domain in OWNERS, "policy.denied")
+        return self._authorize(task_ref,route_policy_ref,domain,research_id,available_until)
+
+    def authorize_live_task(self,task_ref,route_policy_ref,domain,*,live_source,authorize,available_until):
+        require(authorize is True and self.category==LIVE_RAW_CATEGORY and domain=="parser" and check_source(live_source,material=True)==self.live_source and type(available_until) is str,"policy.denied")
+        until=timestamp(datetime.fromtimestamp(self.live_source["material_expires_at_epoch"],timezone.utc))
+        require(available_until<=until and (datetime.fromisoformat(available_until.replace("Z","+00:00"))-self.clock()).total_seconds()<=self.live_source["max_raw_ttl_seconds"],"policy.denied")
+        return self._authorize(task_ref,route_policy_ref,domain,None,available_until)
+
+    def _authorize(self,task_ref,route_policy_ref,domain,research_id,available_until):
         task = validate_contract("EntityRef", task_ref)
         policy = validate_contract("PolicyRef", route_policy_ref)
         require(task["scope"] == self.scope == policy["entity"]["scope"] and
                 task["kind"] == "task", "scope.denied")
         if available_until is not None:
-            validate_contract("ProtectedRef", _ref(self.scope, "research_context", {}, available_until))
+            validate_contract("ProtectedRef", _ref(self.scope, "research_context", {}, available_until,self.category))
             require(available_until > timestamp(self.clock()), "input.expired")
         binding = dict(task=task, route=policy, domain=domain,
                        research_id=check_id(research_id or task["id"]),
-                       available_until=available_until, category=CATEGORY)
+                       available_until=available_until, category=self.category)
+        if self.live_source is not None:binding["live_source"]=copy.deepcopy(self.live_source)
         encoded = _encode(binding, 4096)
         with self._lock, self._db:
             self._db.execute("INSERT OR IGNORE INTO k05_grant VALUES(?,?,?,1)",
@@ -135,7 +150,7 @@ class ResearchMaterial:
             require(row is not None and row["active"] == 1, "policy.denied")
             g = load_json(row["binding"])
         require(g["task"] == task_ref and g["route"] == route and
-                g["category"] == CATEGORY and (domain is None or g["domain"] == domain), "policy.denied")
+                g["category"] == self.category and g.get("live_source")==self.live_source and (domain is None or g["domain"] == domain), "policy.denied")
         require(g["available_until"] is None or timestamp(self.clock()) < g["available_until"], "input.expired")
         return g
 
@@ -172,7 +187,7 @@ class ResearchMaterial:
         call, step, task = check_id(binding["call"]), check_id(binding["step"]), binding["task"]["id"]
         encoded = _encode(context, MAX_CONTEXT_BYTES)
         bound = _encode(binding, 4096)
-        r = _ref(self.scope, "research_context", context, g["available_until"])
+        r = _ref(self.scope, "research_context", context, g["available_until"],self.category)
         with self._lock, self._db:
             self._db.execute("""INSERT OR IGNORE INTO k05_turn
                 (scope,task,call,step,binding,context_ref,context) VALUES(?,?,?,?,?,?,?)""",
@@ -188,7 +203,7 @@ class ResearchMaterial:
 
     def context(self, request):
         """Called both by F04 pre-dispatch ACL and the provider immediately before constructing the POST."""
-        require(request.scope == self.scope and request.data_categories == (CATEGORY,) and
+        require(request.scope == self.scope and request.data_categories == (self.category,) and
                 request.permission_context == "scoped.research", "policy.denied")
         self.grant(request.task_ref, request.route_policy_ref)
         row = self._row(request.call_id)
@@ -211,7 +226,7 @@ class ResearchMaterial:
                 and load_json(row["context_ref"]) == request.context_ref, "scope.denied")
         encoded = _encode(action, MAX_RESULT_BYTES)
         until = request.context_ref.get("available_until")
-        r = _ref(self.scope, "research_decision", action, until)
+        r = _ref(self.scope, "research_decision", action, until,self.category)
         with self._lock, self._db:
             self._db.execute("""UPDATE k05_turn SET result_ref=?,result=? WHERE scope=? AND call=?
                                 AND result IS NULL""",
@@ -230,7 +245,7 @@ class ResearchMaterial:
                 "integrity.failed")
         action = load_json(row["result"])
         ref = validate_contract("ProtectedRef", entry["result_ref"])
-        require(ref["category"] == CATEGORY and ref["version"]["entity"]["scope"] == self.scope
+        require(ref["category"] == self.category and ref["version"]["entity"]["scope"] == self.scope
                 and content_digest(action) == ref["version"]["content_digest"]
                 and len(canonical_json(action)) == ref["size_bytes"], "integrity.failed")
         return binding, action

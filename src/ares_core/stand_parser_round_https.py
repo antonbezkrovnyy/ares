@@ -18,7 +18,7 @@ from .research_material import ResearchMaterial
 from .research_gateway import ResearchBridge
 from .stand_learning import need,js,now,is_digest,LearningError
 from .stand_research import _document
-from .stand_parser_round import ParserRound,op,uid
+from .stand_parser_round import ParserRound,op,uid,LIVE_CLASS,LIVE_TRANSPORT
 from .scheduler import Scheduler
 from .knowledge_pilot import _Policy
 from .orchestration import LocalWorkflow
@@ -31,6 +31,8 @@ FORMAT='ares.local.parser-round.https-material/1.0.0'
 FIELDS=set('format scope source operator_id round_id task_id projection_manifest_sha256 family projection_file_sha256 teaching_digests owner_contract_digest local_controls_digest egress_policy_digest https_approval_digest expires_at_ms classification original_or_holdout_egress'.split())
 INDEPENDENT_FORMAT='ares.local.parser-round.https-independent-material/1.0.0'
 INDEPENDENT_FIELDS=(FIELDS-{'projection_manifest_sha256','projection_file_sha256'})|{'independent_manifest_sha256','independent_file_digests'}
+LIVE_FORMAT='ares.local.parser-round.https-live-projection-material/1.0.0'
+LIVE_FIELDS=(FIELDS-{'projection_manifest_sha256','projection_file_sha256'})|{'live_manifest_digest','origin_receipt_digest'}
 
 def _gate(rounds,origin,grant,context):
     s=rounds.stand
@@ -148,12 +150,17 @@ class ReviewedHTTPSRound:
             if header['host'] and re.fullmatch(r'[0-9.]+',header['host']):ips.append(header['host'])
             need(all(any(x.startswith(net+'.') for net in DOC_NETS) for x in ips),'parser_round_independent_address')
         return content_digest(m)
+    def _live_projection(self,p,a):
+        x=self.rounds._live_projection(p);m=x['manifest']
+        need(a['live_manifest_digest']==p['live_projection']['manifest_digest']==content_digest(m) and a['family']==m['family'] and a['origin_receipt_digest']==content_digest(x['origin_receipt']) and a['teaching_digests']==[digest_bytes(t.encode('utf-8','strict')) for t in p['training']] and a['expires_at_ms']<=x['representative']['expires']*1000,'parser_round_https_live_binding')
+        return content_digest(m)
     def _validate(self,p,v,a,gate):
-        need(type(a) is dict and ((set(a)==FIELDS and a['format']==FORMAT and a['classification']=='synthetic_projected_teaching' and p.get('transport')=='approved_https_projection') or (set(a)==INDEPENDENT_FIELDS and a['format']==INDEPENDENT_FORMAT and a['classification']=='independently_authored_synthetic_teaching' and p.get('transport')=='approved_https_independent')) and all(a[k]==x for k,x in self.rounds.identity.items()) and a['round_id']==v['round_id'] and a['task_id']==v['task_id'] and a['original_or_holdout_egress'] is False,'parser_round_https_material_binding')
+        need(type(a) is dict and ((set(a)==FIELDS and a['format']==FORMAT and a['classification']=='synthetic_projected_teaching' and p.get('transport')=='approved_https_projection') or (set(a)==INDEPENDENT_FIELDS and a['format']==INDEPENDENT_FORMAT and a['classification']=='independently_authored_synthetic_teaching' and p.get('transport')=='approved_https_independent') or (set(a)==LIVE_FIELDS and a['format']==LIVE_FORMAT and a['classification']==LIVE_CLASS and p.get('transport')==LIVE_TRANSPORT)) and all(a[k]==x for k,x in self.rounds.identity.items()) and a['round_id']==v['round_id'] and a['task_id']==v['task_id'] and a['original_or_holdout_egress'] is False,'parser_round_https_material_binding')
         need(all(is_digest(a[k]) for k in ('owner_contract_digest','local_controls_digest','egress_policy_digest','https_approval_digest')) and a['owner_contract_digest']==content_digest(p['owner_contract']) and a['local_controls_digest']==_local_digest(p),'parser_round_https_material_binding')
-        e,h=_load_approval(gate,a['https_approval_digest']);need(h['policy_digest']==a['egress_policy_digest'],'parser_round_https_policy')
+        e,h=_load_approval(gate,a['https_approval_digest']);classification=LIVE_CLASS if p.get('transport')==LIVE_TRANSPORT else 'synthetic_fixture';need(h['policy_digest']==a['egress_policy_digest'] and e['classification']==h['classification']==classification,'parser_round_https_policy')
         need(type(a['expires_at_ms']) is int and gate._now()<a['expires_at_ms']<=min(e['expires_at_ms'],h['expires_at_ms'],p['expires_at_epoch']*1000),'parser_round_https_deadline')
         if a['format']==INDEPENDENT_FORMAT:self._independent(p,a)
+        elif a['format']==LIVE_FORMAT:self._live_projection(p,a)
         else:self._projection(p,a)
         self.rounds._binding(v['round_id'],v['round_id'])
         return e,h
@@ -208,6 +215,8 @@ class ReviewedHTTPSRound:
                 def context(request,binding):
                     current();env=material.context(request);view=env['view'];encoded=canonical_json(view)
                     need(all(canonical_json(x['raw']) not in encoded for x in p['controls']+p['blind_controls']),'parser_round_https_withheld')
+                    if p.get('transport')==LIVE_TRANSPORT:
+                        x=self.rounds._live_projection(p);r=x['representative'];raw=self.stand.read_failed_input(r['observation_id'],r['attempt'],authorize_material=lambda q:content_digest(q['feedback_ref'])==r['feedback_digest']);need(canonical_json(raw) not in encoded,'parser_round_https_live_original')
                     for h in view['history']:
                         if h.get('tool_id')=='parser.probe' and h.get('observation',{}).get('material') is not None:
                             mat=h['observation']['material'];need(mat['sample'] in p['training'] and mat['owner_contract']==p['owner_contract'],'parser_round_https_teaching')
@@ -227,7 +236,7 @@ class ReviewedHTTPSRound:
                 workflow=LocalWorkflow(self.session,scheduler,gateway)
                 material.authorize_task(tr,route,'parser',synthetic_authorized=True,available_until=timestamp(datetime.fromtimestamp(end,timezone.utc)))
                 try:
-                    gate.bind({'format':BINDING,**self.rounds.identity,'policy_digest':a['egress_policy_digest'],'case_id':op(['parser-round',rid]),'task_ref':tr,'route_ref':route,'domain':'parser','classification':'synthetic_fixture','origin_manifest_digest':adigest,'plan_sha256':plan_sha,'suite_sha256':a['local_controls_digest'],'expires_at_ms':end*1000},authorize=True)
+                    gate.bind({'format':BINDING,**self.rounds.identity,'policy_digest':a['egress_policy_digest'],'case_id':op(['parser-round',rid]),'task_ref':tr,'route_ref':route,'domain':'parser','classification':ep['classification'],'origin_manifest_digest':adigest,'plan_sha256':plan_sha,'suite_sha256':a['local_controls_digest'],'expires_at_ms':end*1000},authorize=True)
                     worker=self.stand.store.session(self.stand.scope,uid(),roles=('worker','domain'),domain='parser');pol=_Policy(tr,worker.principal_id,self.session.principal_id,route,domain)
                     admission=scheduler.start(tid,uid(),expected_revision=task['revision'],operation_id=uid(),ttl_seconds=end-now(),executor_id=worker.principal_id)
                     class EgressBridge(ResearchBridge):

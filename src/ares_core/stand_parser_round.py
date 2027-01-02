@@ -20,6 +20,9 @@ from .stand_research import StandResearch,_document
 FORMAT='ares.local.stand.parser-round/1.0.0'
 POLICY='ares.local.stand.parser-round.policy/1.0.0'
 FIELDS=set('format scope source operator_id classification previous_pin representative rule_id training controls blind_controls owner_contract budget shared_quota expires_at_epoch'.split())
+LIVE_CLASS='live_projected_synthetic_teaching'
+LIVE_TRANSPORT='approved_https_live_projection'
+HTTPS_MODES=('approved_https_projection','approved_https_independent',LIVE_TRANSPORT)
 STATES=('approved','prepared','staged','publishing','assembled','activating','active','blocked','needs_reconcile','revoked')
 
 def uid():return str(uuid4())
@@ -35,8 +38,15 @@ def _preview(stand,rules,records):
 class _ReviewedBridge(FamilyParserBridge):
     def __init__(self,rounds):super().__init__(rounds.stand);self.rounds=rounds
     def _frozen(self,family,manifest_digest):return self.rounds._binding(family,manifest_digest)
-    def _budget_check(self,bind,budget):return budget_check(budget,scripted=self.rounds._get(bind['family'])[0].get('transport') not in ('approved_https_projection','approved_https_independent'))
+    def _budget_check(self,bind,budget):return budget_check(budget,scripted=self.rounds._get(bind['family'])[0].get('transport') not in HTTPS_MODES)
     def _live(self,p):self.rounds._binding(p['family'],p['manifest_digest'])
+    def _bind_task(self,bind,domain,f):
+        p,_,_=self.rounds._get(bind['family'])
+        if p.get('transport')!=LIVE_TRANSPORT:return super()._bind_task(bind,domain,f)
+        from .research_reconcile import TaskPlan
+        current=self.rounds._live_projection(p)
+        need(current['representative']==bind['representative'] and domain._training==tuple(p['training']) and content_digest(f['feedback_ref'])==bind['representative']['feedback_digest'],'parser_round_live_task_binding')
+        return self.stand.reconciler.related_task(f['feedback_ref']['entity']['id'],'parser',TaskPlan.for_domain(domain))
     def _native_proof(self,p,rule,peers,data):
         # Unlike flat-JSON family discovery, independently reviewed rounds may
         # contain both globally unknown negatives and candidate-only negatives.
@@ -110,7 +120,28 @@ class ParserRound:
             n=db.execute('UPDATE stand_parser_round SET receipt=?,receipt_digest=? WHERE scope=? AND source=? AND operator_id=? AND round_id=? AND receipt_digest=?',(js(new),content_digest(new),*self.key,v['round_id'],content_digest(v))).rowcount
             need(n==1,'parser_round_conflict')
         return new
+    def _live_projection(self,p):
+        from .stand_live_projection import LiveProjection
+        from . import runtime_live_origin as origin
+        s=self.stand;l=p['live_projection'];r=p['representative'];oid=r['observation_id']
+        need(type(l) is dict and set(l)=={'family','manifest_digest'} and all(is_digest(l[k]) for k in l),'parser_round_live_manifest')
+        x=LiveProjection(s).binding(l['manifest_digest']);m=x['manifest'];ref_=x['representative'];receipt=x['origin_receipt']
+        need(content_digest(m)==l['manifest_digest'] and m['family']==l['family'] and m['classification']=='live_projected_synthetic_teaching_candidates' and m['external_model_authorized'] is False and m['original_values_or_row_mapping_emitted'] is False and all(m[k]==v for k,v in self.identity.items()) and m['runtime_stream_id']==s.flow.research_stream_id,'parser_round_live_manifest')
+        need(p['training'] and all(t in m['teaching'] for t in p['training']) and m['teaching_digests']==[digest_bytes(t.encode('utf-8','strict')) for t in m['teaching']] and p['owner_contract']==m['owner_contract'],'parser_round_live_training')
+        ob=s.observation(oid);f=s.feedback(oid,1)
+        need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==r['attempt']==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and p['previous_pin']==self.active_parser_pin(),'parser_round_live_retained')
+        need(f['feedback_ref']==r['feedback_ref'] and f['owner_domain']=='parser' and f['outcome']=='unknown_format','parser_round_live_feedback')
+        actual=origin.read(s.flow,s.scope,s.source,oid)
+        need(actual is not None and actual==receipt and actual['policy_digest']==m['origin_policy_digest'] and actual['classification']==m['source_classification'] and actual['input_digest']==r['input_sha256'] and actual['runtime_stream_id']==m['runtime_stream_id'] and actual['raw_expiry_epoch']==ob['expires'],'parser_round_live_origin')
+        expected={'observation_id':oid,'attempt':1,'feedback_digest':content_digest(f['feedback_ref']),'input_digest':r['input_sha256'],'expires':min(ob['expires'],m['expires_at_epoch'])}
+        need({**ref_,'expires':min(ref_['expires'],m['expires_at_epoch'])}==expected and now()<expected['expires'],'parser_round_live_representative')
+        raw=s.read_failed_input(oid,1,authorize_material=lambda v:v['feedback_ref']==f['feedback_ref'])
+        need(digest_bytes(raw.encode('utf-8','strict'))==r['input_sha256'] and raw not in m['teaching'] and raw not in [v['raw'] for v in p['controls']+p['blind_controls']],'parser_round_live_overlap')
+        preview=_preview(s,self.active_parser_rules(),[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raw}])[0]
+        need(preview['outcome']=='unknown_format','parser_round_already_recognized')
+        return {'manifest':m,'representative':expected,'origin_receipt':actual}
     def _representative(self,p):
+        if p.get('transport')==LIVE_TRANSPORT:return self._live_projection(p)['representative']
         s=self.stand;r=p['representative'];oid=r['observation_id'];attempt=r['attempt'];ob=s.observation(oid)
         need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==attempt==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and p['previous_pin']==self.active_parser_pin(),'parser_round_retained_input')
         f=s.feedback(oid,attempt);need(f['feedback_ref']==r['feedback_ref'] and f['owner_domain']=='parser' and f['outcome']=='unknown_format','parser_round_feedback')
@@ -129,7 +160,7 @@ class ParserRound:
         return prior
     def approve(self,body,sha,*,authorize):
         need(authorize is True,'parser_round_approval');self.session.authorize('parser.round.approve')
-        p=_document(body,sha);need(type(p) is dict and (set(p)==FIELDS or (set(p)==FIELDS|{'transport'} and p.get('transport') in ('approved_https_projection','approved_https_independent'))) and p['format']==POLICY and all(p[k]==x for k,x in self.identity.items()) and p['classification']=='synthetic_fixture','parser_round_policy')
+        p=_document(body,sha);need(type(p) is dict,'parser_round_policy');live=p.get('transport')==LIVE_TRANSPORT;need(((set(p)==FIELDS|{'transport','live_projection'} and live and p['classification']==LIVE_CLASS) or (not live and (set(p)==FIELDS or (set(p)==FIELDS|{'transport'} and p.get('transport') in HTTPS_MODES)) and p['classification']=='synthetic_fixture')) and p['format']==POLICY and all(p[k]==x for k,x in self.identity.items()),'parser_round_policy')
         rid=content_digest(p)
         with self.session.atomic() as db:old=self._row(db,rid)
         if old:need(old[0]==p and old[2]==sha,'parser_round_conflict');return self.status(rid)
@@ -140,7 +171,7 @@ class ParserRound:
         controls=freeze_controls(p['controls']);blind=freeze_controls(p['blind_controls']);need(len(controls)+len(blind)<=MAX_CONTROLS and all({x['category'] for x in rows}=={'positive','negative','boundary'} for rows in (controls,blind)),'parser_round_controls')
         all_raw=training+[x['raw'] for x in controls+blind];need(len(set(all_raw))==len(all_raw),'parser_round_overlap')
         need(type(p['owner_contract']) is dict and len(canonical_json(p['owner_contract']))<=4096 and all(canonical_json(x['raw']) not in canonical_json(p['owner_contract']) for x in controls+blind),'parser_round_contract')
-        https=p.get('transport') in ('approved_https_projection','approved_https_independent');budget_check(p['budget'],scripted=not https);q=p['shared_quota'];need(type(q) is dict and set(q)==set(Limits.__dataclass_fields__) and type(q['max_concurrent']) is int and (1<=q['max_concurrent']<=12 if https else q['max_concurrent']==1),'parser_round_quota')
+        https=p.get('transport') in HTTPS_MODES;budget_check(p['budget'],scripted=not https);q=p['shared_quota'];need(type(q) is dict and set(q)==set(Limits.__dataclass_fields__) and type(q['max_concurrent']) is int and (1<=q['max_concurrent']<=12 if https else q['max_concurrent']==1),'parser_round_quota')
         representative=self._representative(p);need(now()<representative['expires'],'parser_round_retained_input')
         rules=self._overlay(p['previous_pin'])['rules'];need(all(x['id']!=p['rule_id'] for x in rules['parsers']),'parser_round_rule_exists');[check_rule(x) for x in rules['parsers']]
         baseline=self.stand.bundles.evidence(p['previous_pin']['baseline_pin'])['examples'];need(not set(all_raw)&{x['raw'] for x in baseline},'parser_round_regression_overlap')
@@ -164,7 +195,7 @@ class ParserRound:
     def run(self,rid,decide,*,authorize):
         need(authorize is True and callable(decide),'parser_round_approval');p,v,_=self._get(rid)
         if v['state']!='prepared':return self.status(rid)
-        need(p.get('transport') not in ('approved_https_projection','approved_https_independent'),'parser_round_transport_mismatch')
+        need(p.get('transport') not in HTTPS_MODES,'parser_round_transport_mismatch')
         # Prior owner controls are private regression evidence, never sent to callback.
         x=self.bridge.run(rid,rid,decide,authorize=True);b=x['receipt']
         state='staged' if b['state']=='staged' else 'needs_reconcile' if x['reconciliation_required'] else 'blocked'
@@ -269,4 +300,4 @@ class ParserRound:
         need(self.active_parser_pin()==pin,'parser_round_pin');return {'pin':pin,'rows':got}
     def status(self,rid):
         p,v,_=self._get(rid)
-        return {'format':FORMAT,**self.identity,'receipt':v,'active_pin':self.active_parser_pin(),'f07_active_pin':self.stand.active_pin(),'external_model_calls':None if p.get('transport') in ('approved_https_projection','approved_https_independent') else 0,'parser_only':True,'normalization_authority':False,'feedback_resolution_claim':False}
+        return {'format':FORMAT,**self.identity,'receipt':v,'active_pin':self.active_parser_pin(),'f07_active_pin':self.stand.active_pin(),'external_model_calls':None if p.get('transport') in HTTPS_MODES else 0,'parser_only':True,'normalization_authority':False,'feedback_resolution_claim':False}

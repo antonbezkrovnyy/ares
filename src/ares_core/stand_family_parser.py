@@ -117,6 +117,8 @@ class FamilyParserBridge:
         try:yield d
         finally:d.close()
     def _budget_check(self,bind,budget):return budget_check(budget)
+    def _bind_task(self,bind,domain,f):
+        r=bind['representative'];return self.stand.bind_parser(r['observation_id'],r['attempt'],domain,authorize_material=lambda x:content_digest(x['feedback_ref'])==r['feedback_digest'])
     def prepare(self,family,manifest_digest,budget,*,authorize):
         need(authorize is True and is_digest(family) and is_digest(manifest_digest),'family_parser_approval');self.session.authorize('family.parser.prepare')
         bind,data,peers,contract=self._frozen(family,manifest_digest);p={**bind,'budget':self._budget_check(bind,budget)};digest=content_digest(p)
@@ -131,7 +133,7 @@ class FamilyParserBridge:
         with self._domain(bind,data,peers,contract) as domain:
             r=bind['representative'];f=self.stand.feedback(r['observation_id'],r['attempt'])
             need(content_digest(f['feedback_ref'])==r['feedback_digest'],'family_parser_feedback')
-            task=self.stand.bind_parser(r['observation_id'],r['attempt'],domain,authorize_material=lambda x:content_digest(x['feedback_ref'])==r['feedback_digest'])
+            task=self._bind_task(bind,domain,f)
             need(task['state']=='REQUESTED' and task['input_refs']==domain.task_inputs and task['goal_criteria']==domain.goal_criteria and task['trigger_ref']==f['feedback_ref'],'family_parser_task')
             self._save(p,v,state='prepared',task_id=task['task_id'])
         return self.status(family)

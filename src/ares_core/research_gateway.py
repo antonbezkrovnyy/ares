@@ -510,6 +510,7 @@ class ResearchScriptProvider:
     and local identity pins enforced. It has the same F04 dispatch and owner boundaries.
     """
     def __init__(self, store, decide, *, supported_rule_formats=LEGACY_RULE_FORMATS):
+        require(store.category==CATEGORY,"policy.denied")
         self.store, self.decide = store, decide
         self.config = _ScriptRoute(supported_rule_formats=checked_supported_rule_formats(supported_rule_formats))
 
@@ -568,7 +569,7 @@ class OpenAIResearchProvider(OpenAIProposalProvider):
     max_completion_tokens = RESEARCH_OUTPUT_LIMIT
 
     def __init__(self, config: ProviderConfig, store: ResearchMaterial, *, allowed_endpoints, clock=None):
-        require(type(allowed_endpoints) in (tuple, frozenset) and
+        require(store.category==CATEGORY and type(allowed_endpoints) in (tuple, frozenset) and
                 1 <= len(allowed_endpoints) <= 8 and config.endpoint in allowed_endpoints, "policy.denied")
         super().__init__(config, store, clock=clock)
 
@@ -874,7 +875,7 @@ class ResearchBridge(GatewayDecisionAdapter):
         req = ModelRequest(ctx.call_id, uid(), ctx.scope, self.task, ctx.attempt_id, ctx.epoch,
             ctx.step_id, self.route, cfg.model, cfg.payer, cfg.route_kind, protected, estimated,
             self.max_output, cfg.cost(estimated, self.max_output),
-            timestamp(self.w.gateway.clock() + timedelta(seconds=cfg.timeout_seconds + 5)), (CATEGORY,))
+            timestamp(self.w.gateway.clock() + timedelta(seconds=cfg.timeout_seconds + 5)), (self.store.category,))
         return req, self.admission["admission_id"]
 
     def _resolve_current(self, entry, ctx):

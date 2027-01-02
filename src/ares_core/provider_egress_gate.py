@@ -14,10 +14,14 @@ from .domains.rules import token
 from .experiment_admission import ProviderPlan,CONFIRMED_CHAT_PLAN
 from .gateway import ModelRequest,_wire
 from ._f04 import check_time
+from .live_raw_contract import CATEGORY as LIVE_RAW,check_source
 FORMAT='ares.provider.egress.policy/1'
 BINDING='ares.provider.egress.binding/1'
 RECEIPT='ares.provider.egress.possible-handoff/1'
 RATE_SCOPE='one_installation_account_ledger'
+LIVE_PROJECTED='live_projected_synthetic_teaching'
+EGRESS_CLASSES=('synthetic_fixture',LIVE_PROJECTED,LIVE_RAW)
+def _category(p):return LIVE_RAW if p['classification']==LIVE_RAW else 'synthetic'
 FIELDS=set('format scope source operator_id account_id endpoint model payer route_kind classification secret_version expires_at_ms plan max_handoffs max_input_total max_output_total max_cost max_call_cost input_rate output_rate included_plan_authorized'.split())
 BFIELDS=set('format scope source operator_id policy_digest case_id task_ref route_ref domain classification origin_manifest_digest plan_sha256 suite_sha256 expires_at_ms'.split())
 MAX_INT=(1<<53)-1
@@ -46,9 +50,11 @@ def _deadline_ms(s):
 def _money(m):
     m=validate_contract('Money',m);return m['currency'],Fraction(m['amount'])
 def _policy(p,identity):
-    need(type(p) is dict and set(p)==FIELDS and p['format']==FORMAT and all(p[k]==v for k,v in identity.items()),'policy_binding')
+    need(type(p) is dict and set(p)==(FIELDS|{'raw_source','raw_teaching_authorized'} if p.get('classification')==LIVE_RAW else FIELDS) and p['format']==FORMAT and all(p[k]==v for k,v in identity.items()),'policy_binding')
+    if p['classification']==LIVE_RAW:
+        raw=check_source(p['raw_source']);need(p['raw_teaching_authorized'] is True and all(raw[k]==v for k,v in identity.items()) and p['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions' and p['model']=='qwen4-unlim-xl' and p['expires_at_ms']<=raw['expires_at_epoch']*1000,'raw_source_policy')
     validate_id(p['account_id']);validate_id(p['secret_version'])
-    need(p['classification']=='synthetic_fixture' and p['payer']=='customer' and p['route_kind']=='customer_provider','classification')
+    need(p['classification'] in EGRESS_CLASSES and p['payer']=='customer' and p['route_kind']=='customer_provider','classification')
     endpoint=p['endpoint'];need(type(endpoint) is str and not any(c.isspace() or ord(c)<32 or ord(c)>126 for c in endpoint) and '\\' not in endpoint and '?' not in endpoint and '#' not in endpoint,'endpoint')
     u=urlsplit(endpoint)
     need(u.scheme=='https' and bool(u.hostname) and u.username is None and u.password is None and not(u.query or u.fragment) and u.path.endswith('/chat/completions') and '//' not in u.path and '%' not in u.path and not any(x in ('.','..') for x in u.path.split('/')),'endpoint')
@@ -72,7 +78,9 @@ def _policy(p,identity):
     return plan
 
 def _binding(b,identity,digest):
-    need(type(b) is dict and set(b)==BFIELDS and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification']=='synthetic_fixture','binding')
+    need(type(b) is dict and set(b)==(BFIELDS|{'raw_source','raw_manifest_digest','raw_material_expires_at_epoch'} if b.get('classification')==LIVE_RAW else BFIELDS) and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification'] in EGRESS_CLASSES and (b['classification']=='synthetic_fixture' or b['domain']=='parser'),'binding')
+    if b['classification']==LIVE_RAW:
+        raw=check_source(b['raw_source']);need(all(raw[k]==v for k,v in identity.items()) and is_digest(b['raw_manifest_digest']) and type(b['raw_material_expires_at_epoch']) is int and 0<b['expires_at_ms']<=b['raw_material_expires_at_epoch']*1000<=raw['expires_at_epoch']*1000,'raw_source_binding')
     validate_id(b['case_id']);tr=validate_contract('EntityRef',b['task_ref']);rr=validate_contract('PolicyRef',b['route_ref'])
     need(tr['scope']==identity['scope']==rr['entity']['scope'] and tr['kind']=='task' and b['domain'] in ('parser','normalization','taxonomy') and positive(b['expires_at_ms']) and all(is_digest(b[k]) for k in ('origin_manifest_digest','plan_sha256','suite_sha256')),'binding')
     return b
@@ -134,17 +142,19 @@ class ProviderEgressGate:
         return x
     def _origin_grant(self,b):
         expected={k:b[k] for k in ('scope','source','operator_id','case_id','classification','origin_manifest_digest','plan_sha256','suite_sha256')}
+        if b['classification']==LIVE_RAW:expected.update(raw_source=b['raw_source'],raw_manifest_digest=b['raw_manifest_digest'],raw_material_expires_at_epoch=b['raw_material_expires_at_epoch'])
         try:o=self.origin_reader(b);g=self.grant_reader(b)
         except Exception:raise EgressError('egress.material_denied') from None
         need(o==expected,'origin_denied')
-        need(type(g) is dict and g.get('task')==b['task_ref'] and g.get('route')==b['route_ref'] and g.get('domain')==b['domain'] and g.get('category')=='synthetic','grant_denied')
+        need(type(g) is dict and g.get('task')==b['task_ref'] and g.get('route')==b['route_ref'] and g.get('domain')==b['domain'] and g.get('category')==_category(b),'grant_denied')
+        if b['classification']==LIVE_RAW:need(g.get('live_source')=={**b['raw_source'],'material_manifest_digest':b['raw_manifest_digest'],'material_expires_at_epoch':b['raw_material_expires_at_epoch']},'raw_source_grant')
         until=g.get('available_until')
         need(type(until) is str and self._now()<_deadline_ms(until)<=b['expires_at_ms'],'grant_deadline')
         return _deadline_ms(until)
     def _route(self,db,p,b,plan):
         r=db.execute('SELECT body,revision FROM f04_route WHERE scope=? AND id=?',(self.key[0],b['route_ref']['entity']['id'])).fetchone()
         need(r is not None and r['revision']==b['route_ref']['revision'],'route_stale');q=load_json(r['body'])
-        need(q['policy_id']==b['route_ref']['entity']['id'] and q['owner_domain']==b['domain'] and q['provider_resource_key']==resource(p['account_id']) and q['requested_model']==p['model'] and q['payer']==p['payer'] and q['route_kind']==p['route_kind'] and q['allowed_categories']==['synthetic'] and q['enabled'] is True and q['customer_authorized'] is True and q['require_redaction'] is True,'route_binding')
+        need(q['policy_id']==b['route_ref']['entity']['id'] and q['owner_domain']==b['domain'] and q['provider_resource_key']==resource(p['account_id']) and q['requested_model']==p['model'] and q['payer']==p['payer'] and q['route_kind']==p['route_kind'] and q['allowed_categories']==[_category(p)] and q['enabled'] is True and q['customer_authorized'] is True and q['require_redaction'] is (p['classification']!=LIVE_RAW),'route_binding')
         need(q['limits']['max_concurrent']<=plan.max_concurrent and q['limits']['max_calls']<=p['max_handoffs'] and q['limits']['max_input_tokens']<=p['max_input_total'] and q['limits']['max_output_tokens']<=p['max_output_total'] and _money(q['limits']['max_cost'])[0]==_money(p['max_cost'])[0] and _money(q['limits']['max_cost'])[1]<=_money(p['max_cost'])[1],'route_budget')
         cap=db.execute('SELECT body FROM f04_limit WHERE installation=? AND dimension=\'provider\' AND bucket=?',(self.installation,resource(p['account_id']))).fetchone()
         need(cap is not None and load_json(cap[0])['max_concurrent']<=plan.max_concurrent,'account_concurrency')
@@ -152,15 +162,15 @@ class ProviderEgressGate:
     def bind(self,b,*,authorize):
         need(authorize is True,'approval_required');self.session.authorize('egress.bind')
         with self.session.atomic() as db:
-            p,plan,d,_,_=self._current(db);_binding(b,self.identity,d);need(self._now()<b['expires_at_ms']<=p['expires_at_ms'],'binding_deadline')
+            p,plan,d,_,_=self._current(db);_binding(b,self.identity,d);need(b['classification']==p['classification'] and (p['classification']!=LIVE_RAW or b['raw_source']==p['raw_source'] and b['raw_material_expires_at_epoch']*1000<=self._now()+p['raw_source']['max_raw_ttl_seconds']*1000),'binding_classification');need(self._now()<b['expires_at_ms']<=p['expires_at_ms'],'binding_deadline')
             task=self.session.get_task(b['task_ref']['id']);need(task['scope']==self.scope and task['owner_domain']==b['domain'],'task_binding')
             self._route(db,p,b,plan);self._origin_grant(b)
             h=content_digest(b);old=db.execute('SELECT body,digest FROM provider_egress_binding WHERE scope=? AND task_id=?',(self.key[0],b['task_ref']['id'])).fetchone()
             if old:need(load_json(old[0])==b and old[1]==h,'binding_conflict')
             else:db.execute('INSERT INTO provider_egress_binding VALUES(?,?,?,?,?,?)',(*self.key,b['task_ref']['id'],scope_key(b),h))
-        return {'binding_digest':h,'policy_digest':d,'classification':'synthetic_fixture'}
+        return {'binding_digest':h,'policy_digest':d,'classification':b['classification']}
     def _request(self,db,r):
-        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories==('synthetic',) and type(r.context_ref) is dict and r.context_ref.get('category')=='synthetic','request_binding')
+        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories in (('synthetic',),(LIVE_RAW,)) and type(r.context_ref) is dict and r.context_ref.get('category')==r.data_categories[0],'request_binding')
         try:
             for v in (r.call_id,r.operation_id,r.attempt_id,r.step_id):validate_id(v)
             tr=validate_contract('EntityRef',r.task_ref);rr=validate_contract('PolicyRef',r.route_policy_ref)
@@ -178,12 +188,12 @@ class ProviderEgressGate:
                              (self.key[0],r.task_ref['id'],r.attempt_id,r.epoch)).fetchone()
         need(admission is not None and admission['state']=='granted' and now<_deadline_ms(admission['expires']),'attempt_denied')
         row=db.execute('SELECT * FROM provider_egress_binding WHERE scope=? AND task_id=?',(self.key[0],r.task_ref['id'])).fetchone();need(row is not None,'binding_missing')
-        b=load_json(row['body']);_binding(b,self.identity,d);need(content_digest(b)==row['digest'] and r.task_ref==b['task_ref'] and r.route_policy_ref==b['route_ref'] and r.requested_model==p['model'] and r.route_kind==p['route_kind'] and r.payer==p['payer'],'request_binding')
+        b=load_json(row['body']);_binding(b,self.identity,d);need(b['classification']==p['classification'] and r.data_categories==(_category(p),) and (p['classification']!=LIVE_RAW or b['raw_source']==p['raw_source']),'binding_classification');need(content_digest(b)==row['digest'] and r.task_ref==b['task_ref'] and r.route_policy_ref==b['route_ref'] and r.requested_model==p['model'] and r.route_kind==p['route_kind'] and r.payer==p['payer'],'request_binding')
         need(now<_deadline_ms(r.deadline)<=b['expires_at_ms']<=p['expires_at_ms'],'request_deadline')
         self._route(db,p,b,plan);grant_until=self._origin_grant(b);need(_deadline_ms(r.deadline)<=grant_until,'grant_deadline')
         try:ctx=self.context_reader(r,b)
         except Exception:raise EgressError('egress.context_denied') from None
-        need(ctx=={'task_ref':r.task_ref,'route_ref':r.route_policy_ref,'context_ref_digest':content_digest(r.context_ref),'category':'synthetic'},'context_denied')
+        need(ctx=={'task_ref':r.task_ref,'route_ref':r.route_policy_ref,'context_ref_digest':content_digest(r.context_ref),'category':_category(p)},'context_denied')
         try:plan.enforce(r.estimated_input_tokens,r.estimated_output_tokens)
         except ValueError:raise EgressError('egress.context_budget') from None
         c,amount=_money(r.estimated_max_cost);cur,per=_money(p['max_call_cost'])
