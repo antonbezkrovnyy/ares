@@ -32,7 +32,7 @@ with PostgreSQLStateStore(os.environ['ARES_POSTGRES_DSN'], schema='ares_f02') as
     snapshot = owner.recover_task(task_id)
 ```
 
-Миграции `001_f02.sql`, `002_f04_temporal.sql`, `003_wire_outbox.sql` и `004_knowledge_feedback.sql` включены в Python-пакет,
+Миграции `001_f02.sql`, `002_f04_temporal.sql`, `003_wire_outbox.sql` и `004_knowledge_feedback.sql` и `005_occurrence_queue.sql` включены в Python-пакет,
 регистрируются по номеру и SHA-256 в `f02_migrations` и применяются одной транзакцией.
 Повторный запуск не изменяет данные. Пропущенная, неизвестная или изменённая миграция
 блокирует запуск адаптера. Нельзя изменять уже применённый файл миграции.
@@ -50,6 +50,8 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_postgres.py' -v
 Каждый сценарий создаёт уникальную схему и удаляет только её. Роль теста требует права на создание
 и удаление своей схемы. Без DSN тесты сервера явно пропускаются; статические проверки всё равно
 выполняются. Наличие проходящих SQLite-тестов не подтверждает PostgreSQL.
+
+P1 очередь импортированных occurrence metadata описана отдельно в [POSTGRES_OCCURRENCE_QUEUE_P1.md](POSTGRES_OCCURRENCE_QUEUE_P1.md); это не переключение живого стенда.
 
 ## Модель надёжности
 

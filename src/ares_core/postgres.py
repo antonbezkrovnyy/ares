@@ -21,7 +21,7 @@ from .state import Json, StateError, StateSession
 
 _SCHEMA = re.compile(r'[a-z_][a-z0-9_]{0,62}\Z')
 _MIGRATIONS = ((1, '001_f02.sql'), (2, '002_f04_temporal.sql'), (3, '003_wire_outbox.sql'),
-               (4, '004_knowledge_feedback.sql'))
+               (4, '004_knowledge_feedback.sql'), (5, '005_occurrence_queue.sql'))
 _JSON_FIELDS = {'task_id': 'effect_task_id', 'state': 'effect_state',
                 'source_task_id': 'requirement_source_task_id'}
 _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(?,?,?,?,?)'
@@ -29,7 +29,7 @@ _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(
 # from constants); this is not a general SQLite-to-Postgres translator.
 _TABLE = re.compile(r'\b(?:f02_(?:history|operations|inbox|outbox|edges)|'
                     r'f04_(?:operations|capacity|admission|route|limit|call|retired_call|projection|delivery|recheck)|'
-                    r'k06_(?:cursors|feedback|occurrences|work|publications|requirements|assemblies)|temporal_tick)\b')
+                    r'k06_(?:cursors|feedback|occurrences|work|publications|requirements|assemblies|source_mode)|temporal_tick)\b')
 _IGNORE = {
     'INSERT OR IGNORE INTO f04_capacity VALUES (?,?,?)':
         'INSERT INTO f04_capacity VALUES (?,?,?) ON CONFLICT(installation,class) DO NOTHING',
@@ -226,6 +226,12 @@ class _PostgreSQLSession(StateSession):
     def atomic(self):
         """Trusted F02 unit-of-work; all nested mutations use savepoints."""
         return self._store._tx()
+
+    @contextmanager
+    def _native_occurrence_atomic(self):
+        """Internal P1 repository port, shares F02 lock, connection and savepoints."""
+        with self.atomic() as connection:
+            yield connection._db
 
     def get_effect(self, effect_id: str, revision: int | None = None) -> Json:
         # The alias lookup spans several reads. Serialize them with writers so a

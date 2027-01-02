@@ -131,7 +131,13 @@ class ResearchReconciler:
         return {'format':_OCCURRENCE_FORMAT,'scope':self.scope,'stream_id':self.stream,'source':source,'operator_id':operator_id,'origin_policy_digest':origin_policy_digest,'generation_id':p['generation_id'],'collector_config_sha256':p['collector_config_sha256'],'classification':p['classification'],'identity_mode':_OCCURRENCE_MODE}
 
     def _mode(self,db,source):
-        if not isinstance(db,sqlite3.Connection):return None
+        if not isinstance(db,sqlite3.Connection):
+            # P1 bridge owns imported occurrence-mode metadata in PostgreSQL.
+            # Do not let the existing grouped producer reinterpret that stream.
+            _check(db.execute('SELECT 1 FROM k06_source_mode WHERE scope=? AND stream=? AND source=?',
+                              (self.key,self.stream,source)).fetchone() is None,
+                   'feedback.occurrence_mode_backend')
+            return None
         row=db.execute('SELECT body,digest FROM k06_source_mode WHERE scope=? AND stream=? AND source=?',(self.key,self.stream,source)).fetchone()
         if row is None:return None
         p=load_json(row[0]);_check(type(p) is dict and set(p)==_MODE_FIELDS and content_digest(p)==row[1],'feedback.occurrence_mode_integrity')

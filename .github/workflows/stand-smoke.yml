@@ -303,3 +303,48 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/tests -p test_stand_pilot_control_ci.py
           python3 scripts/stand-pilot-control-ci.py
+
+  postgres-occurrence-p1:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17.12-bookworm
+        env:
+          POSTGRES_DB: ares
+          POSTGRES_USER: ares
+          POSTGRES_PASSWORD: disposable-p1-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U ares -d ares"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-p1-ci"
+          cd "$RUNNER_TEMP/ares-p1-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual PostgreSQL occurrence claim, migration, receipt and rollback
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-p1-ci
+        env:
+          ARES_TEST_POSTGRES_DSN: postgresql://ares:disposable-p1-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/ares
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ares-p1-venv"
+          "$RUNNER_TEMP/ares-p1-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema 'psycopg[binary]'
+          PYTHONPATH=src "$RUNNER_TEMP/ares-p1-venv/bin/python" - <<'PY'
+          import sys,unittest
+          suite=unittest.TestLoader().discover('tests',pattern='test_postgres_occurrence_queue.py')
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() and result.testsRun==3 and not result.skipped else 1)
+          PY
