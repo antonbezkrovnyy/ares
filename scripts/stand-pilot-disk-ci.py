@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual Docker V2 disk queue recovery on a fresh synthetic project only."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -20,11 +21,19 @@ pilot_mod=load('stand_pilot','stand-pilot.py')
 fixture=load('stand_pilot_ci','stand-pilot-ci.py')
 
 
-def main():
+def main(argv=None):
+    cli=argparse.ArgumentParser(allow_abbrev=False);cli.add_argument('--public-bind-local-test',action='store_true');a=cli.parse_args(argv)
+    listen='127.0.0.1'
+    if a.public_bind_local_test:
+        if os.getenv('GITHUB_ACTIONS')!='true' or os.getenv('RUNNER_ENVIRONMENT')!='github-hosted':raise RuntimeError('pilot.public_bind_github_hosted_only')
+        listen='192.0.2.37'
+        interfaces=json.loads(subprocess.check_output(['/usr/sbin/ip','-j','address','show'],timeout=10))
+        matches=[(i['ifname'],x.get('scope'),x.get('prefixlen')) for i in interfaces for x in i.get('addr_info',[]) if x.get('family')=='inet' and x.get('local')==listen]
+        if matches!=[('lo','host',32)]:raise RuntimeError('pilot.public_bind_host_scoped_test_address_required')
     with socket.socket() as s:s.bind(('127.0.0.1',8765))
     with socket.socket() as s:
-        s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:u.bind(('127.0.0.1',port))
+        s.bind((listen,0));port=s.getsockname()[1]
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:u.bind((listen,port))
     with tempfile.TemporaryDirectory(prefix='ares-vector-disk-ci-') as td:
         root=Path(td)/'stand'
         def stand(action,*args,**kw):return fixture.execute('sh','scripts/stand.sh',action,str(root),*args,**kw)
@@ -32,11 +41,11 @@ def main():
         installed=False;broker=False
         try:
             stand('init')
-            pilot('configure','--source','synthetic.audit','--listen','127.0.0.1','--port',str(port),
+            pilot('configure','--source','synthetic.audit','--listen',listen,'--port',str(port),
                   '--batch-rows','1','--frame-bytes','4096','--idle-seconds','1','--http-timeout-seconds','60',
                   '--retry-attempts','200','--approve-local-processing','--approve-persistent-raw-buffer',
                   '--vector-disk-bytes','268435488','--disk-headroom-bytes','268435456',
-                  '--vector-shutdown-seconds','10','--docker-stop-seconds','15')
+                  '--vector-shutdown-seconds','10','--docker-stop-seconds','15',*(['--approve-public-vector-ingress'] if a.public_bind_local_test else []))
             pilot('install');installed=True
             stand('start');broker=True
             stand('operator','init','--demo-policy','--source','synthetic.audit','--ttl-seconds','120')
@@ -55,7 +64,7 @@ def main():
             env={k:v for k,v in os.environ.items() if k in {'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}}
             env.update(COMPOSE_PROJECT_NAME=project,ARES_STAND_NATS_PASSWORD=password,ARES_PILOT_VECTOR_IMAGE=image,
                        ARES_PILOT_VECTOR_CONFIG=str(root/'pilot-vector-v2-disk.toml'),ARES_PILOT_SOURCE='synthetic.audit',
-                       ARES_PILOT_LISTEN='127.0.0.1',ARES_PILOT_PORT=str(port),ARES_PILOT_BATCH_ROWS='1',
+                       ARES_PILOT_LISTEN=listen,ARES_PILOT_PORT=str(port),ARES_PILOT_BATCH_ROWS='1',
                        ARES_PILOT_IDLE_SECONDS='1',ARES_PILOT_DISK_BINDING=disk['binding'],
                        ARES_PILOT_DISK_VOLUME=project+'_vector-buffer',ARES_PILOT_VECTOR_DISK_BYTES=str(disk['max_bytes']),
                        ARES_PILOT_DISK_HEADROOM_BYTES=str(disk['headroom_bytes']),
@@ -74,8 +83,8 @@ def main():
             # unrelated deployment is stopped. Source traffic is synthetic only.
             compose('stop','ingress')
             frames=[b'2026-03-10T13:15:00+03:00 user=PRIVATE_SYNTHETIC_PILOT'+str(i).encode()+b' op=read object=doc-12 bytes=2048' for i in range(8)]
-            with socket.create_connection(('127.0.0.1',port),timeout=10) as s:s.sendall(b'\n'.join(frames[:-1])+b'\n')
-            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(frames[-1],('127.0.0.1',port))
+            with socket.create_connection((listen,port),timeout=10) as s:s.sendall(b'\n'.join(frames[:-1])+b'\n')
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(frames[-1],(listen,port))
             end=time.monotonic()+60
             while time.monotonic()<end:
                 m=json.loads(compose('run','--rm','--no-deps','--pull','never','-T','vector-buffer-metrics',capture=True))['observed_metrics']
@@ -106,6 +115,7 @@ def main():
             fixture.wait_v2_lifetime(new,len(frames))
             assert compose('ps','-a','-q','vector',capture=True).decode().strip()==cid
             print('Actual isolated V2 Vector disk queue recovered all synthetic UUID/digests after process death and restart.')
+            if a.public_bind_local_test:print('Actual host-scoped TEST-NET public policy branch TCP and UDP verified; not public Internet reachability.')
         finally:
             if installed:pilot('stop',check=False)
             if broker:stand('stop',check=False)

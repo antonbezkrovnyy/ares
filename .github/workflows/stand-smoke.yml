@@ -197,6 +197,10 @@ jobs:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        binding: [loopback, public-policy]
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -211,7 +215,20 @@ jobs:
       - name: Actual pinned Vector persistent V2 queue crash/restart
         shell: bash
         working-directory: ${{ runner.temp }}/ares-vector-disk-ci
-        run: python3 scripts/stand-pilot-disk-ci.py
+        env:
+          TEST_BINDING: ${{ matrix.binding }}
+        run: |
+          set -euo pipefail
+          if [ "$TEST_BINDING" = public-policy ]; then
+            test "$GITHUB_ACTIONS" = true
+            test "$RUNNER_ENVIRONMENT" = github-hosted
+            addr=192.0.2.37/32
+            sudo ip address add "$addr" scope host dev lo
+            trap 'sudo ip address del "$addr" dev lo' EXIT
+            python3 scripts/stand-pilot-disk-ci.py --public-bind-local-test
+          else
+            python3 scripts/stand-pilot-disk-ci.py
+          fi
 
   k01-supervisor:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
