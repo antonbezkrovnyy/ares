@@ -88,7 +88,7 @@ def _runtime(db,scope,source,now):
         SELECT count(*) current_count,count(delivered.observation) confirmed FROM current LEFT JOIN delivered
         ON delivered.observation=current.observation AND delivered.revision=current.revision""",q+q)
     oldest=_count(db,"SELECT min(json_extract(manifest,'$.created_at')) FROM outputs WHERE scope=? AND source=? AND status='pending'",q)
-    return {"accepted_observations":row["accepted"],"accepted_duplicate_deliveries":row["duplicates"],
+    result = {"accepted_observations":row["accepted"],"accepted_duplicate_deliveries":row["duplicates"],
         "accepted_deliveries":row["accepted"]+row["duplicates"],"refused_deliveries":None,
         "first_received_age_seconds":_age(now,row["first_received"]),"last_received_age_seconds":_age(now,row["last_received"]),
         "latest_outcomes":outcomes,"availability":availability,"attempt_outcomes":attempts,"attempts":timing["attempts"],
@@ -102,6 +102,13 @@ def _runtime(db,scope,source,now):
                    "oldest_processable_age_seconds":_age(now,row["oldest_processable"])},
         "export":{"operations":ops,"oldest_pending_age_seconds":_age(now,oldest),"current_interpretations":output["current_count"],
                   "confirmed_current_interpretations":output["confirmed"],"unconfirmed_current_interpretations":output["current_count"]-output["confirmed"]}}
+    if _table(db,"retirement_policy"):
+        from .runtime_retention import status
+        r=status(db,scope,source)
+        if r is not None:
+            result['retirement']={**r,'accepted_lifetime':result['accepted_observations']+r['retired_complete'],
+                'duplicate_deliveries_lifetime':result['accepted_duplicate_deliveries']+r['retired_duplicate_deliveries']}
+    return result
 
 def _feedback(runtime,state,sb,key,source):
     if not (_table(runtime,"research_failures") and _table(runtime,"research_stream") and
@@ -298,6 +305,8 @@ def prometheus(report):
     r,c,f,m,s,b=(report[k] for k in ("runtime","control","feedback","model_accounting","scheduler","bundle"))
     plain("observed_unixtime_seconds",report["observed_at_epoch"])
     numbers("runtime_",r,("accepted_observations","accepted_duplicate_deliveries","accepted_deliveries","attempts","replay_attempts","refused_deliveries","last_received_age_seconds","last_completed_age_seconds"))
+    if "retirement" in r:
+        numbers("runtime_retirement_",r["retirement"],("tombstones","tombstones_installation","tombstone_limit","tombstones_remaining","retired_complete","retired_duplicate_deliveries","accepted_lifetime","duplicate_deliveries_lifetime"))
     buckets("runtime_observations",r["latest_outcomes"],_OUTCOMES,"outcome");buckets("runtime_attempts_by_outcome",r["attempt_outcomes"],_OUTCOMES,"outcome")
     buckets("runtime_input_availability",r["availability"],_AVAIL,"availability")
     numbers("runtime_buffer_",r["buffer"],("physically_retained_count","physically_retained_bytes","expired_unswept_count","expired_unswept_bytes","recoverable_by_retention_count","recoverable_by_retention_bytes","oldest_recoverable_age_seconds"))

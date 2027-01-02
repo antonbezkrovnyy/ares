@@ -19,6 +19,7 @@ import time
 from typing import Callable
 from uuid import uuid4
 
+from . import runtime_retention as retention
 from .contracts import canonical_json, load_json, validate_id, validate_scope
 from .contracts_schema import MAX_INT
 from .domains.rules import token, version
@@ -325,6 +326,7 @@ class RuntimeFlow:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(_SCHEMA)
+        self.db.executescript(retention.SCHEMA)
         _provision_feedback(self.db)
 
     def close(self):
@@ -425,6 +427,12 @@ class RuntimeFlow:
                     raise FlowError("delivery_identity_conflict")
                 self.db.execute("UPDATE obs SET duplicates=duplicates+1 WHERE id=?", (row["id"],))
                 return {"ack": True, "duplicate": True, **self._describe(row["id"])}
+            try:
+                retired=retention.lookup_retired(self.db,sb,source,upload_id,position,digest)
+            except ValueError as exc:
+                raise FlowError('delivery_identity_conflict' if str(exc)=='delivery_identity_conflict' else 'retirement.receipt_integrity') from None
+            if retired is not None:
+                return {'ack':True,'duplicate':True,**retired}
             # Count durable accepted observations separately from retained RAW.
             # Duplicate readback above still works at capacity. No fake ACK.
             if self.policy.max_observations is not None and self.db.execute(
@@ -534,6 +542,9 @@ class RuntimeFlow:
         row = self.db.execute("SELECT * FROM obs WHERE id=? AND scope=?", (
             observation_id, canonical_json(validate_scope(scope)))).fetchone()
         if row is None:
+            if self.db.execute("SELECT 1 FROM retired_delivery WHERE scope=? AND observation=?",
+                               (canonical_json(validate_scope(scope)),observation_id)).fetchone():
+                raise FlowError("observation_retired")
             raise FlowError("observation_not_found")
         return row
 
@@ -755,7 +766,7 @@ class RuntimeFlow:
             outputs = self.db.execute("SELECT refs,status FROM outputs WHERE scope=? AND source=?", (sb, source)).fetchall()
             delivered = {tuple(ref) for o in outputs if o["status"] == "confirmed" for ref in load_json(o["refs"])}
             current_refs = {(r["id"], r["current_revision"]) for r in self._current(sb, source)}
-            return {"accepted": len(rows), "duplicate_deliveries": sum(r["duplicates"] for r in rows),
+            result = {"accepted": len(rows), "duplicate_deliveries": sum(r["duplicates"] for r in rows),
                     "outcomes": outcomes, "availability": availability, "unavailable_input_intervals": losses,
                     "retained_count": sum(r["raw"] is not None for r in rows),
                     "retained_bytes": sum(r["size"] for r in rows if r["raw"] is not None),
@@ -763,6 +774,11 @@ class RuntimeFlow:
                     "confirmed_current": len(current_refs & delivered),
                     "output_operations": {s: sum(o["status"] == s for o in outputs)
                                           for s in ("pending", "failed", "confirmed")}}
+            r=retention.status(self.db,sb,source)
+            if r is not None:
+                result['retirement']={**r,'accepted_lifetime':result['accepted']+r['retired_complete'],
+                    'duplicate_deliveries_lifetime':result['duplicate_deliveries']+r['retired_duplicate_deliveries']}
+            return result
 
     def research_candidates(self, scope, source, *, limit=None):
         """Bounded, exact-content candidate signals, not LLM tasks or publication.

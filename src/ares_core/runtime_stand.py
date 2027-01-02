@@ -30,6 +30,7 @@ from .state import SQLiteStateStore
 from .temporal_adapter import ActivityBackend, Binding, workflow_id
 
 FORMAT = "ares.local.stand/1.0.0"
+RETIREMENT_FORMAT = "ares.local.stand/2.0.0"
 CHANNEL = "stand-control"
 CONFIG = "stand.json"
 _FILES=("bundles.db","runtime.db","state.db",".operator.lock")
@@ -114,7 +115,7 @@ def _policy(p):
 
 
 def _decode_config(value):
-    _need(type(value) is dict and set(value)=={"format","scope","source","operator_id","policy","runtime_sha256"} and value["format"]==FORMAT,
+    _need(type(value) is dict and set(value)=={"format","scope","source","operator_id","policy","runtime_sha256"} and value["format"] in {FORMAT,RETIREMENT_FORMAT},
           "stand.config_invalid")
     scope=validate_scope(value["scope"]); operator=validate_id(value["operator_id"])
     _need(token(value["source"]), "stand.source_invalid")
@@ -294,7 +295,9 @@ class RuntimeStand:
         self._lock_fd=_lock(self.root)
         self._stack=ExitStack()
         try:
-            self.scope,self.source,self.operator_id,self.policy,self.runtime_sha256=_decode_config(_read_json(self.root/CONFIG,32*1024,private=True))
+            config=_read_json(self.root/CONFIG,32*1024,private=True)
+            self.scope,self.source,self.operator_id,self.policy,self.runtime_sha256=_decode_config(config)
+            self.format=config['format']
             for name in _FILES[:-1]:
                 os.close(_owned_file(self.root/name))
                 for suffix in ("-wal","-shm","-journal"):
@@ -350,7 +353,7 @@ class RuntimeStand:
     def status(self):
         # F07 report performs a legitimate TTL sweep. No model, network, task
         # creation or bundle activation here.
-        return {"format":FORMAT,"scope":self.scope,"source":self.source,"operator_id":self.operator_id,
+        return {"format":self.format,"scope":self.scope,"source":self.source,"operator_id":self.operator_id,
                 "active":self.active_pin(),"runtime_sha256":self.runtime_sha256,"capacity":asdict(self.policy),
                 "runtime":self.flow.report(self.scope,self.source),
                 "pending_control_events_at_most_1000":len(self.session.list_wire_outbox(limit=1000)),
