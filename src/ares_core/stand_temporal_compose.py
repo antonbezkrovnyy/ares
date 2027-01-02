@@ -10,7 +10,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError,RPCStatusCode
 from .contracts import canonical_json,load_json
 from .nats_transport import DeliveryPolicy
-from .stand_control import PollLimits,run_control,status
+from .stand_control import PollLimits,run_control,status,StandControlPollError
 from .stand_control_backend import ControlLimits
 from .stand_supervisor_compose import ROOT,prepare_environment,bind
 from .runtime_stand import StandError
@@ -136,6 +136,7 @@ def main(argv=None):
                 result={'control':local,'temporal':ns,'provider_mode':'local_provider_unconfigured'}
             else:raise TemporalComposeError('stand_temporal_compose.command')
         print(canonical_json(result).decode(),flush=True);return 0
+    except StandControlPollError as e:print(canonical_json({'error':'stand_temporal_compose.failed_closed','phase':e.phase,'error_class':e.error_class}).decode(),flush=True);return 1
     except StandError as e:print(canonical_json({'error':'stand.busy' if str(e)=='stand.busy' else 'stand_temporal_compose.failed_closed'}).decode(),flush=True);return 1
     except TemporalComposeError as e:print(canonical_json({'error':str(e)}).decode(),flush=True);return 1
     except Exception:print('{"error":"stand_temporal_compose.failed_closed"}',flush=True);return 1

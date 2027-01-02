@@ -25,7 +25,7 @@ services:
     networks: [live-provider-egress]
     restart: unless-stopped
     stop_grace_period: 3660s
-    logging: {driver: none}
+    logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
 networks:
   live-provider-egress:
     driver: bridge

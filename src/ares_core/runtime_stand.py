@@ -64,19 +64,36 @@ def _private_dir(path):
     return path
 
 
-def _owned_file(path, *, create=False, writable=True):
+def _owned_file(path, *, create=False, writable=True, transient_sidecar=False):
     flags=(os.O_RDWR if writable else os.O_RDONLY)|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0)
     if create:
         flags|=os.O_CREAT|os.O_EXCL
     fd=os.open(path,flags,0o600)
     try:
         st=os.fstat(fd)
-        _need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_uid==os.getuid() and not st.st_mode&0o077,
+        # SQLite may unlink a WAL/SHM/journal after we open its descriptor.
+        # Only an explicitly optional sidecar can vanish; ordinary files still
+        # require exactly one link and all other privacy checks remain strict.
+        linked=st.st_nlink==1 or (transient_sidecar and st.st_nlink==0)
+        _need(stat.S_ISREG(st.st_mode) and linked and st.st_uid==os.getuid() and not st.st_mode&0o077,
               "stand.private_file_required")
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+def _check_db_files(root):
+    for name in _FILES[:-1]:
+        os.close(_owned_file(root/name))
+        for suffix in ("-wal","-shm","-journal"):
+            # Ingress and detached workers connect without the owner lock.
+            # A concurrent legitimate last SQLite close can unlink a sidecar
+            # at any instant. Absence isn't corruption; an unsafe existing
+            # object (including symlink, hardlink or non-private mode) is.
+            try:fd=_owned_file(root/(name+suffix),transient_sidecar=True)
+            except FileNotFoundError:continue
+            os.close(fd)
 
 
 def _read_json(path, max_bytes=2*1024*1024, *, private=False):
@@ -323,12 +340,7 @@ class RuntimeStand:
             self.format=config['format']
             self.stream_mode=config.get('runtime_stream')
             self.stream_pool=None
-            for name in _FILES[:-1]:
-                os.close(_owned_file(self.root/name))
-                for suffix in ("-wal","-shm","-journal"):
-                    path=self.root/(name+suffix)
-                    if path.exists() or path.is_symlink():
-                        os.close(_owned_file(path))
+            _check_db_files(self.root)
             events=_private_dir(self.root/"events")
             binary=discover_runtime(runtime_binary)
             _need(binary is not None and binary.is_file() and os.access(binary,os.X_OK),"stand.rust_required")
@@ -351,8 +363,9 @@ class RuntimeStand:
             self.reconciler=ResearchReconciler(self.session,self.flow)
             with self.session.atomic() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS stand_native_admissions(scope TEXT,source TEXT,bundle TEXT,proof TEXT NOT NULL,PRIMARY KEY(scope,source,bundle))")
-        except BaseException:
+        except BaseException as exc:
             self.close()
+            if sqlite_busy(exc):raise StandError("stand.busy") from None
             raise
 
     def close(self):

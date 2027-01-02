@@ -10,11 +10,26 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 from .contracts import canonical_json,content_digest,load_json
 from .runtime_stand import RuntimeStand,StandError,_publish_local,_private_dir
+from .runtime_flow import sqlite_busy
 from .nats_transport import DeliveryPolicy,TransportError
 from .stand_worker import _daemon_lock,_identity
 from .stand_learning_supervisor import LearningSupervisor
 from .stand_control_backend import ControlLimits,supervisor_task_queue,supervisor_workflow_id
 class StandControlError(ValueError):pass
+
+class StandControlPollError(StandControlError):
+    """Fixed stage and error category; never serialize exception arguments."""
+    _STAGES=frozenset({'open','identity','bind','recover_initial','collect','broker','supervisor','journal','close'})
+    _CLASSES=frozenset({'FileNotFoundError','PermissionError','OSError','OperationalError','DatabaseError',
+                       'IntegrityError','StandError','FlowError','FlowBusy','StreamProtocolFault','ReconcileError',
+                       'SupervisorComposeError','ComposeKnowledgeError','KnowledgeBackendError','WorkerError',
+                       'LearningError','BundleError','TransportError','StateError','ContractError','ValueError',
+                       'TypeError','KeyError','AttributeError','RuntimeError','TimeoutError'})
+    def __init__(self,phase,error):
+        super().__init__('stand_control.poll_failed')
+        self.phase=phase if phase in self._STAGES else 'unknown'
+        name=type(error).__name__
+        self.error_class=name if name in self._CLASSES else 'OtherError'
 
 def need(ok,reason):
     if not ok:raise StandControlError('stand_control.'+reason)
@@ -36,25 +51,39 @@ def _journal(stand,identity,record):
         key=(stand.session.scope_key,identity['source'],identity['operator_id'])
         db.execute('INSERT INTO stand_control_observation VALUES(?,?,?,?,?) ON CONFLICT(scope,source,operator_id) DO UPDATE SET body=excluded.body,body_digest=excluded.body_digest',(*key,_json(record),content_digest(record)))
 def _poll(root,runtime,identity,limits,broker_url,broker_policy,record,verify_context):
-    with RuntimeStand.open(root,runtime_binary=runtime) as stand:
-        need(all(getattr(stand,k)==v for k,v in identity.items()),'identity_changed')
-        if verify_context is not None:verify_context(stand)
-        n=stand.recover_initial(limit=limits.collect_limit);rows=stand.collect(limit=limits.collect_limit)
-        broker={'status':'disabled'}
-        if broker_policy is not None:
-            try:
-                report=asyncio.run(_publish_local(stand,broker_url,limits.publish_limit,broker_policy))
-                broker={'status':'polled','published':report['published'],'failed':report['failed'],'failure_reason':report['failure_reason']}
-            except (StandError,TransportError,ImportError):broker={'status':'unavailable'}
-        st=_project(LearningSupervisor(stand).status())
-        record={**record,'recorded_polls':record['recorded_polls']+1,'recorded_recovered_initial':record['recorded_recovered_initial']+n,'recorded_collected':record['recorded_collected']+len(rows),'recorded_published':record['recorded_published']+broker.get('published',0),'recorded_publish_failures':record['recorded_publish_failures']+broker.get('failed',0),'supervisor':st,'broker':broker}
-        _journal(stand,identity,record);return record
+    phase='open'
+    try:
+        with RuntimeStand.open(root,runtime_binary=runtime) as stand:
+            phase='identity';need(all(getattr(stand,k)==v for k,v in identity.items()),'identity_changed')
+            phase='bind'
+            if verify_context is not None:verify_context(stand)
+            phase='recover_initial';n=stand.recover_initial(limit=limits.collect_limit)
+            phase='collect';rows=stand.collect(limit=limits.collect_limit)
+            phase='broker';broker={'status':'disabled'}
+            if broker_policy is not None:
+                try:
+                    report=asyncio.run(_publish_local(stand,broker_url,limits.publish_limit,broker_policy))
+                    broker={'status':'polled','published':report['published'],'failed':report['failed'],'failure_reason':report['failure_reason']}
+                except (StandError,TransportError,ImportError):broker={'status':'unavailable'}
+            phase='supervisor';st=_project(LearningSupervisor(stand).status())
+            record={**record,'recorded_polls':record['recorded_polls']+1,'recorded_recovered_initial':record['recorded_recovered_initial']+n,'recorded_collected':record['recorded_collected']+len(rows),'recorded_published':record['recorded_published']+broker.get('published',0),'recorded_publish_failures':record['recorded_publish_failures']+broker.get('failed',0),'supervisor':st,'broker':broker}
+            phase='journal';_journal(stand,identity,record)
+            phase='close'
+            return record
+    except Exception as exc:
+        # Only the exact SQLite BUSY/LOCKED codes and existing owner-lock busy
+        # are retryable. Missing primary files, integrity, unsafe mounts and
+        # protocol faults remain failures. No provider authority is introduced.
+        if sqlite_busy(exc) or (isinstance(exc,StandError) and str(exc)=='stand.busy'):
+            raise StandError('stand.busy') from None
+        raise StandControlPollError(phase,exc) from None
+
 def _record_exit(root,runtime,identity,record):
     try:
         with RuntimeStand.open(root,runtime_binary=runtime) as stand:
             need(all(getattr(stand,k)==v for k,v in identity.items()),'identity_changed');_journal(stand,identity,record)
-    except StandError as e:
-        if str(e)!='stand.busy':raise
+    except Exception as e:
+        if not (sqlite_busy(e) or isinstance(e,StandError) and str(e)=='stand.busy'):raise
 
 def status(root,*,runtime_binary=None):
     with RuntimeStand.open(root,runtime_binary=runtime_binary) as stand:

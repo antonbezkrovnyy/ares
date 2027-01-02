@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlsplit
@@ -46,7 +47,7 @@ def request(port, path="/api/snapshot", token=None, headers=None, method="GET"):
 
 def hashes(root):
     return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(root.rglob("*")) if p.is_file()}
+            for p in sorted(root.rglob("*")) if p.is_file() and not p.name.endswith(("-wal","-shm"))}
 
 
 @contextmanager
@@ -195,7 +196,7 @@ class DashboardTests(unittest.TestCase):
             before=hashes(self.root)
             s,_,data=request(port,token=token)
             self.assertEqual(s,503);self.assertEqual(json.loads(data)["reason"],"uncheckpointed_state")
-            self.assertEqual(hashes(self.root),before);wal.unlink()
+            self.assertEqual(hashes(self.root),before);self.assertEqual(wal.read_bytes(),b"uncertain");wal.unlink()
             config=self.root/CONFIG
             original=config.read_bytes();changed=json.loads(original);changed["scope"]["tenant_id"]=uid()
             config.write_bytes(canonical_json(changed))
@@ -205,6 +206,52 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn(changed["scope"]["tenant_id"].encode(),data)
             finally:config.write_bytes(original)
             self.assertEqual(request(port,token=token)[0],200)
+
+    def test_dashboard_live_wal_under_ingress_and_detached_state_writes(self):
+        # Actual F07 Rust intake + F02 writers without the owner lock. The
+        # observation service must keep showing committed metadata, not zeros
+        # or a guessed common snapshot across independent DBs.
+        from ares_core.stand_observation_anchor import anchor,check
+        from ares_core.state import SQLiteStateStore
+        from test_stand_ingress import running,http,row,wire
+        marker="PRIVATE_WAL_STREAM_SENTINEL"
+        with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+            operator=stand.operator_id
+        with anchor(self.root),running(self.root) as (ingress,_),server(self.root,self.binary) as (_,port,token):
+            check(self.root)
+            code,_,body=request(port,token=token);self.assertEqual(code,200)
+            initial=json.loads(body)["snapshot"]["runtime"]["accepted_observations"]
+            errors=[]
+            def producer():
+                try:
+                    with SQLiteStateStore(self.root/"state.db",existing=True) as db:
+                        session=db.session(self.scope,operator)
+                        due=time.monotonic()
+                        for i in range(20):
+                            raw=(baseline_record(user=marker) if i%2 else "unknown "+marker).encode()
+                            code,_=http(ingress,wire([row(raw)]));assert code==200
+                            session.create_task(uid(),owner_domain="parser",kind="research_parser",operation_id=uid())
+                            due+=.1;time.sleep(max(0,due-time.monotonic()))
+                except BaseException as e:errors.append(type(e).__name__)
+            t=Thread(target=producer);t.start();last=initial;reads=0
+            try:
+                deadline=time.monotonic()+15
+                while t.is_alive() and time.monotonic()<deadline:
+                    code,_,body=request(port,token=token)
+                    self.assertEqual(code,200)
+                    self.assertNotIn(marker.encode(),body)
+                    report=json.loads(body)["snapshot"]
+                    self.assertEqual(report["consistency"],"per_database_read_transaction_not_cross_database_atomic")
+                    count=report["runtime"]["accepted_observations"]
+                    self.assertGreaterEqual(count,last);last=count;reads+=1
+                    time.sleep(.05)
+            finally:t.join(20)
+            self.assertFalse(t.is_alive());self.assertEqual(errors,[]);self.assertGreater(reads,0)
+            code,_,body=request(port,token=token);self.assertEqual(code,200)
+            self.assertEqual(json.loads(body)["snapshot"]["runtime"]["accepted_observations"],initial+20)
+            self.assertNotIn(marker.encode(),body)
+            for db in ("runtime.db","state.db"):
+                for suffix in ("-wal","-shm"):self.assertTrue((self.root/(db+suffix)).is_file())
 
     def test_private_root_readonly_lock_and_actual_cli(self):
         alias=self.root.parent/"symlink";alias.symlink_to(self.root)

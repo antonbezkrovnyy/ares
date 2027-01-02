@@ -3,11 +3,12 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-import fcntl,os,re,signal,sys,time
+import fcntl,os,re,signal,sqlite3,sys,time
 from threading import Event
 from uuid import uuid4
 from .contracts import canonical_json,content_digest,digest_bytes,load_json,MAX_INT,MAX_WIRE_BYTES
 from .runtime_stand import RuntimeStand,StandError,_owned_file,_private_dir
+from .runtime_flow import sqlite_busy
 from . import runtime_live_origin as origin
 from .live_raw_contract import CATEGORY
 from .provider_egress_gate import FORMAT as EGRESS
@@ -24,6 +25,24 @@ from .stand_learning import need,now
 FORMAT='ares.local.live-service/1'
 CONFIG='live-service.json'
 SECRET='live-provider-keys'
+
+OPS_FORMAT='ares.live-parser.ops/1'
+OPS_PHASES=('startup','open','candidate_read','publish','future_readback','queue_scan','prepare','idle')
+OPS_ERRORS=('sqlite_busy','sqlite_operational','private_file','private_directory','invalid_config','lock_busy','filesystem','failed_closed')
+OPS_FIELDS={'ready':('parallel',),'heartbeat':('active_futures','publication_failures','worker_failures','prepare_failures','busy_polls'),'failed_closed':('phase','category'),'stopped':()}
+def _failure_category(exc):
+    if sqlite_busy(exc):return 'sqlite_busy'
+    if isinstance(exc,sqlite3.OperationalError):return 'sqlite_operational'
+    if isinstance(exc,StandError):
+        return {'stand.private_file_required':'private_file','stand.private_directory_required':'private_directory','stand.config_invalid':'invalid_config','stand.busy':'lock_busy'}.get(str(exc),'failed_closed')
+    if isinstance(exc,OSError):return 'filesystem'
+    return 'failed_closed'
+def _event(event,**fields):
+    need(event in OPS_FIELDS and set(fields)==set(OPS_FIELDS[event]),'live_service_log_shape')
+    for k,v in fields.items():
+        need(v in OPS_PHASES if k=='phase' else v in OPS_ERRORS if k=='category' else type(v) is int and 0<=v<=MAX_INT,'live_service_log_value')
+    print(canonical_json({'format':OPS_FORMAT,'event':event,'at_epoch':now(),**fields}).decode(),flush=True)
+def _busy(exc):return isinstance(exc,StandError) and str(exc)=='stand.busy' or sqlite_busy(exc)
 def wire(doc):
     b=canonical_json(doc);return b,digest_bytes(b)
 def write_once(path,data):
@@ -75,24 +94,32 @@ def _lock(root):
     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);return fd
     except Exception:os.close(fd);raise
 def run(root,runtime,*,stop,authorize):
-    need(authorize is True,'live_service_approval')
-    from .stand_live_raw_runner import LiveRawCandidateRunner,execute_prepared
-    from .stand_live_provisional import ProvisionalPublisher
-    fd=_lock(root)
+    fd=None;phase='startup';busy_polls=0;last=0.0
+    publication_failures=worker_failures=prepare_failures=0
     try:
+        need(authorize is True,'live_service_approval')
+        from .stand_live_raw_runner import LiveRawCandidateRunner,execute_prepared
+        from .stand_live_provisional import ProvisionalPublisher
+        fd=_lock(root)
         while not stop.is_set():
             try:
                 with RuntimeStand.open(root,runtime_binary=runtime) as s:cfg=read_config(s);_key(s.root/SECRET,cfg['secret_version'],4096)
                 break
-            except StandError as e:
-                if str(e)!='stand.busy':raise
+            except (StandError,sqlite3.OperationalError) as e:
+                if not _busy(e):raise
+                busy_polls+=1
+                if time.monotonic()-last>=30:
+                    _event('heartbeat',active_futures=0,publication_failures=publication_failures,worker_failures=worker_failures,prepare_failures=prepare_failures,busy_polls=busy_polls);last=time.monotonic()
                 stop.wait(.2)
-        else:return
+        else:_event('stopped');return
+        _event('ready',parallel=cfg['parallel'])
         futures={}
         with ThreadPoolExecutor(max_workers=cfg['parallel']) as pool:
             while not stop.is_set():
+                phase='open'
                 try:
                     with RuntimeStand.open(root,runtime_binary=runtime) as s:
+                        phase='candidate_read'
                         runner=LiveRawCandidateRunner(s);q=runner.queue;publisher=ProvisionalPublisher(s)
                         with s.session.atomic() as db:
                             rows=db.execute("SELECT c.observation,c.attempt FROM stand_live_raw_candidate c LEFT JOIN stand_live_provisional p ON p.scope=c.scope AND p.stream=c.stream AND p.source=c.source AND p.operator_id=c.operator_id AND p.observation=c.observation AND p.attempt=c.attempt WHERE c.scope=? AND c.stream=? AND c.source=? AND c.operator_id=? AND (json_extract(c.receipt,'$.state')='prepared' OR (json_extract(c.receipt,'$.state')='staged' AND (p.body IS NULL OR (json_extract(p.body,'$.state')='provisional_published' AND json_extract(p.body,'$.pin.overlay_id')=?))))",(*runner.key,publisher.rounds.active_parser_pin()['overlay_id'])).fetchall()
@@ -101,21 +128,24 @@ def run(root,runtime,*,stop,authorize):
                             k=(r['observation_id'],r['attempt'])
                             if k in futures:continue
                             if r['state']=='staged':
+                                phase='publish'
                                 try:publisher.publish(*k,authorize=True)
                                 except Exception:
                                     # Retry local publication only; never repeat an external call.
                                     # Candidate and proof remain queryable. No output asserted.
-                                    pass
+                                    publication_failures+=1
                             elif r['state']=='prepared' and len(futures)<cfg['parallel']:
                                 with s.session.atomic() as db:claim=q._job(db,*k)
                                 if claim and claim['state']=='claimed':
                                     futures[k]=pool.submit(execute_prepared,root,runtime,claim,r['budget'],root/SECRET,r['previous_pin'],authorize=True)
                             # A started receipt without our own running future is
                             # uncertain; never redispatch or assume termination.
+                        phase='future_readback'
                         for k,fut in list(futures.items()):
                             if not fut.done():continue
                             try:fut.result()
                             except Exception:
+                                worker_failures+=1
                                 # This process has observed its own worker finish.
                                 # Preserve uncertain F04 calls rather than retry.
                                 with s.session.atomic() as db:
@@ -123,24 +153,35 @@ def run(root,runtime,*,stop,authorize):
                                 if candidate and candidate[0]['state']=='started' and job and job['state']=='claimed':
                                     runner.mark_detached_lost(job,candidate[0]['task_id'],worker_terminated=True,authorize=True)
                             del futures[k]
+                        phase='queue_scan'
                         if q.status()['enabled']:
                             q.raw.tick(limit=min(128,s.policy.max_batch));q.scan(limit=min(128,s.policy.max_batch))
                             while len(futures)<cfg['parallel']:
                                 claim=q.claim(authorize=True)
                                 if claim is None:break
+                                phase='prepare'
                                 try:
                                     prepared=runner.prepare(claim,cfg['budget'],authorize=True)['receipt']
                                     if prepared['state']=='prepared':
                                         k=(claim['observation_id'],claim['attempt']);futures[k]=pool.submit(execute_prepared,root,runtime,claim,cfg['budget'],root/SECRET,prepared['previous_pin'],authorize=True)
                                     else:break
                                 except Exception:
+                                    prepare_failures+=1
                                     with s.session.atomic() as db:job=q._job(db,claim['observation_id'],claim['attempt'])
                                     if job==claim:q.close_claim(claim['observation_id'],claim['attempt'],claim['claim_id'],claim['revision'],state='needs_reconcile',authorize=True)
                                     break
-                except StandError as e:
-                    if str(e)!='stand.busy':raise
+                except (StandError,sqlite3.OperationalError) as e:
+                    if not _busy(e):raise
+                    busy_polls+=1
+                phase='idle'
+                if time.monotonic()-last>=30:
+                    _event('heartbeat',active_futures=len(futures),publication_failures=publication_failures,worker_failures=worker_failures,prepare_failures=prepare_failures,busy_polls=busy_polls);last=time.monotonic()
                 stop.wait(cfg['poll_seconds'])
-    finally:os.close(fd)
+        _event('stopped')
+    except Exception as exc:
+        _event('failed_closed',phase=phase,category=_failure_category(exc));raise
+    finally:
+        if fd is not None:os.close(fd)
 def main(argv=None):
     cli=argparse.ArgumentParser(allow_abbrev=False);cli.add_argument('--root',required=True,type=Path);cli.add_argument('--runtime',type=Path)
     sub=cli.add_subparsers(dest='command',required=True)
@@ -161,6 +202,7 @@ def main(argv=None):
             print(canonical_json(result).decode(),flush=True)
         return 0
     except Exception as exc:
+        if a.command=='run':return 1  # run emitted only a closed structured diagnostic.
         # Closed stable reasons only; never raw, provider body or key.
         code=str(exc)
         safe=code if re.fullmatch(r'(?:learning[.]live_service_[a-z_]+|egress[.][a-z_]+|feedback[.][a-z_]+|live_raw[.][a-z_]+|live_parser_queue[.][a-z_]+|stand[.][a-z_]+|learning[.]family_parser_[a-z_]+)',code) else 'live_service.failed_closed'

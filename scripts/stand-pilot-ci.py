@@ -112,6 +112,18 @@ def main(argv=None):
                 pilot('activate-horizon','--delivery-horizon-seconds','8','--clock-skew-seconds','1','--min-completed-age-seconds','1','--max-tombstones','4','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
             diagnostics = ['--ci-synthetic-startup-diagnostics'] if os.getenv('GITHUB_ACTIONS') == 'true' else []
             pilot('start', *diagnostics)
+            # Verify real container mount boundary and the independent SQLite
+            # sidecar keeper before exercising the authenticated HTTP entry.
+            project=(Path(d)/'stand.env').read_text().splitlines()[0].split('=',1)[1]
+            for service,writable in (('dashboard',False),('snapshot-anchor',True)):
+                ids=execute('docker','ps','--filter','label=com.docker.compose.project='+project,'--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}',capture=True).decode().split()
+                if len(ids)!=1:raise RuntimeError('pilot.snapshot_service_missing')
+                mounts=json.loads(execute('docker','inspect',ids[0],'--format','{{json .Mounts}}',capture=True))
+                target=[m for m in mounts if m.get('Destination')=='/var/lib/ares']
+                if len(target)!=1 or target[0].get('RW') is not writable:raise RuntimeError('pilot.snapshot_mount_boundary')
+                if service=='snapshot-anchor':
+                    health=execute('docker','inspect',ids[0],'--format','{{.State.Health.Status}}',capture=True).strip()
+                    if health!=b'healthy':raise RuntimeError('pilot.snapshot_anchor_unhealthy')
             token = pilot('url', capture=True).decode().strip().split('#', 1)[1]
             if dashboard()[0] != 403:
                 raise RuntimeError('pilot.dashboard_unauthorized')

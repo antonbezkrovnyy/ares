@@ -23,21 +23,21 @@ class ObservationTests(unittest.TestCase):
             root=Path(work)/"stand"
             with RuntimeStand.create(root,SOURCE,demo_profile=True):
                 with self.assertRaisesRegex(StandError,"stand.busy"):snapshot(root)
-            before=hashes(root);files={p.name for p in root.iterdir()};r=snapshot(root)
+            before=hashes(root);files={p.name for p in root.iterdir() if not p.name.endswith(("-wal","-shm"))};r=snapshot(root)
             self.assertEqual(r["runtime"]["accepted_observations"],0);self.assertIsNone(r["runtime"]["refused_deliveries"])
             self.assertFalse(r["model_accounting"]["available"]);self.assertEqual(r["bundle"]["readiness"],"no_active_bundle")
             cmd=[sys.executable,"-m","ares_core.runtime_stand","--root",str(root),"observe","--format","prometheus"]
             text=subprocess.run(cmd,check=True,capture_output=True,text=True).stdout
             self.assertIn("ares_runtime_accepted_observations 0",text);self.assertIn("ares_model_accounting_available 0",text)
             self.assertNotIn("ares_model_actual_input_tokens ",text);self.assertEqual(hashes(root),before)
-            self.assertEqual({p.name for p in root.iterdir()},files)
+            self.assertEqual({p.name for p in root.iterdir() if not p.name.endswith(("-wal","-shm"))},files)
             db=sqlite3.connect(root/"runtime.db")
             try:
                 db.execute("PRAGMA journal_mode=WAL");db.execute("CREATE TABLE fault_fixture(x)");db.execute("INSERT INTO fault_fixture VALUES(1)");db.commit()
                 self.assertGreater((root/"runtime.db-wal").stat().st_size,0)
-                bytes_before={p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
-                with self.assertRaisesRegex(ObservationError,"observe.uncheckpointed_state"):snapshot(root)
-                self.assertEqual({p.name:p.read_bytes() for p in root.iterdir() if p.is_file()},bytes_before)
+                bytes_before={p.name:p.read_bytes() for p in root.iterdir() if p.is_file() and not p.name.endswith("-shm")}
+                observed=snapshot(root);self.assertEqual(observed["runtime"]["accepted_observations"],0)
+                self.assertEqual({p.name:p.read_bytes() for p in root.iterdir() if p.is_file() and not p.name.endswith("-shm")},bytes_before)
             finally:db.close()
     def test_actual_native_scope_buffer_feedback_export(self):
         with TemporaryDirectory() as work:

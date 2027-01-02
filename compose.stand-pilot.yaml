@@ -60,6 +60,26 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     logging: {driver: none}
+  snapshot-anchor:
+    profiles: [pilot]
+    image: "${COMPOSE_PROJECT_NAME:?Verified stand project}-operator"
+    entrypoint: [python, -m, ares_core.stand_observation_anchor, --root, /var/lib/ares]
+    environment: *no-proxy
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    network_mode: none
+    # SQLite must own its WAL/index sidecars. Dashboard itself stays :ro.
+    volumes: [runtime-state:/var/lib/ares]
+    healthcheck:
+      test: [CMD, python, -m, ares_core.stand_observation_anchor, --root, /var/lib/ares, --check]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: {driver: none}
   dashboard:
     profiles: [pilot]
     image: "${COMPOSE_PROJECT_NAME:?Verified stand project}-operator"

@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 TAG = 'timberio/vector:0.64.0-debian'
 DIGEST = re.compile(r'timberio/vector@sha256:[a-f0-9]{64}\Z')
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}\Z')
-SERVICES = ('nats', 'dashboard', 'ingress', 'worker', 'vector')
+SERVICES = ('nats', 'snapshot-anchor', 'dashboard', 'ingress', 'worker', 'vector')
 LIVE_ACTIONS={'live-origin-info','approve-live-origin','revoke-live-origin','approve-live-family','live-family-status','live-family-tick','revoke-live-family'}
 SERVICE_ACTIONS={'provision-live-learning','start-live-learning','live-learning-status','stop-live-learning'}
 SHA256=re.compile(r'[a-f0-9]{64}\Z')
@@ -272,6 +272,16 @@ def control_script(name,action,root,env,*,timeout=None):
     return run([sys.executable,str(REPO/'scripts'/name),action,str(root)],env=env,collect=True,
                reason='pilot.'+name.removesuffix('.py').replace('-','_')+'_'+action+'_failed',timeout=timeout)
 
+
+def service_state(project,service,env):
+    ids=run(['docker','ps','-a','--filter','label=com.docker.compose.project='+project,
+             '--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}'],env=env,collect=True).decode().splitlines()
+    if not ids:return {'state':'absent','running':False}
+    if len(ids)!=1:return {'state':'ambiguous','running':False}
+    need(re.fullmatch(r'[0-9a-f]{12,64}',ids[0]) is not None,'pilot.service_state')
+    data=run(['docker','inspect','--format','{{.State.Status}} {{.State.Running}} {{.State.Restarting}} {{.State.ExitCode}} {{.RestartCount}}',ids[0]],env=env,collect=True).decode().split()
+    need(len(data)==5 and data[0] in ('created','restarting','running','removing','paused','exited','dead') and data[1] in ('true','false') and data[2] in ('true','false') and all(re.fullmatch(r'[0-9]{1,12}',x) for x in data[3:]),'pilot.service_state')
+    return {'state':data[0],'running':data[0]=='running' and data[1]=='true' and data[2]=='false','exit_code':int(data[3]),'restart_count':int(data[4])}
 
 def engine(env):
     need(sys.platform.startswith('linux') and not os.getenv('DOCKER_HOST')
@@ -636,15 +646,18 @@ def main(argv=None):
                 result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_not_configured',timeout=180))
                 need(result.get('configured') is True,'pilot.live_learning_not_configured')
                 compose('up','--pull','never','--no-build','--detach','--no-recreate','live-parser',reason='pilot.live_learning_start')
-                need(running('live-parser'),'pilot.live_learning_not_running')
-                result={**result,'service_running':True}
+                service=service_state(project,'live-parser',env)
+                need(service['running'],'pilot.live_learning_not_running')
+                result={**result,'service_running':service['running'],'service_state':service}
             elif a.action=='stop-live-learning':
                 need(a.approve,'pilot.live_learning_stop_approval')
                 compose('stop','live-parser',reason='pilot.live_learning_stop',timeout=3700)
                 need(not running('live-parser'),'pilot.live_learning_not_stopped');result={'service_running':False}
             else:
-                result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_status',timeout=180))
-                result={**result,'service_running':running('live-parser')}
+                service=service_state(project,'live-parser',env)
+                try:result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_status',timeout=180))
+                except PilotError:result={'configured':service_configured,'queue':{'available':False,'reason':'live_learning_metadata_unavailable'},'provider_calls_added_by_command':0}
+                result={**result,'service_running':service['running'],'service_state':service}
             print(json.dumps(result,sort_keys=True));return 0
         if a.action in LIVE_ACTIONS:
             existing_volume()
@@ -781,6 +794,7 @@ def main(argv=None):
             # Keep a pre-existing NATS process running (no implicit recreate).
             if a.control_profile:control_script('stand-k01.py','start',root,env)
             compose(*up, '--no-recreate', 'nats')
+            compose(*up, '--no-recreate', 'snapshot-anchor')
             compose(*up, *(['--no-recreate'] if a.control_profile or live is not None else []), 'dashboard', 'ingress')
             if live is not None:live_container(project,env,compose)
             wait_command(*dashboard('--check'))
@@ -844,8 +858,8 @@ def main(argv=None):
             compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
             if service_configured and running('live-parser'):compose('stop','live-parser',timeout=3700)
             if a.control_profile:
-                compose('stop','ingress','dashboard');control_script('stand-control.py','stop',root,env)
-            else:compose('stop', 'ingress', 'worker', 'dashboard')
+                compose('stop','ingress','snapshot-anchor','dashboard');control_script('stand-control.py','stop',root,env)
+            else:compose('stop', 'ingress', 'worker', 'snapshot-anchor', 'dashboard')
             print('Pilot stopped; NATS, K01, Temporal and all named volumes retained.')
             return 0
     except (PilotError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:

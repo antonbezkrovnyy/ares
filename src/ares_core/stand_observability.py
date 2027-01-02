@@ -41,21 +41,32 @@ def _timestamp(now):return datetime.fromtimestamp(now,timezone.utc).isoformat(ti
 
 @contextmanager
 def _readonly(root,name):
+    """SQLite read transaction: never ignore WAL or assume a live DB immutable."""
     from .runtime_stand import _owned_file
-    p=root/name;os.close(_owned_file(p,writable=False))
-    for suffix in ("-wal","-shm","-journal"):
-        side=root/(name+suffix)
-        if side.exists() or side.is_symlink():
-            fd=_owned_file(side,writable=False)
-            try:
-                # immutable SQLite may ignore a nonempty WAL. Never report
-                # stale committed data and never create/update aux files.
-                if suffix in ("-wal","-journal") and os.fstat(fd).st_size:raise ObservationError("observe.uncheckpointed_state")
-            finally:os.close(fd)
-    db=sqlite3.connect(p.absolute().as_uri()+"?mode=ro&immutable=1",uri=True,timeout=3,isolation_level=None)
+    p=root/name;os.close(_owned_file(p,writable=False));sides={};db=None
     try:
-        db.row_factory=sqlite3.Row;db.execute("PRAGMA query_only=ON");db.execute("BEGIN");yield db
-    finally:db.close()
+        for suffix in ("-wal","-shm","-journal"):
+            side=root/(name+suffix)
+            if side.exists() or side.is_symlink():
+                try:fd=_owned_file(side,writable=False)
+                except FileNotFoundError:raise ObservationError("observe.uncheckpointed_state") from None
+                try:sides[suffix]=os.fstat(fd).st_size
+                finally:os.close(fd)
+        # A nonempty rollback journal or WAL without a readable index may
+        # require recovery. This observer never performs recovery.
+        if sides.get("-journal",0) or (sides.get("-wal",0) and "-shm" not in sides):
+            raise ObservationError("observe.uncheckpointed_state")
+        db=sqlite3.connect(p.absolute().as_uri()+"?mode=ro",uri=True,timeout=1,isolation_level=None)
+        db.row_factory=sqlite3.Row;db.execute("PRAGMA query_only=ON");db.execute("BEGIN")
+        db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        yield db
+    except sqlite3.Error as exc:
+        code=getattr(exc,"sqlite_errorcode",0)&255
+        if code in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED,sqlite3.SQLITE_READONLY,sqlite3.SQLITE_CANTOPEN) or getattr(exc,"sqlite_errorname","") in {"SQLITE_IOERR_SHMOPEN","SQLITE_IOERR_SHMLOCK","SQLITE_IOERR_SHMMAP"}:
+            raise ObservationError("observe.uncheckpointed_state") from None
+        raise
+    finally:
+        if db is not None:db.close()
 
 def _runtime(db,scope,source,now,stream_mode=None):
     q=(scope,source)
@@ -277,7 +288,7 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
             except (sqlite3.Error,ValueError,ArithmeticError):accounting={"available":False,"reason":"accounting_unreadable"}
             try:admissions=_admissions(state,key,at)
             except (sqlite3.Error,ValueError):admissions={"available":False,"reason":"admission_unreadable"}
-            result={"format":FORMAT,"observed_at_epoch":at,"scope":scope,"source":source,"observation_mode":"owner_local_read_only",
+            result={"format":FORMAT,"observed_at_epoch":at,"scope":scope,"source":source,"observation_mode":"owner_local_read_only","consistency":"per_database_read_transaction_not_cross_database_atomic",
                 "runtime":_runtime(runtime,sb,source,at,config.get("runtime_stream")),"configured_capacity":{"source_buffer_count":policy.source.count,
                   "source_buffer_bytes":policy.source.bytes,"ttl_seconds":policy.ttl_seconds,"installation_observation_limit":policy.max_observations,
                   "max_attempts_per_observation":policy.max_attempts_per_observation,"max_output_operations":policy.max_output_operations},
