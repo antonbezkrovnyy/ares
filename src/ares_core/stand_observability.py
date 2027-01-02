@@ -298,6 +298,12 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
                 try:result["dashboard_details"]["learning"]=projection(state,key,source,operator)
                 except (sqlite3.Error,ValueError,KeyError,TypeError):
                     result["dashboard_details"]["learning"]={"available":False,"reason":"learning_metadata_unavailable","liveness":"not_probed"}
+                from .runtime_parser_overlay import projection as parser_preview_projection
+                try:
+                    preview=parser_preview_projection(runtime,sb,source)
+                    if preview is not None:result["dashboard_details"]["parser_preview"]=preview
+                except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                    result["dashboard_details"]["parser_preview"]={"available":False,"reason":"parser_preview_metadata_unavailable"}
                 from .stand_live_family_observer import projection as live_family_projection
                 try:
                     live=live_family_projection(runtime,state,scope,source,operator,at)

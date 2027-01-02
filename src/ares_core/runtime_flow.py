@@ -27,6 +27,7 @@ from .contracts_schema import MAX_INT
 from .domains.rules import token, version
 from .normalization_chain import CHAIN_OUTPUT_SCHEMA,catalog_pin,pin_shape
 from . import runtime_live_origin as live_origin
+from . import runtime_parser_overlay as parser_overlay
 from .normalization_primitives import primitive,parameter_kind
 
 _FAILURES = {"unknown_format", "ambiguous_parser", "parser_error", "normalization_error",
@@ -553,6 +554,7 @@ class RuntimeFlow:
                 expires=min(expires,now+origin[0]['max_raw_ttl_seconds'],origin[0]['expires_at_epoch'])
                 live_origin.record(self.db,origin,observation=observation,upload=upload_id,position=position,
                     delivery_time_ms=delivery_time_ms,input_digest=digest,received=now,expires=expires,pin=load_json(pin))
+            parser_overlay.bind(self.db,sb,source,observation,load_json(pin),retained)
             self.db.execute("INSERT INTO obs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 observation, scope["installation_id"], scope["tenant_id"], sb, source, upload_id, position,
                 digest, now, rb if retained else None, size, expires,
@@ -659,11 +661,15 @@ class RuntimeFlow:
         row = self.db.execute("SELECT * FROM obs WHERE id=?", (observation_id,)).fetchone()
         a = self.db.execute("SELECT * FROM attempts WHERE observation=? AND revision=?",
                             (observation_id, row["active_attempt"])).fetchone()
-        return {"observation_id": observation_id, "source": row["source"], "scope": load_json(row["scope"]),
+        result={"observation_id": observation_id, "source": row["source"], "scope": load_json(row["scope"]),
                 "outcome": row["outcome"], "availability": row["availability"], "expires": row["expires"],
                 "attempt": row["active_attempt"], "pin": load_json(a["pin"]),
                 "diagnostics": load_json(a["diagnostics"]), "matched_parsers": load_json(a["matches"]),
                 "duplicates": row["duplicates"]}
+        if row["active_attempt"]==1:
+            stage=parser_overlay._attempt(self.db,observation_id)
+            if stage is not None:result["parser_stage"]=stage
+        return result
 
     def status(self, scope, observation_id):
         with self._tx():
@@ -730,6 +736,9 @@ class RuntimeFlow:
         try:
             if row["raw"] is None or _hash(row["raw"]) != row["digest"]:
                 raise FlowError("retained_input_integrity")
+            if row["active_attempt"]==1:
+                try:parser_overlay.observe(self.db,row,pin,getattr(self,"parser_overlay_binary",None))
+                except Exception:raise FlowBusy("parser_overlay.integrity") from None
             result = self.evaluator(pin, row["raw"].decode("utf-8"), scope, row["source"], row["id"])
             outcome, diagnostics, matches, event = _validate_result(
                 result, load_json(a["pin"]), load_json(row["scope"]), row["source"], row["id"], self.policy.max_event_bytes)

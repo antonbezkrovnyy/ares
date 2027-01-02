@@ -77,6 +77,9 @@ class LiveRawJournal:
         try:
             ob=s.observation(oid)
             if ob['availability']!='retained' or ob['attempt']!=1 or ob['outcome']!='unknown_format' or ob['pin']!=s.active_pin():return None
+            # The pinned learned parser already recognized this intake.
+            # It may still need normalization; do not generate another parser task.
+            if ob.get('parser_stage',{}).get('state')=='unique_match':return None
             need(origin._pin(ob['pin'])==att['pin'],'pin_integrity')
             expires=min(ob['expires'],att['raw_expiry_epoch'],source['expires_at_epoch'],p['expires_at_epoch'])
             if now()>=expires:return None

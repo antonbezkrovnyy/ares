@@ -30,3 +30,17 @@ the same evidence. Publish a new non-conflicting validated rule only against
 the checked current revision, with CAS and recoverable receipts. Ambiguity
 or uncertain effects block publication; they do not imply successful parsing
 or a reason to launch a second model call.
+
+## Hot parser-only preview
+
+A verified reviewed parser overlay can be explicitly exported under the owner
+lock with compare-and-swap into the F07 SQLite runtime store. New V2 intake
+pins that immutable parser preview together with the existing F07 full bundle.
+A restarted or duplicated observation retains its original pin. Actual native
+Rust executes the preview without recompilation, but the result is separate
+from complete F07 normalization. Dashboard shows separate counts only; no
+capture values or raw log are stored by the preview. An already uniquely
+recognized event is not admitted for another raw parser job. The next
+normalization stage and automatic live publication/export remain to be wired.
+
+This is a pilot per-event native preview process, not a throughput benchmark.

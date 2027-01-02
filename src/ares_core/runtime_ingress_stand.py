@@ -52,6 +52,7 @@ class RuntimeIngressStand:
             self.bundles=BundleRegistry(self.root/"bundles.db",self.runtime.gate,mode="read_export",busy_timeout_seconds=busy_timeout_seconds)
             self.flow=RuntimeFlow.open_existing(self.root/"runtime.db",events,self.bundles.pin,self._evaluate,
                 policy=self.policy,busy_timeout_seconds=busy_timeout_seconds,stream_mode=self.stream_mode)
+            self.flow.parser_overlay_binary=binary
             if self.stream_mode is None:
                 _need(stream_pool is None,"runtime.stream_mode_required")
             else:

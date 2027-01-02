@@ -338,6 +338,7 @@ class RuntimeStand:
             self.flow=self._stack.enter_context(RuntimeFlow(self.root/"runtime.db",events,
                 self.bundles.pin,self._evaluate,policy=self.policy,stream_mode=self.stream_mode,
                 allow_unconfigured_stream=allow_unconfigured_stream))
+            self.flow.parser_overlay_binary=binary
             if self.stream_mode is not None:
                 self.stream_pool=self._stack.enter_context(StreamPool(binary,self.runtime_sha256,
                     stream_guard.stream_policy(self.stream_mode['policy'])))
@@ -412,6 +413,9 @@ class RuntimeStand:
                 "model_calls_added_by_command":0}
         if self.stream_mode is not None:
             result["runtime_stream"]=self.flow.stream_quarantine_status(self.scope,self.source)
+        from .runtime_parser_overlay import projection
+        with self.flow._tx():preview=projection(self.flow.db,canonical_json(self.scope),self.source)
+        if preview is not None:result["parser_preview"]=preview
         return result
 
     def ingest(self,upload_id,position,raw):

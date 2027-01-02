@@ -138,6 +138,15 @@ function render(s){
     }
     agents.append(elem("p","hint","Recorded journal statuses only; this read-only view does not probe model provider, Temporal worker or process liveness."));
   }else unavailable(agents,learn?.reason??"not_provisioned");
+  const preview=d.parser_preview;
+  if(preview){
+    heading(agents,"Hot Rust parser overlay");
+    if(preview.configured){
+      meta(agents,"Parser overlay",mono(preview.overlay_id));
+      outcomes(agents,preview.hot_attempts_by_state,total(preview.hot_attempts_by_state));
+      agents.append(elem("p","hint","Parser-only native matches. No normalized event completion or taxonomy claim."));
+    }else unavailable(agents,preview.reason??"parser_preview_metadata_unavailable");
+  }
   const live=d.live_family;
   if(live){
   heading(agents,"Local live family observation");
