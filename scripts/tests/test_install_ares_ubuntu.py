@@ -1,0 +1,28 @@
+"""Installer argument guard tests only; never modify a host."""
+import subprocess
+from pathlib import Path
+from unittest import TestCase
+SCRIPT=Path(__file__).resolve().parents[1]/'install-ares-ubuntu.sh'
+class InstallerTests(TestCase):
+    def run_plan(self,*args,ok=True):
+        p=subprocess.run(['bash',str(SCRIPT),'--release','v0.1.0-cisco-pilot.1','--source-commit','a'*40,'--approve-fresh-install','--approve-persistent-raw-buffer','--dry-run',*args],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0 if ok else 1,p.stdout+p.stderr); return p.stdout
+    def test_syntax(self):
+        subprocess.run(['bash','-n',str(SCRIPT)],check=True)
+    def test_default_no_external_data(self):
+        p=self.run_plan(); self.assertIn('listen=127.0.0.1',p);self.assertIn('no corpus or model dispatch',p);self.assertIn('No changes made',p)
+    def test_exact_pins_and_directory(self):
+        for x in (('--release','latest'),('--source-commit','deadbeef'),('--directory','/tmp/ares'),('--vector-port','65536')):
+            self.run_plan(*x,ok=False)
+    def test_private_link_required(self):
+        self.run_plan('--vector-listen','10.1.2.3',ok=False)
+        self.run_plan('--vector-listen','0.0.0.0','--trusted-private-link',ok=False)
+        self.run_plan('--vector-listen','8.8.8.8','--trusted-private-link',ok=False)
+        self.assertIn('listen=10.1.2.3',self.run_plan('--vector-listen','10.1.2.3','--trusted-private-link'))
+    def test_direct_https_explicit(self):
+        self.run_plan('--web-public-ip','192.0.2.1','--web-bind-ip','10.1.2.3',ok=False)
+        self.run_plan('--approve-direct-https',ok=False)
+        self.assertIn('https=1',self.run_plan('--web-public-ip','192.0.2.1','--web-bind-ip','10.1.2.3','--approve-direct-https'))
+    def test_approval_required(self):
+        p=subprocess.run(['bash',str(SCRIPT),'--release','v0.1.0','--source-commit','a'*40,'--dry-run'],capture_output=True,text=True)
+        self.assertEqual(p.returncode,1);self.assertIn('approvals required',p.stderr)

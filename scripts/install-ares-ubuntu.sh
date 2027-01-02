@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Fresh Ubuntu 24.04 amd64 pilot. No example traffic, study or model dispatch.
+set -euo pipefail
+umask 077
+die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 dry=0
+while (($#)); do
+    case "$1" in
+      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir)
+        (($# >= 2)) || die "Missing argument: $1"
+        case "$1" in
+          --release) release=$2;; --source-commit) commit=$2;; --directory) base=$2;;
+          --vector-listen) listen=$2;; --vector-port) port=$2;; --web-public-ip) public=$2;;
+          --web-bind-ip) bind=$2;; --web-cert-dir) cert=$2;;
+        esac; shift 2;;
+      --approve-fresh-install) approve=1; shift;;
+      --approve-persistent-raw-buffer) raw=1; shift;;
+      --trusted-private-link) trusted=1; shift;;
+      --approve-direct-https) https=1; shift;;
+      --dry-run) dry=1; shift;;
+      *) die "Unknown option: $1";;
+    esac
+done
+[[ "$release" =~ ^v[0-9][A-Za-z0-9._-]{0,80}$ && "$commit" =~ ^[a-f0-9]{40}$ ]] || die 'Exact release tag and source commit required.'
+[[ "$base" =~ ^/opt/[a-zA-Z0-9_-]+$ ]] || die 'Choose a dedicated /opt/name directory.'
+[[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)) || die 'Invalid Vector port.'
+[[ "$listen" == 127.0.0.1 || "$trusted" == 1 ]] || die 'Non-loopback Vector requires an explicitly trusted private link.'
+if [[ -n "$public$bind$cert" || "$https" == 1 ]]; then
+    [[ "$https" == 1 && -n "$public" && -n "$bind" ]] || die 'Direct HTTPS needs both IPs and explicit approval.'
+    [[ -z "$cert" || "$cert" =~ ^/[a-zA-Z0-9_./-]+$ ]] || die 'Invalid certificate directory.'
+fi
+# Validate addresses without relying on packages that will be installed below.
+python3 - "$listen" "$trusted" "$public" "$bind" <<'PY'
+import ipaddress,sys
+v,t,p,b=sys.argv[1:]
+def parse(x):
+    a=ipaddress.IPv4Address(x)
+    if str(a)!=x:raise ValueError()
+    return a
+try:
+    a=parse(v)
+    nets=[ipaddress.IPv4Network(x) for x in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')]
+    if v!='127.0.0.1' and not (t=='1' and any(a in n for n in nets)):raise ValueError()
+    if p or b:
+        for x in (p,b):
+            a=parse(x)
+            if a.is_unspecified or a.is_multicast or a.is_loopback:raise ValueError()
+except ValueError:raise SystemExit('Installer: invalid IPv4 address or private Vector link.')
+PY
+[[ "$approve" == 1 && "$raw" == 1 ]] || die 'Explicit fresh-host system upgrade and persistent RAW buffer approvals required.'
+plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
+if ((dry)); then
+    printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch. No changes made.'
+    exit 0
+fi
+[[ "$EUID" == 0 ]] || die 'Run with sudo/root.'
+[[ "$(uname -m)" == x86_64 ]] || die 'x86_64 required.'
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(dpkg --print-architecture)" == amd64 ]] || die 'Ubuntu 24.04 amd64 required.'
+private_dir(){ [[ -d "$1" && ! -L "$1" && "$(stat -c '%u:%a' "$1")" == 0:700 ]] || die "Private directory required: $1"; }
+private_file(){ [[ -f "$1" && ! -L "$1" && "$(stat -c '%u:%a:%h' "$1")" == 0:600:1 ]] || die "Private receipt invalid: $1"; }
+if [[ ! -e "$base" && ! -L "$base" ]]; then
+    mkdir -m700 "$base"
+    printf '%s\n' "$plan" > "$base/plan"
+fi
+private_dir "$base"; private_file "$base/plan"
+[[ "$(cat "$base/plan")" == "$plan" ]] || die 'Existing installation uses another immutable plan. No upgrade or migration performed.'
+exec 9>"$base/.install.lock"; flock -n 9 || die 'Another installer is running.'
+mkdir -p -m700 "$base/phases"; private_dir "$base/phases"
+mark(){ local f="$base/phases/$1"; [[ ! -e "$f" && ! -L "$f" ]] || die 'Unexpected phase receipt'; printf 'complete\n' > "$f.tmp"; mv -T "$f.tmp" "$f"; }
+done_phase(){ local f="$base/phases/$1"; [[ -e "$f" || -L "$f" ]] || return 1; private_file "$f"; [[ "$(cat "$f")" == complete ]] || die 'Invalid phase receipt'; }
+phase(){ local n=$1; shift; if done_phase "$n"; then return; fi; printf '== %s ==\n' "$n"; "$@"; mark "$n"; }
+fresh_packages(){
+    # Do not change packages under unrelated existing containers or conflicting engine installs.
+    if command -v docker >/dev/null; then
+        local ids; ids=$(docker --host unix:///var/run/docker.sock ps -aq) || die 'Existing Docker must be locally inspectable.'
+        [[ -z "$ids" ]] || die 'Existing containers found; use a fresh host.'
+    fi
+    for p in docker.io docker-compose docker-compose-v2 podman-docker containerd runc; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null || true)" == ii* ]]; then die "Conflicting package: $p; no removal performed."; fi
+    done
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg git python3 python3-venv openssl util-linux
+    install -d -m0755 /etc/apt/keyrings
+    local key; key=$(mktemp "$base/docker-key.XXXXXX")
+    curl -fsSL --proto '=https' https://download.docker.com/linux/ubuntu/gpg -o "$key"
+    [[ "$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr"{print $10;exit}')" == 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]] || die 'Docker repository signing key changed.'
+    if [[ -e /etc/apt/keyrings/docker.asc || -L /etc/apt/keyrings/docker.asc ]]; then
+        [[ ! -L /etc/apt/keyrings/docker.asc ]] && cmp -s "$key" /etc/apt/keyrings/docker.asc || die 'Existing Docker key differs.'
+    else install -m0644 "$key" /etc/apt/keyrings/docker.asc; fi
+    rm -f "$key"
+    local sources="$base/docker.sources"
+    printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' 'Suites: noble' 'Components: stable' 'Architectures: amd64' 'Signed-By: /etc/apt/keyrings/docker.asc' > "$sources"
+    if [[ -e /etc/apt/sources.list.d/docker.sources || -L /etc/apt/sources.list.d/docker.sources ]]; then
+        [[ ! -L /etc/apt/sources.list.d/docker.sources ]] && cmp -s "$sources" /etc/apt/sources.list.d/docker.sources || die 'Existing Docker apt source differs.'
+    else install -m0644 "$sources" /etc/apt/sources.list.d/docker.sources; fi
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    systemctl enable --now docker
+}
+# Remove ambient Docker/Compose selectors and provider credentials from the host launcher environment.
+unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES ARES_MODEL_API_KEY PARSER_AI_API_KEY || true
+phase packages fresh_packages
+[[ ! -e /var/run/reboot-required ]] || printf 'Ubuntu requests reboot; installer will not reboot automatically.\n' >&2
+src="$base/source"; D="$base/stand"
+checkout(){
+    [[ ! -e "$src" && ! -L "$src" ]] || die 'Interrupted source checkout; inspect it before proceeding.'
+    git init -q "$src"
+    git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+    git -C "$src" fetch --quiet --depth=1 origin "refs/tags/$release:refs/tags/$release"
+    [[ "$(git -C "$src" rev-parse "$release^{commit}")" == "$commit" ]] || die 'Release commit mismatch.'
+    git -C "$src" checkout --quiet --detach "$commit"
+}
+phase source checkout
+[[ "$(git -C "$src" rev-parse HEAD)" == "$commit" && "$(git -C "$src" rev-parse "$release^{commit}")" == "$commit" && -z "$(git -C "$src" status --porcelain --untracked-files=all)" ]] || die 'Source is not the exact clean release.'
+cd "$src"
+stand(){ sh scripts/stand.sh "$@"; }
+pilot(){ python3 scripts/stand-pilot.py "$@"; }
+flags=(--delivery-v2 --disk-buffer --control-profile)
+vector_flags=(); ((trusted==0)) || vector_flags+=(--trusted-private-link)
+phase stand-init stand init "$D"
+phase collector-config pilot configure "$D" --delivery-v2 --disk-buffer --source synthetic.audit --listen "$listen" --port "$port" "${vector_flags[@]}" --batch-rows 8 --frame-bytes 4096 --idle-seconds 10 --http-timeout-seconds 300 --retry-attempts 20 --vector-disk-bytes 536870912 --disk-headroom-bytes 1073741824 --vector-shutdown-seconds 60 --docker-stop-seconds 75 --approve-local-processing --approve-persistent-raw-buffer
+phase knowledge-init python3 scripts/stand-k01.py init "$D"
+broker_policy(){
+    [[ ! -e "$D/broker-policy.json" && ! -L "$D/broker-policy.json" ]] || die 'Interrupted broker configuration.'
+    printf '%s\n' '{"max_messages":100000,"max_bytes":134217728,"max_message_bytes":524288,"max_age":604800,"duplicate_window":120,"replicas":1,"ack_wait":30,"max_deliver":5,"max_ack_pending":32,"max_consumers":32,"max_waiting":32,"retry_delay":1,"max_retry_delay":60,"io_timeout":5,"fetch_timeout":1}' > "$D/broker-policy.json"
+}
+phase broker-policy broker_policy
+private_file "$D/broker-policy.json"
+phase control-init python3 scripts/stand-control.py init "$D" --collect-poll-seconds 1 --collect-limit 8 --temporal-poll-seconds 3 --max-ticks 64 --activity-timeout-seconds 780 --docker-stop-seconds 900 --retention-seconds 86400 --publish-limit 8 --broker-policy "$D/broker-policy.json" --broker-policy-sha256 "$(sha256sum "$D/broker-policy.json" | cut -d' ' -f1)"
+phase images pilot install "$D" "${flags[@]}"
+phase broker-start stand start "$D"
+phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit
+phase knowledge-provision python3 scripts/stand-k01.py provision "$D" --approve-fresh-k01
+phase temporal-provision python3 scripts/stand-control.py provision "$D" --approve-fresh-temporal
+phase baseline-files stand sample-prepare "$D"
+admit_baseline(){
+    [[ ! -e "$base/baseline-id" ]] || die 'Interrupted baseline admission; inspect receipts.'
+    stand operator "$D" admit-native --rules /var/lib/ares/synthetic-sample/rules-kv.json --examples /var/lib/ares/synthetic-sample/controls-kv.json | python3 -c 'import json,re,sys; b=json.load(sys.stdin)["bundle_id"]; assert re.fullmatch("[a-f0-9]{64}",b); print(b)' > "$base/baseline-id"
+}
+phase baseline-admission admit_baseline
+private_file "$base/baseline-id"; B1=$(cat "$base/baseline-id")
+[[ "$B1" =~ ^[a-f0-9]{64}$ ]] || die 'Invalid baseline receipt.'
+activate(){
+    local active
+    active=$(stand operator "$D" status | python3 -c 'import json,sys; a=json.load(sys.stdin)["active"]; print(a["bundle_id"] if a else "none")')
+    [[ "$active" != "$B1" ]] || return
+    [[ "$active" == none ]] || die 'Unexpected active bundle. No replacement.'
+    stand operator "$D" activate-native --bundle-id "$B1" --expected-bundle-id none --operation-id "$(cat /proc/sys/kernel/random/uuid)"
+}
+phase baseline-activate activate
+phase horizon pilot activate-horizon "$D" --delivery-v2 --disk-buffer --delivery-horizon-seconds 600 --clock-skew-seconds 2 --min-completed-age-seconds 120 --max-tombstones 128 --approve-v2-expiring-delivery-horizon --approve-discard-unexported-complete
+# Do not recreate, stop or delete existing services/volumes.
+pilot start "$D" "${flags[@]}"
+pilot status "$D" "${flags[@]}"
+if ((https)); then
+    phase https-image docker pull nginx:1.30.9-alpine-slim
+    args=("$public" "$bind" --port 8443)
+    if [[ -n "$cert" ]]; then args+=(--cert-dir "$cert"); else args+=(--self-signed); fi
+    unit="ares-dashboard-$(sha256sum "$base/plan" | cut -c1-16)"
+    if ! systemctl is-active --quiet "$unit"; then
+        systemd-run --unit "$unit" --property=Type=simple --property=Restart=no --working-directory="$src" /usr/bin/python3 "$src/scripts/stand-dashboard-https.py" "${args[@]}"
+    fi
+    ready=0
+    for ((i=0;i<60;i++)); do
+        systemctl is-active --quiet "$unit" || die 'HTTPS proxy failed; inspect its owner-local journal.'
+        if journalctl -u "$unit" --no-pager -o cat | grep '^Temporary HTTPS dashboard:' >/dev/null; then ready=1; break; fi
+        sleep 1
+    done
+    ((ready)) || die 'HTTPS proxy readiness not confirmed.'
+    printf 'Direct HTTPS: https://%s:8443/ (verify certificate fingerprint in journalctl -u %s).\n' "$public" "$unit"
+    printf 'Copy the private fragment from the following owner-local dashboard URL.\n'
+fi
+pilot url "$D" "${flags[@]}"
+printf 'Vector TCP/UDP: %s:%s. No logs sent, no corpus loaded, no model dispatched.\n' "$listen" "$port"

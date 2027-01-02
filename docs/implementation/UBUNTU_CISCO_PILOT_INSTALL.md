@@ -1,0 +1,74 @@
+# Fresh Ubuntu 24.04 amd64 pilot installation
+
+This release installer starts the persistent pilot using the same tested control-profile
+runbook: Vector V2 disk buffer, native parser baseline, private NATS/JetStream,
+K01 PostgreSQL, Temporal control and the authenticated dashboard. It does **not**
+load Cisco corpus files, send sample traffic, run a study, dispatch an external model,
+generate new live parser rules or configure provider keys. Controlled Cisco studies
+are independent opt-in workflows; this installer does not claim that arbitrary
+live unknown events automatically learn via NeuralDeep.
+
+From a **fresh** Ubuntu 24.04 x86_64 VPS, get the installer from a specific reviewed
+GitHub release (replace both placeholders with the release's actual tag and full
+source SHA). Save and inspect it before running as root:
+
+```bash
+curl -fsSLo /tmp/install-ares-ubuntu.sh \
+  'https://github.com/antonbezkrovnyy/ares/releases/download/<RELEASE>/install-ares-ubuntu.sh'
+sudo bash /tmp/install-ares-ubuntu.sh \
+  --release '<RELEASE>' --source-commit '<FULL-40-HEX-SHA>' \
+  --approve-fresh-install --approve-persistent-raw-buffer
+```
+
+The approvals are explicit: Ubuntu package update/upgrade, official Docker Engine
+installation and persistent raw-bearing (unencrypted) Vector queue on this dedicated
+host. Use `--dry-run` with the same arguments to validate inputs without changes.
+Package updates are performed once; no reboot or unrelated container stop/delete.
+Existing conflicting Docker packages or unrelated containers cause refusal.
+The script verifies the exact release tag commit, uses a dedicated root-private
+`/opt/ares-v2` directory and pins the stand's images through its existing launchers.
+An exact repeated invocation resumes completed installation phases without upgrading
+packages or rebuilding started services. If a non-repeatable phase was interrupted
+before its receipt, the existing owner command refuses overwrite; inspect that
+phase before continuing. Never delete existing data merely to bypass this safeguard.
+This is not a migration or in-place release upgrade tool.
+
+The initial source is the bounded synthetic audit pilot profile. The native baseline
+is admitted and activated from reviewed synthetic controls, not user traffic.
+Pilot capacities (512 MiB disk buffer, 1 GiB headroom, batch 8, 4096-byte frames,
+600-second delivery horizon) are explicit demonstration choices from the control
+runbook, **not measured production recommendations**. The disk spool may contain
+raw input, is not encrypted, and is not guaranteed lossless. The explicit delivery
+horizon approval allows completed unexported events to retire. Read
+[STAND_VECTOR_DISK.md](STAND_VECTOR_DISK.md) and
+[STAND_CONTROL_PILOT_RUNBOOK.md](STAND_CONTROL_PILOT_RUNBOOK.md) before sending
+authorized non-sensitive test data. No customer data or credentials in the pilot.
+
+## Direct access
+
+Default Vector TCP/UDP binds to `127.0.0.1:5514`; to receive authorized traffic
+from an actual **trusted private link** add, for example,
+`--vector-listen 10.1.2.3 --trusted-private-link` with the VPS's assigned private IP
+and optionally `--vector-port PORT`. There is no public plaintext Vector listener.
+The dashboard default remains loopback. For direct HTTPS without an SSH tunnel,
+add e.g.:
+
+```bash
+--web-public-ip PUBLIC_IPV4 --web-bind-ip VPS_ASSIGNED_IPV4 --approve-direct-https
+```
+
+The existing temporary HTTPS reverse proxy validates its backend and TLS endpoint
+and exposes only the dashboard on port 8443. The default certificate is
+self-signed and valid for two days; verify its SHA-256 fingerprint from the
+VPS console journal and explicitly trust it, never disable TLS verification.
+For an existing owner-provided certificate/key use `--web-cert-dir /private/path`.
+The installer does not change firewall or cloud security-group rules; if required,
+explicitly allow only appropriate trusted clients to TCP 8443. It prints a private
+dashboard URL containing the bearer fragment: treat that URL as a password, and
+copy its fragment to the reported HTTPS URL; do not share or paste it into logs.
+NATS, database, Temporal and ingestion backend ports stay private.
+
+No automatic provider configuration: the standard control profile reports
+provider unconfigured. NeuralDeep credentials must be stored through the separate,
+explicit, private owner-approved research workflow, not shell history, installer
+arguments, or environment. Nothing here authorizes external transmission.

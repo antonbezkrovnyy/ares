@@ -1,0 +1,164 @@
+name: One independent Cisco-shaped parser live (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_source_commit:
+        description: Exact separately reviewed public commit (40 hex)
+        type: string
+        required: true
+      family:
+        description: One independently authored synthetic family only
+        type: choice
+        options: [asa-106023-numbered-hostless, asa-106100-interval-host, asa-106100-interval-hostless]
+        required: true
+      confirm_external_independent_teaching:
+        description: Authorize only fresh independent synthetic teaching; no original corpus or heldout egress
+        type: boolean
+        default: false
+        required: true
+      confirm_included_chat_plan:
+        description: Confirm exact NeuralDeep endpoint/model included usage and zero marginal cost
+        type: boolean
+        default: false
+        required: true
+      confirm_case_budget:
+        description: One case, up to 120 model calls, 240 tools, 3600 seconds, 121616 input plus 16384 output tokens
+        type: boolean
+        default: false
+        required: true
+
+permissions: {}
+concurrency:
+  group: ares-k07-manual-research
+  cancel-in-progress: false
+
+jobs:
+  parser:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/integration/next-acceptance' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
+      github.sha == inputs.approved_source_commit && inputs.confirm_external_independent_teaching == true &&
+      inputs.confirm_included_chat_plan == true && inputs.confirm_case_budget == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Validate exact owner intent (no checkout or secrets)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_source_commit }}
+          FAMILY: ${{ inputs.family }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_REPOSITORY" == 'antonbezkrovnyy/ares' && "$GITHUB_REF" == 'refs/heads/integration/next-acceptance' ]]
+          [[ "$GITHUB_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_TRIGGERING_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
+          case "$FAMILY" in asa-106023-numbered-hostless|asa-106100-interval-host|asa-106100-interval-hostless) ;; *) exit 1 ;; esac
+
+      - name: Build exact reviewed ARES runtime (no provider secrets or corpus fetch)
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          src="$RUNNER_TEMP/ares-cisco-live"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --release --locked --manifest-path runtime/Cargo.toml --bin ares-runtime
+          python3 -m venv "$RUNNER_TEMP/ares-cisco-venv"
+          "$RUNNER_TEMP/ares-cisco-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema cryptography==50.0.0
+          # Actual local Rust and fake-provider tests only, before any key exists.
+          # Suppress even synthetic test details on failure.
+          test_log="$(mktemp "$RUNNER_TEMP/cisco-preflight-XXXXXX")"
+          trap 'rm -f -- "$test_log"' EXIT
+          ARES_RUNTIME_BIN="$PWD/runtime/target/release/ares-runtime" PYTHONPATH=src:tests "$RUNNER_TEMP/ares-cisco-venv/bin/python" -m unittest -q test_cisco_independent_teaching test_cisco_independent_live test_cisco_ci_artifact_integration >"$test_log" 2>&1 || { echo 'Local preflight failed closed; no provider step.'; exit 1; }
+          echo 'Local preflight passed.'
+
+      - name: Prepare private run locations and verify pinned public recipient (no secrets)
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-cisco-live
+        run: |
+          set -euo pipefail
+          umask 077
+          case_dir="$RUNNER_TEMP/cisco-case-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$case_dir" "$case_dir/workspace" "$case_dir/output"
+          install -m 600 deploy/trace-public.pem "$case_dir/trace-public.pem"
+          recipient="$(openssl pkey -pubin -in "$case_dir/trace-public.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          [[ "$recipient" == '54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36' ]]
+
+      - name: Execute one authorized independent synthetic case (no automatic retry)
+        id: provider
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-cisco-live
+        env:
+          FAMILY: ${{ inputs.family }}
+          PARSER_AI_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          PARSER_AI_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          PARSER_AI_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Only this step receives the existing repository secrets. Never
+          # print the secret values or any model/transport response.
+          [[ -n "$PARSER_AI_API_KEY" && "${PARSER_AI_BASE_URL%/}" == 'https://api.neuraldeep.ru/v1' && "$PARSER_AI_MODEL" == 'qwen4-unlim-xl' ]]
+          unset PARSER_AI_BASE_URL PARSER_AI_MODEL
+          case_dir="$RUNNER_TEMP/cisco-case-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          set +e
+          PYTHONPATH=src "$RUNNER_TEMP/ares-cisco-venv/bin/python" -m ares_core.cisco_independent_live \
+            --workspace "$case_dir/workspace" --runtime "$PWD/runtime/target/release/ares-runtime" \
+            --family "$FAMILY" --expected-sha "$GITHUB_SHA" \
+            --owner-public-key-file "$case_dir/trace-public.pem" \
+            --owner-public-key-fingerprint 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36 \
+            --encrypted-trace-output "$case_dir/output/owner-only.enc.json" \
+            --approve-independent-synthetic-provider \
+            > "$case_dir/output/aggregate.stdout" 2> "$case_dir/output/private.stderr"
+          rc=$?
+          set -e
+          unset PARSER_AI_API_KEY
+          # Never cat private stdout/stderr. A failure is not safe retry proof.
+          exit "$rc"
+
+      - name: Validate closed aggregate and encrypted owner envelope (no provider secrets)
+        if: always() && steps.build.outcome == 'success' && steps.provider.outcome != 'skipped'
+        id: trace
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-cisco-live
+        run: |
+          set -euo pipefail
+          umask 077
+          case_dir="$RUNNER_TEMP/cisco-case-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          upload="$RUNNER_TEMP/cisco-owner-upload-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          set +e
+          PYTHONPATH=src "$RUNNER_TEMP/ares-cisco-venv/bin/python" scripts/check-cisco-independent-live-artifacts.py \
+            --aggregate "$case_dir/output/aggregate.stdout" --encrypted "$case_dir/output/owner-only.enc.json" \
+            --destination "$upload"
+          rc=$?
+          set -e
+          if [[ -f "$upload/aggregate.json" ]]; then echo 'ready=true' >> "$GITHUB_OUTPUT"; fi
+          exit "$rc"
+
+      - name: Retain only closed aggregate and optional encrypted owner trace
+        if: always() && steps.trace.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cisco-independent-owner-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cisco-owner-upload-${{ github.run_id }}-${{ github.run_attempt }}/aggregate.json
+            ${{ runner.temp }}/cisco-owner-upload-${{ github.run_id }}-${{ github.run_attempt }}/owner-only.enc.json
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Remove only this isolated private runner case
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          rm -rf -- "$RUNNER_TEMP/cisco-case-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
