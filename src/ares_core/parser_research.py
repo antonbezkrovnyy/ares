@@ -26,6 +26,7 @@ from .knowledge_registry import KnowledgeError, to_version_ref
 from .knowledge_search import EmbeddingPin, KnowledgeSearch, SQLiteVectors, SearchError
 from .research_feedback import FEEDBACK_TOOLS, FeedbackError, FeedbackJournal, descriptors as feedback_descriptors
 from .tool_rejection import rejection_reason
+from .parser_searxng import PublicSearch, SearchPolicyError
 from .parser_inspection import (NAMES as INSPECTION_TOOLS, inspection_specs, inspection_preconditions,
                                 inspection_dispatch, recheck_inspection_observation, record_evaluation,
                                 evaluation_fields, evaluation_observations)
@@ -83,9 +84,10 @@ class DeferredParserQuery:
     pin: EmbeddingPin
     cache: SQLiteVectors
     readback: Callable[[str, EmbeddingPin], tuple[float, ...] | None]
+    catalog_digest: str | None = None
 
 
-def _descriptor(scope, semantic=False):
+def _descriptor(scope, semantic=False, web_topics=()):
     tools = []
     # These are domain permissions, not model-selectable roles/resources.
     for name, effect, permissions, args, out in (
@@ -115,6 +117,16 @@ def _descriptor(scope, semantic=False):
                 "output": outputs.body, "permissions": list(permissions)}
         tools.append(ToolDescriptor(tool_id, "1.0.0", "parser", effect, ("owner", "worker", "domain"), permissions,
                                     "local", "readback", _ref(scope, "tool", spec), inputs, outputs))
+    if web_topics:
+        name = "parser.web_search"
+        permissions = ("parser.web_reference",)
+        inputs = _obj("web_search.input", {"topic": _enum(*web_topics)})
+        outputs = _obj("web_search.output", {"topic": _enum(*web_topics),
+                       "status": _enum("results", "empty", "unavailable"), "result_count": _int(10)})
+        spec = {"id": name, "version": "1.0.0", "effect": "read", "input": inputs.body,
+                "output": outputs.body, "permissions": list(permissions)}
+        tools.append(ToolDescriptor(name, "1.0.0", "parser", "read", ("owner", "worker", "domain"),
+                                    permissions, "local", "readback", _ref(scope, "tool", spec), inputs, outputs))
     tools.extend(feedback_descriptors("parser", scope))
     instruction = {"profile": "parser.research.v1", "criterion": "independent_frozen_capture_and_residual",
                    "method": "search is a hint; inspect, execute, compare and repair; never publish"}
@@ -133,7 +145,8 @@ class ParserResearchDomain:
     def __init__(self, scope, *, source, rule_id, training, controls, catalog=None, competing_rules=(),
                  version="1.0.0", capture_schema="1.0.0", store_path=":memory:", search_tags=(),
                  catalog_snapshot=None, synthetic_authorized=False, model_catalog_refs=(), owner_contract=None,
-                 semantic_query: FrozenParserQuery | DeferredParserQuery | None = None, live_raw_source=None):
+                 semantic_query: FrozenParserQuery | DeferredParserQuery | None = None, live_raw_source=None,
+                 web_search: PublicSearch | None = None):
         self.scope = validate_contract("Scope", scope)
         ensure(token(source) and token(rule_id) and valid_version(version) and valid_version(capture_schema)
                and type(synthetic_authorized) is bool, "parser.binding_invalid")
@@ -157,7 +170,7 @@ class ParserResearchDomain:
         self._peers = tuple(check_rule(p) for p in competing_rules)
         from .live_raw_contract import check_source
         self._live_raw_source=None if live_raw_source is None else check_source(live_raw_source,material=True)
-        ensure(self._live_raw_source is None or (synthetic_authorized is False and str(store_path)==":memory:" and self._live_raw_source["scope"]==self.scope and self._live_raw_source["source"]==source and not model_catalog_refs and catalog is None),"parser.binding_invalid")
+        ensure(self._live_raw_source is None or (synthetic_authorized is False and str(store_path)==":memory:" and self._live_raw_source["scope"]==self.scope and self._live_raw_source["source"]==source and not model_catalog_refs and (catalog is None or isinstance(semantic_query,DeferredParserQuery))),"parser.binding_invalid")
         self._allow_synthetic, self._export = synthetic_authorized, copy.deepcopy(tuple(model_catalog_refs))
         self._allow_material=synthetic_authorized or self._live_raw_source is not None
         self._contract = copy.deepcopy(owner_contract or {})
@@ -183,10 +196,16 @@ class ParserResearchDomain:
                 # Admission comes after the task is created. Pin the readback
                 # intent now, not a guessed vector or an externally chosen call.
                 query_identity = {"pin": asdict(q.pin), "mode": "settled_task_readback"}
+                if q.catalog_digest is not None:
+                    ensure(type(q.catalog_digest) is str and len(q.catalog_digest)==64 and all(c in "0123456789abcdef" for c in q.catalog_digest),"parser.semantic_query_invalid")
+                    query_identity["catalog_digest"]=q.catalog_digest
         latest = 0 if catalog is None else catalog.snapshot()
         self._through = latest if catalog_snapshot is None else catalog_snapshot
         ensure(type(self._through) is int and 0 <= self._through <= latest, "parser.catalog_snapshot")
-        self.descriptor = _descriptor(self.scope, self._semantic is not None)
+        ensure(web_search is None or type(web_search) is PublicSearch, "parser.binding_invalid")
+        self._web_search = web_search
+        self.descriptor = _descriptor(self.scope, self._semantic is not None,
+                                      () if web_search is None else web_search.topics)
         self._tools = {t.tool_id: t for t in self.descriptor.tools}
         inputs = [("parser_case", {"source": source, "rule_id": rule_id, "version": version,
                                    "capture_schema": capture_schema, "training": list(training),
@@ -197,6 +216,8 @@ class ParserResearchDomain:
                   ("catalog_snapshot", {"through": self._through, "tags": list(self._tags), "configured": catalog is not None,
                                         "semantic": query_identity})]
         if self._live_raw_source is not None:inputs[0][1]["live_raw_source_digest"]=content_digest(self._live_raw_source)
+        if web_search is not None:
+            inputs.append(("public_documentation_search", web_search.pin))
         self._inputs = [_ref(self.scope, kind, body) for kind, body in inputs]
         self._ns = content_digest(self._inputs)
         self._lock = RLock()
@@ -430,6 +451,8 @@ class ParserResearchDomain:
         return vec
 
     def _recheck_semantic(self, task_id, tool, args):
+        if tool == "parser.web_search":
+            self._web_search.recheck()
         if tool == "parser.search" and args.get("mode") == "semantic" and isinstance(self._semantic, DeferredParserQuery):
             self._semantic_vector(task_id)
 
@@ -439,7 +462,10 @@ class ParserResearchDomain:
         tid, op = call.task_id, call.tool_id.removeprefix("parser.")
         args = call.typed_args["data"]
         evidence, signal, material, effect = [], None, None, None
-        if op == "search":
+        if op == "web_search":
+            ensure(self._web_search is not None, "parser.tool_invalid")
+            data, material = self._web_search.search(args["topic"])
+        elif op == "search":
             found, complete = (), True
             mode = args["mode"]
             # Separate, immutable result ranges. Different queries may rank the same
@@ -609,6 +635,8 @@ class ParserResearchDomain:
                 return self._result(copy.deepcopy(rec))
         except ParserResearchError as err:
             raise NoEffect(rejection_reason("parser", err.code)) from None
+        except SearchPolicyError:
+            raise NoEffect("tool.rejected") from None
         except _ERRORS:
             raise NoEffect("parser.rejected") from None
 

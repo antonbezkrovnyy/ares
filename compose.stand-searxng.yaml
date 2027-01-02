@@ -1,0 +1,36 @@
+# Explicit optional public documentation search for live-parser.
+# Merge with the existing live service overlay. No host ports or runtime/key mounts.
+services:
+  live-parser:
+    networks: [parser-search]
+  searxng:
+    profiles: [search]
+    image: 'searxng/searxng@sha256:5ed0323b5f5f8701264ef65e239a2bd83cb57098f2b971fa30bf79c06eeae271'
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      HTTP_PROXY: ''
+      HTTPS_PROXY: ''
+      ALL_PROXY: ''
+      NO_PROXY: ''
+      http_proxy: ''
+      https_proxy: ''
+      all_proxy: ''
+      no_proxy: ''
+    volumes:
+      - type: bind
+        source: '${ARES_SEARXNG_CONFIG_DIR:?Explicit owner SearXNG settings directory}'
+        target: /etc/searxng
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [parser-search, parser-search-egress]
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+    logging: {driver: none}
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+networks:
+  parser-search: {internal: true}
+  parser-search-egress: {driver: bridge}

@@ -204,11 +204,13 @@ class SQLiteVectors:
     No global nearest-neighbour query, plaintext metadata/query or raw event.
     Use a private directory and the same access/retention policy as registry data.
     """
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, readonly=False):
         self._lock = RLock()
+        self._readonly=readonly
+        _require(type(readonly) is bool and (not readonly or str(path)!=":memory:"),"embedding.cache_unavailable")
         if str(path) != ":memory:":
             try:
-                flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                flags = (os.O_RDONLY if readonly else os.O_RDWR | os.O_CREAT) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                 fd = os.open(path, flags, 0o600)
                 try:
                     info = os.fstat(fd)
@@ -220,9 +222,12 @@ class SQLiteVectors:
             except OSError:
                 raise SearchError("embedding.cache_unavailable") from None
         try:
-            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db = sqlite3.connect(Path(path).absolute().as_uri()+"?mode=ro",uri=True,check_same_thread=False) if readonly else sqlite3.connect(path, check_same_thread=False)
         except sqlite3.Error:
             raise SearchError("embedding.cache_unavailable") from None
+        if readonly:
+            _require(self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='k02_vectors_v1'").fetchone() is not None,"embedding.cache_unavailable")
+            return
         with self._transaction():
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS k02_vectors_v1 (
@@ -497,7 +502,8 @@ class ProtectedHTTPEmbeddings:
     No gates/attestations/keys are installed automatically, and no retry or fallback.
     """
     def __init__(self, profile: EmbeddingProfile, *, endpoint: str, api_key_env: str,
-                 gateway: EmbeddingGate | None = None, timeout_seconds: float = 10):
+                 gateway: EmbeddingGate | None = None, timeout_seconds: float = 10,
+                 credential_reader=None, global_only=False):
         _require(type(profile) is EmbeddingProfile and (gateway is None or callable(gateway)),
                  "embedding.config_invalid")
         _require(type(endpoint) is str and 1 <= len(endpoint) <= 2048 and
@@ -518,7 +524,10 @@ class ProtectedHTTPEmbeddings:
                  "embedding.config_invalid")
         self._profile = profile
         self._host, self._port, self._path = host, port, u.path
+        _require((credential_reader is None or callable(credential_reader)) and type(global_only) is bool,
+                 "embedding.config_invalid")
         self._env, self._timeout, self._gate = api_key_env, timeout_seconds, gateway
+        self._credential_reader, self._global_only = credential_reader, global_only
         self._allowed: set[EmbeddingPin] = set()
         self._lock = RLock()
 
@@ -528,7 +537,16 @@ class ProtectedHTTPEmbeddings:
 
     def approve_synthetic(self, pin: EmbeddingPin, *, confirmed_synthetic: bool = False):
         """Trusted setup only. Merely being readable metadata is not egress approval."""
-        _require(confirmed_synthetic is True and type(pin) is EmbeddingPin and
+        _require(confirmed_synthetic is True,"embedding.egress_denied")
+        self._approve_pin(pin)
+
+    def approve_live_query(self,pin,*,authorize_live=False):
+        _require(authorize_live is True and self._credential_reader is not None and self._global_only and
+                 type(pin) is EmbeddingPin and pin.purpose=="query","embedding.egress_denied")
+        self._approve_pin(pin)
+
+    def _approve_pin(self,pin):
+        _require(type(pin) is EmbeddingPin and
                  pin.profile == self.profile and pin.purpose in {"query", "document"} and
                  type(pin.scope_digest) is str and bool(_DIGEST.fullmatch(pin.scope_digest)) and
                  type(pin.text_digest) is str and bool(_DIGEST.fullmatch(pin.text_digest)) and
@@ -542,6 +560,15 @@ class ProtectedHTTPEmbeddings:
         with self._lock:
             self._allowed.discard(pin)
 
+    def _credential(self):
+        try:
+            key = self._credential_reader() if self._credential_reader is not None else os.environ.get(self._env)
+            _require(type(key) is str and 0 < len(key) <= 4096 and all(32 < ord(c) < 127 for c in key),
+                     "embedding.credential_unavailable")
+            return key
+        except Exception:
+            raise SearchError("embedding.credential_unavailable") from None
+
     def _post(self, text, key, current):
         conn = reply = timer = None
         deadline = time.monotonic() + self._timeout
@@ -552,6 +579,9 @@ class ProtectedHTTPEmbeddings:
         try:
             # No proxy discovery, redirects, application retries, query logging or arbitrary URL.
             conn = http.client.HTTPSConnection(self._host, port=self._port, timeout=self._timeout)
+            if self._global_only:
+                from .provider_https_transport import _global_connect
+                conn._create_connection = lambda *_a, **_kw: _global_connect(self._host, self._port or 443, deadline)
             body = canonical_json({"model": self.profile.model, "input": [text],
                                    "dimensions": self.profile.dimensions, "encoding_format": "float"})
             # DNS/TLS may have taken time. Recheck before sending ANY credential or
@@ -633,13 +663,11 @@ class ProtectedHTTPEmbeddings:
                          "embedding.egress_denied")
                 # Env is read only after both authorization checks. No client-supplied
                 # key, environment fallback, key in a DB, exception, or stored config.
-                key = os.environ.get(self._env)
-                _require(key and len(key) <= 4096 and all(32 < ord(c) < 127 for c in key),
-                         "embedding.credential_unavailable")
+                key = self._credential()
                 used = True
             def still_allowed():
                 with self._lock:
-                    return open_call and pin in self._allowed and current() is True
+                    return open_call and pin in self._allowed and current() is True and self._credential() == key
             return self._post(text, key, still_allowed)
 
         try:

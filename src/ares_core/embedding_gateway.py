@@ -19,7 +19,7 @@ from threading import RLock
 from urllib.parse import urlsplit
 
 from ._f04 import ControlError, check_time, timestamp, token, uid
-from .contracts import canonical_json, content_digest, digest_bytes, load_json, validate_contract
+from .contracts import canonical_json, content_digest, digest_bytes, load_json, validate_contract, validate_id
 from .gateway import ContextAccess, ModelGateway, ModelRequest, ProviderResult
 from .knowledge_search import (EmbeddingPin, EmbeddingProfile, EmbeddingReceipt, ProtectedHTTPEmbeddings,
                                SearchError, _metadata_text, _pin, _text)
@@ -35,12 +35,12 @@ def _json(obj):
     return canonical_json(obj).decode("utf-8")
 
 
-def _reference(scope, id, kind, body, until):
+def _reference(scope, id, kind, body, until, category="synthetic"):
     return validate_contract("ProtectedRef", {
         "version": {"entity": {"scope": scope, "kind": kind, "id": id},
                     "revision": 1, "content_digest": content_digest(body)},
         "content_kind": kind, "size_bytes": len(canonical_json(body)),
-        "category": "synthetic", "available_until": until})
+        "category": category, "available_until": until})
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,10 @@ class EmbeddingDeployment:
     input_price_per_million: str
     reserve_input_tokens: int
     timeout_seconds: int = 10
+    included_plan_authorized: bool = False
+    credential_version: str | None = None
+    shared_resource_key: str | None = None
+    data_category: str = "synthetic"
 
     def __post_init__(self):
         _need(type(self.profile) is EmbeddingProfile and type(self.timeout_seconds) is int
@@ -72,10 +76,20 @@ class EmbeddingDeployment:
         token(self.profile.model)
         token(self.profile.provider)
         validate_contract("Money", {"currency": self.currency, "amount": self.input_price_per_million})
+        _need(type(self.included_plan_authorized) is bool, "embedding.config_invalid")
+        if self.credential_version is not None: validate_id(self.credential_version)
+        if self.shared_resource_key is not None: token(self.shared_resource_key)
+        _need(self.data_category in ("synthetic","live_raw_teaching") and (self.data_category=="synthetic" or (self.route_kind=="customer_provider" and self.credential_version is not None and self.shared_resource_key is not None)),"embedding.config_invalid")
         self.transport(None)  # validate literal HTTPS, env variable NAME, timeout; no key access or I/O
         host = urlsplit(self.endpoint).hostname
-        _need((host in ("127.0.0.1", "::1") if self.route_kind == "customer_local"
-               else Decimal(self.input_price_per_million) > 0), "embedding.config_invalid")
+        rate = Decimal(self.input_price_per_million)
+        _need((host in ("127.0.0.1", "::1") and not self.included_plan_authorized if self.route_kind == "customer_local"
+               else ((self.route_kind == "customer_provider" and self.included_plan_authorized and rate == 0)
+                     or (not self.included_plan_authorized and rate > 0))), "embedding.config_invalid")
+
+    @property
+    def resource_key(self):
+        return self.shared_resource_key or self.profile.provider
 
     def check_input_bound(self, text):
         # Supported profiles have a byte-fallback tokenizer with at most 64 fixed
@@ -85,11 +99,11 @@ class EmbeddingDeployment:
                                "dimensions": self.profile.dimensions, "encoding_format": "float"})
         _need(len(wire) + 64 <= self.reserve_input_tokens, "embedding.gateway_denied")
 
-    def check_credential(self):
+    def check_credential(self, credential_reader=None):
         # Only called for an already-authorized exact pin and active route. Never
         # persist/return the secret; K02 checks again at the physical boundary.
-        k = os.environ.get(self.api_key_env)
-        _need(k and len(k) <= 4096 and all(32 < ord(c) < 127 for c in k), "embedding.credential_unavailable")
+        k = credential_reader() if credential_reader is not None else os.environ.get(self.api_key_env)
+        _need(type(k) is str and 0 < len(k) <= 4096 and all(32 < ord(c) < 127 for c in k), "embedding.credential_unavailable")
 
     def cost(self, tokens):
         with localcontext() as ctx:
@@ -97,9 +111,10 @@ class EmbeddingDeployment:
             amount = Decimal(self.input_price_per_million) * tokens / Decimal(1_000_000)
         return {"currency": self.currency, "amount": format(amount, "f")}
 
-    def transport(self, gate):
+    def transport(self, gate, credential_reader=None):
         return ProtectedHTTPEmbeddings(self.profile, endpoint=self.endpoint, api_key_env=self.api_key_env,
-                                       timeout_seconds=self.timeout_seconds, gateway=gate)
+                                       timeout_seconds=self.timeout_seconds, gateway=gate, credential_reader=credential_reader,
+                                       global_only=self.credential_version is not None and self.route_kind == "customer_provider")
 
 
 @dataclass(frozen=True)
@@ -211,14 +226,24 @@ class EmbeddingGateway:
     No route, grant, credential, default limit or fallback is installed here.
     """
     def __init__(self, session, scheduler, registry_session, material: EmbeddingMaterial,
-                 deployment: EmbeddingDeployment, *, allowed_endpoints, platform_admin=False):
+                 deployment: EmbeddingDeployment, *, allowed_endpoints, platform_admin=False, credential_reader=None, before_intent=None):
         _need(type(deployment) is EmbeddingDeployment and type(allowed_endpoints) in (tuple, frozenset)
               and 1 <= len(allowed_endpoints) <= 8 and deployment.endpoint in allowed_endpoints
               and registry_session.scope == session.scope and scheduler.session is session, "embedding.config_invalid")
         self.session, self.scheduler, self.registry, self.material = session, scheduler, registry_session, material
-        self.config, self._deployment = deployment, content_digest(asdict(deployment))
+        _need((credential_reader is None or callable(credential_reader)) and
+              (deployment.credential_version is None) == (credential_reader is None), "embedding.config_invalid")
+        _need(before_intent is None or callable(before_intent), "embedding.config_invalid")
+        self._credential_reader = credential_reader
+        self._before_intent = before_intent
+        d = asdict(deployment)
+        if d['shared_resource_key'] is None: d.pop('shared_resource_key')
+        if d['data_category']=='synthetic':d.pop('data_category')
+        if not d['included_plan_authorized'] and d['credential_version'] is None:
+            d.pop('included_plan_authorized'); d.pop('credential_version')
+        self.config, self._deployment = deployment, content_digest(d)
         self._flight = ContextVar("ares_exact_embedding_call", default=None)
-        self.gateway = ModelGateway(session, scheduler, providers={deployment.profile.provider: self._provider},
+        self.gateway = ModelGateway(session, scheduler, providers={deployment.resource_key: self._provider},
                                     context_access=self._access, platform_admin=platform_admin)
         self.workflow = LocalWorkflow(session, scheduler, self.gateway)
 
@@ -237,14 +262,18 @@ class EmbeddingGateway:
 
     def approve_document(self, port, ref, *, confirmed_synthetic=False, available_until):
         self._owner(port)
-        _need(confirmed_synthetic is True)
+        _need(confirmed_synthetic is True and self.config.data_category=="synthetic")
         pin, _ = port._document(ref)
         return port._approve(pin, deepcopy(ref), available_until)
 
     def approve_query(self, port, trusted_query, *, confirmed_synthetic=False, available_until):
         self._owner(port)
-        _need(confirmed_synthetic is True)
+        _need(confirmed_synthetic is True and self.config.data_category=="synthetic")
         return port._approve(port.query_pin(trusted_query), None, available_until)
+
+    def approve_live_query(self,port,trusted_query,*,authorize_live=False,available_until):
+        self._owner(port);_need(authorize_live is True and self.config.data_category=="live_raw_teaching")
+        return port._approve(port.query_pin(trusted_query),None,available_until)
 
     def revoke(self, port, pin):
         self._owner(port)
@@ -253,7 +282,7 @@ class EmbeddingGateway:
     def _access(self, req):
         flight = self._flight.get()
         allowed = flight is not None and req == flight[0] and flight[1]() is True
-        return ContextAccess(allowed, ("synthetic",), allowed)
+        return ContextAccess(allowed, (self.config.data_category,), allowed and self.config.data_category=="synthetic")
 
     def _provider(self, req):
         # F04 calls us only after it won its durable handoff; no ambient dispatch context,
@@ -298,7 +327,7 @@ class EmbeddingGateway:
             _need(math.isclose(math.hypot(*vec), 1, rel_tol=1e-12), "embedding.outcome_unknown")
         else:
             _need(rec["vector_le_f64"] is None, "embedding.outcome_unknown")
-        ref = _reference(self.session.scope, row["call"], "embedding_result", rec, ctx["available_until"])
+        ref = _reference(self.session.scope, row["call"], "embedding_result", rec, ctx["available_until"],self.config.data_category)
         return ProviderResult(ref, ti, 0, rec["cost"]), EmbeddingReceipt(vec, ti, ti), rec["status"]
 
     def _entry(self, row):
@@ -307,7 +336,7 @@ class EmbeddingGateway:
         claim = load_json(row["opened"])
         _need(entry["scope"] == self.session.scope and entry["operation_id"] == row["op"]
               and (entry["admission_id"], entry["epoch"]) == (claim["admission_id"], claim["epoch"])
-              and entry["provider_resource_key"] == self.config.profile.provider
+              and entry["provider_resource_key"] == self.config.resource_key
               and entry["reserved_input_tokens"] == self.config.reserve_input_tokens
               and entry["reserved_output_tokens"] == 0
               and entry["estimated_max_cost"] == self.config.cost(self.config.reserve_input_tokens),
@@ -393,8 +422,8 @@ class MeteredEmbeddings:
             _need(r is not None and self._route == {"entity": self._route["entity"], "revision": r[0]})
             p = load_json(r[1])
             _need(p["enabled"] is True and p["policy_id"] == self._route["entity"]["id"]
-                  and p["owner_domain"] == task["owner_domain"] and p["allowed_categories"] == ["synthetic"]
-                  and p["requested_model"] == self.profile.model and p["provider_resource_key"] == self.profile.provider
+                  and p["owner_domain"] == task["owner_domain"] and p["allowed_categories"] == [cfg.data_category]
+                  and p["requested_model"] == self.profile.model and p["provider_resource_key"] == cfg.resource_key
                   and (p["route_kind"], p["payer"]) == (cfg.route_kind, cfg.payer)
                   and (cfg.payer != "customer" or p["customer_authorized"] is True))
         return task["owner_domain"]
@@ -469,13 +498,13 @@ class MeteredEmbeddings:
         if row["opened"] is not None:
             return self._receipt(pin, current).vector
         s.config.check_input_bound(text)
-        s.config.check_credential()
-        ref = _reference(self._task["scope"], row["call"], "embedding_input", ctx, ctx["available_until"])
+        s.config.check_credential(s._credential_reader)
+        ref = _reference(self._task["scope"], row["call"], "embedding_input", ctx, ctx["available_until"],s.config.data_category)
         cfg = s.config
         request = ModelRequest(row["call"], row["op"], self._task["scope"], self._task, a["attempt_id"], a["epoch"],
                                row["step"], self._route, self.profile.model, cfg.payer, cfg.route_kind, ref,
                                cfg.reserve_input_tokens, 0, cfg.cost(cfg.reserve_input_tokens),
-                               min(a["expires_at"], ctx["available_until"]), ("synthetic",))
+                               min(a["expires_at"], ctx["available_until"]), (cfg.data_category,))
         claim = {"admission_id": a["admission_id"], "epoch": a["epoch"], "attempt": a["attempt_id"],
                  "context_digest": ref["version"]["content_digest"]}
         def live():
@@ -486,6 +515,8 @@ class MeteredEmbeddings:
             nonlocal result
             _need(p == pin)
             # Even when F04 is lost/rebuilt, a claimed operation can *only* be read.
+            if s._before_intent is not None:
+                _need(s._before_intent(request) is True, 'embedding.rate_deferred')
             if s.material._claim(row, claim):
                 key = s._flight.set((request, live, send, row, claim))
                 try:
@@ -509,7 +540,7 @@ class MeteredEmbeddings:
             return result
         # K02's transport validates HTTPS, bounds and normalizes the response, and
         # rechecks the exact in-memory pin + live fence directly before a single POST.
-        transport = cfg.transport(gate)
-        transport.approve_synthetic(pin, confirmed_synthetic=True)  # backed by the independently issued durable grant above
+        transport = cfg.transport(gate, s._credential_reader)
+        transport.approve_synthetic(pin, confirmed_synthetic=True) if cfg.data_category=="synthetic" else transport.approve_live_query(pin,authorize_live=True)
         transport.encode_checked(pin, text, live)
         return result.vector  # original verified bytes, not an extra normalization pass

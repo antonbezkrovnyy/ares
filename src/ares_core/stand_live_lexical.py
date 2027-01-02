@@ -69,8 +69,8 @@ class LiveLexicalResearchDomain(ParserResearchDomain):
     parser.evaluate deliberately remains false without independent controls;
     parser.run and the candidate-only validator report observed lexical behavior.
     """
-    def __init__(self,scope,*,source,rule_id,training,competing_rules,live_raw_source,runtime,prior_rows):
-        super().__init__(scope,source=source,rule_id=rule_id,training=training,controls=[],competing_rules=competing_rules,store_path=':memory:',live_raw_source=live_raw_source,owner_contract=CONTRACT)
+    def __init__(self,scope,*,source,rule_id,training,competing_rules,live_raw_source,runtime,prior_rows,catalog=None,semantic_query=None,web_search=None):
+        super().__init__(scope,source=source,rule_id=rule_id,training=training,controls=[],competing_rules=competing_rules,store_path=':memory:',live_raw_source=live_raw_source,owner_contract=CONTRACT,catalog=catalog,semantic_query=semantic_query,web_search=web_search)
         self._native=runtime;self._prior_rows=tuple(prior_rows)
         self.descriptor=replace(self.descriptor,definition_ref=_ref(self.scope,'descriptor',{'profile':FORMAT,'tools':[x.definition_ref for x in self.descriptor.tools]}),instruction_ref=_ref(self.scope,'instruction',CONTRACT),validator_ref=_ref(self.scope,'validator',{'id':'parser.live.lexical.candidate.v1','format':FORMAT}),task_types=(TASK,))
     @property

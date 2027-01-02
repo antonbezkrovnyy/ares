@@ -16,6 +16,8 @@ from .stand_learning import now,js,need
 from .stand_family_parser import budget_check
 from .stand_live_parser_queue import OccurrenceQueue
 from .stand_live_lexical import LiveLexicalResearchDomain,lexical_proof
+from .stand_live_semantic import for_task as semantic_for_task,configured_digest as semantic_digest
+from .stand_live_search import for_task as public_search_for_task
 from .stand_parser_round import ParserRound,op
 from .stand_parser_round_https import _gate,_denied,_provider_quota,ReviewedHTTPSRound,_limit_row
 from .stand_live_detached import DetachedRawStand,DetachedOccurrenceQueue,SnapshotRoundPort
@@ -150,7 +152,12 @@ class LiveRawCandidateRunner:
         preview=self.rounds.parse_active([{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raws[0]}])['rows'][0];need(preview['outcome']=='unknown_format','live_raw_candidate_already_recognized')
         q=_provider_quota(ep);need(b['max_input_tokens']+b['max_output_tokens']<=ep['plan']['context_tokens'] and b['max_output_tokens']<=ep['plan']['max_completion_tokens'],'live_raw_candidate_budget')
         end=min(m['expires_at_epoch'],claim['expires_at_epoch'],ep['expires_at_ms']//1000,ha['expires_at_ms']//1000,now()+b['lease_seconds']);need(now()+ha['timeout_seconds']+5<end,'live_raw_candidate_deadline')
-        v={'format':FORMAT,**self.queue.identity,'observation_id':oid,'attempt':attempt,'claim_id':claim['claim_id'],'claim_revision':claim['revision'],'manifest_digest':claim['manifest_digest'],'source_policy_digest':m['source_policy_digest'],'provider_policy_digest':m['provider_policy_digest'],'previous_pin':pin,'budget':b,'execution_mode':'detached' if prepare_only or self.detached else 'serial','state':'intent','task_id':None,'candidate_ref':None,'candidate_digest':None,'proof':None,'trace':None,'reason':None}
+        # Old prepared tasks retain their original tool surfaces, even when
+        # an owner enables new optional search/embedding providers later.
+        web_search=public_search_for_task(s) if prepared is None else None
+        search_sha=web_search.pin['policy_sha256'] if web_search is not None else (prepared.get('public_search_policy_sha256') if prepared is not None else None)
+        v={'format':FORMAT,**self.queue.identity,'observation_id':oid,'attempt':attempt,'claim_id':claim['claim_id'],'claim_revision':claim['revision'],'manifest_digest':claim['manifest_digest'],'source_policy_digest':m['source_policy_digest'],'provider_policy_digest':m['provider_policy_digest'],'previous_pin':pin,'budget':b,'public_search_policy_sha256':search_sha,'execution_mode':'detached' if prepare_only or self.detached else 'serial','state':'intent','task_id':None,'candidate_ref':None,'candidate_digest':None,'proof':None,'trace':None,'reason':None}
+        v['semantic_policy_digest']=prepared.get('semantic_policy_digest') if prepared is not None else semantic_digest(s)
         if prepared is not None:
             need(prepared['execution_mode']=='detached' and all(prepared[k]==v[k] for k in ('claim_id','claim_revision','manifest_digest','source_policy_digest','provider_policy_digest','previous_pin','budget')),'detached_raw_prepared_binding')
             # Atomic claim of ephemeral execution. The losing worker only reads
@@ -161,8 +168,16 @@ class LiveRawCandidateRunner:
                 v=self._save(db,prepared,state='started')
         else:
             with self.session.atomic() as db:db.execute('INSERT INTO stand_live_raw_candidate VALUES(?,?,?,?,?,?,?,?,NULL)',(*self.key,oid,attempt,js(v),content_digest(v)))
+        semantic=None
         try:
-            domain=LiveLexicalResearchDomain(s.scope,source=s.source,rule_id='live.raw.'+content_digest({'observation':oid,'attempt':attempt,'manifest':claim['manifest_digest']}),training=raws,competing_rules=rules['parsers'],live_raw_source=source,runtime=s.runtime.binary,prior_rows=prior)
+            if prepared is not None:
+                expected_search=prepared.get('public_search_policy_sha256')
+                web_search=public_search_for_task(s) if expected_search is not None else None
+                need((web_search.pin['policy_sha256'] if web_search is not None else None)==expected_search,'live_raw_candidate_search_pin')
+            if v.get('semantic_policy_digest') is not None:
+                need(semantic_digest(s)==v['semantic_policy_digest'],'live_semantic_prepared_policy')
+                semantic=semantic_for_task(s,raws[0],claim)
+            domain=LiveLexicalResearchDomain(s.scope,source=s.source,rule_id='live.raw.'+content_digest({'observation':oid,'attempt':attempt,'manifest':claim['manifest_digest']}),training=raws,competing_rules=rules['parsers'],live_raw_source=source,runtime=s.runtime.binary,prior_rows=prior,web_search=web_search,**({'catalog':semantic.catalog,'semantic_query':semantic.semantic} if semantic is not None else {}))
             try:
                 with ResearchMaterial(':memory:',s.scope,live_source=source) as material:
                     f=s.feedback(oid,attempt);need(content_digest(f['feedback_ref'])==rep['feedback_digest'],'live_raw_candidate_feedback');task=s.reconciler.related_task(f['feedback_ref']['entity']['id'],'parser',TaskPlan.for_domain(domain));need(task['state']=='REQUESTED' and task['trigger_ref']==f['feedback_ref'] and task['input_refs']==domain.task_inputs,'live_raw_candidate_task')
@@ -196,6 +211,10 @@ class LiveRawCandidateRunner:
                     try:
                         bind={'format':BINDING,**self.rounds.identity,'policy_digest':content_digest(ep),'case_id':op(['live-raw',claim['manifest_digest'],claim['claim_id']]),'task_ref':tr,'route_ref':route,'domain':'parser','classification':CATEGORY,'origin_manifest_digest':content_digest(m),'plan_sha256':content_digest(b),'suite_sha256':content_digest({'criterion':'lexical_candidate_only','prior_rows_digest':content_digest(prior)}),'expires_at_ms':end*1000,'raw_source':m['raw_source'],'raw_manifest_digest':claim['manifest_digest'],'raw_material_expires_at_epoch':m['expires_at_epoch']};gate.bind(bind,authorize=True)
                         worker=s.store.session(s.scope,uid(),roles=('worker','domain'),domain='parser');pol=_Policy(tr,worker.principal_id,self.session.principal_id,route,domain);adm=scheduler.start(tid,uid(),expected_revision=task['revision'],operation_id=uid(),ttl_seconds=end-now(),executor_id=worker.principal_id)
+                        if semantic is not None:
+                            try:semantic.dispatch(tid,current=current,until=until);sem_state="settled"
+                            except Exception:sem_state="unavailable_or_unconfirmed"  # no retry
+                            with self.session.atomic() as db:v=self._save(db,v,semantic_query_state=sem_state,semantic_query_task_id=semantic.query_task_id)
                         class Bridge(ResearchBridge):
                             def _prepare(self,ctx):
                                 request,aid=super()._prepare(ctx)
@@ -208,7 +227,10 @@ class LiveRawCandidateRunner:
                                     delay=allowed['retry_after_ms']
                                     time.sleep(min(1.0,delay/1000) if delay is not None else .25)
                                 return request,aid
-                            def _owner_progress(self):return {'candidate_only':True,'independent_controls_available':False,'capture_semantics_verified':False}
+                            def _owner_progress(self):
+                                progress={'candidate_only':True,'independent_controls_available':False,'capture_semantics_verified':False,'semantic_search_available':semantic is not None and semantic.vec is not None}
+                                if domain._web_search is not None:progress['public_search_topics']=domain._web_search.pin['topics']
+                                return progress
                         bridge=Bridge(workflow,material,domain,adm,route,provider,policy=pol,max_input_tokens=b['max_input_tokens'],max_output_tokens=b['max_output_tokens']);engine=AgentEngine(worker,domain,bridge,policy=pol,limits=EngineLimits(max_model_calls=b['model_calls'],max_tool_calls=b['tool_calls'],max_parallel_reads=1,context_results=b['context_results'],context_evidence=b['context_evidence'],max_corrections=b['max_corrections']))
                         remaining=b['max_steps']
                         while remaining>0:
@@ -231,6 +253,8 @@ class LiveRawCandidateRunner:
                 if old[0]['state'] in ('intent','started'):
                     self._save(db,old[0],state='needs_reconcile',reason='candidate_unconfirmed',trace=self._accounting(old[0]['task_id']))
                     if j['state']=='claimed':self.queue._save(db,j,state='needs_reconcile',reason='claim_requires_review')
+        finally:
+            if semantic is not None:semantic.close()
         return self.status(oid,attempt)
 
 
