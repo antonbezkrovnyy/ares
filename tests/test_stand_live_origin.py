@@ -21,9 +21,9 @@ from test_stand_delivery_horizon import event,now
 
 
 @contextmanager
-def receiver(root,pd,collector):
+def receiver(root,pd,collector,*,port=0):
     cmd=[sys.executable,'-m','ares_core.stand_ingress','--root',str(root),'--runtime',str(runtime_binary()),
-         '--source',SOURCE,'--port','0','--batch-rows','4','--idle-timeout-seconds','1','--poll-seconds','.05',
+         '--source',SOURCE,'--port',str(port),'--batch-rows','4','--idle-timeout-seconds','1','--poll-seconds','.05',
          '--approve-local-processing','--delivery-v2','--live-origin-policy-digest',pd,'--collector-config-sha256',collector]
     p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT);out=bytearray();ready=None
     try:
