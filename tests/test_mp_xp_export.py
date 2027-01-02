@@ -14,11 +14,12 @@ from ares_core.mp_xp_export import compile_xp,_compile,build_candidate,export_ca
 from ares_core.siem_handoff import HandoffPolicy
 from ares_core.asa106100_fixture import owner_rules
 class _Drop(Exception):pass
-def evaluate_ast(rules,mapping,raw):
-    cond,rows=_compile(rules,mapping);env={"$ares_raw":raw}
+def evaluate_ast(rules,mapping,raw,*,captured_raw=None):
+    cond,rows=_compile(rules,mapping);env={"$ares_raw":raw if captured_raw is None else captured_raw}
     def ev(e):
         if e.kind=="literal":return e.value
         if e.kind=="var":return env[e.value]
+        if e.kind=="auto_body":return raw
         if e.kind=="item":return env["_"]
         if e.kind=="list_at":return ev(e.args[0])[e.value]
         if e.kind in ("map","filter"):
@@ -104,8 +105,9 @@ def mutate(rules,cp=None,cn=None):
 class CompilerTests(unittest.TestCase):
     def test_independent_controls_determinism(self):
         rules,_,ex,_,mapping,target=fixture_suite();formula=compile_xp(rules,mapping)
-        self.assertEqual(hashlib.sha256(formula.encode()).hexdigest(),"d7d55419b6a07ade2a2683fe6d8051871ffb1e59274d384714419301d85c2edf")
+        self.assertEqual(hashlib.sha256(formula.encode()).hexdigest(),"b432f6feda1c81ecb4d3eb1dbb801effbb84f187ddc7cf06e13f0282d2fc01b1")
         self.assertTrue(formula.startswith("TEXT = '{$ares_raw=REST}'\nCOND = "))
+        self.assertNotIn(" mod ",formula);self.assertEqual(formula.count("mod("),3)
         for absent in ("regex(","match(","submessage(","eval(","NUMBER}"):self.assertNotIn(absent,formula)
         for e,t in zip(ex,target):
             with self.subTest(e["id"]):self.assertEqual(evaluate_ast(rules,mapping,e["raw"]),t["expected"])
@@ -137,6 +139,13 @@ class CompilerTests(unittest.TestCase):
         updated=capability_matrix(extended=True)
         self.assertEqual(updated["format"],"ares.mp-siem-xp-capabilities/1.1.1")
         self.assertNotEqual(content_digest(updated),"f814c70253d89c57d90014250ad0480acb4cef8b13be9af5425a04b178738660")
+    def test_outer_whitespace_loss_in_rest_capture_fails_closed(self):
+        rules,_,examples,_,mapping,target=fixture_suite()
+        raw=examples[0]["raw"]
+        self.assertEqual(evaluate_ast(rules,mapping,raw,captured_raw=raw),target[0]["expected"])
+        self.assertIsNone(evaluate_ast(rules,mapping,raw+" ",captured_raw=raw))
+        self.assertIsNone(evaluate_ast(rules,mapping," "+raw,captured_raw=raw))
+        self.assertIsNone(evaluate_ast(rules,mapping,None,captured_raw=raw))
     def test_differential_mutations(self):
         rules=owner_rules("+05:30");mapping=fixture_mapping(rules);raw=fixture_raw(fixture_facts())
         rows=[raw[:i]+c+raw[i+1:] for i in range(0,len(raw),7) for c in (" ","~","é")]

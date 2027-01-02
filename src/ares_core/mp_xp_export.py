@@ -147,6 +147,10 @@ def _render(e,item_scope=False):
         if type(v) is int:return str(v)
         lit(v);q="'" if '"' in v else '"';return q+v+q
     if e.kind=="var":return var(e.value).value
+    if e.kind=="auto_body":
+        # Exactly one read-only automatic service field; not a caller field.
+        _require(not item_scope and e.value=="body" and not e.args,"xp.raw_body_scope")
+        return "body"
     if e.kind=="item":
         _require(item_scope and e.value=="_" and not e.args,"xp.list_item_scope");return "_"
     if e.kind=="list_at":
@@ -158,7 +162,11 @@ def _render(e,item_scope=False):
     if e.kind=="call":
         _require(not item_scope or e.value not in ("split","join","unique"),"xp.list_scope")
         call(e.value,*e.args);return e.value+"("+", ".join(_render(arg,item_scope) for arg in e.args)+")"
-    if e.kind=="bin":binary(e.value,*e.args);return "("+_render(e.args[0],item_scope)+" "+e.value+" "+_render(e.args[1],item_scope)+")"
+    if e.kind=="bin":
+        binary(e.value,*e.args)
+        # XP 28.0 modulo has call syntax. Preserve AST semantics.
+        if e.value=="mod":return "mod("+_render(e.args[0],item_scope)+", "+_render(e.args[1],item_scope)+")"
+        return "("+_render(e.args[0],item_scope)+" "+e.value+" "+_render(e.args[1],item_scope)+")"
     if e.kind=="not":return "(not "+_render(e.args[0],item_scope)+")"
     raise BundleError("xp.syntax")
 def _statements(rows,depth=0):
@@ -380,7 +388,16 @@ def _compile(rules,mapping,*,chain_authority=None):
     components=d.get("parser_components")
     check_parser(p,n,components)
     fields=_checked_mapping(p,n,mapping);selected=selected_class(rules,mapping)
-    b=Builder();captures=compile_parser(b,p,n,components);normalized=_normalize(b,n,captures)
+    b=Builder()
+    # REST alone is not a strict outer-whitespace fidelity boundary. Compare
+    # against the automatic raw-event body before parsing; fail closed if
+    # the original body is absent or different from the capture.
+    original=Expr("auto_body","body");captured=var("$ares_raw")
+    b.guard(ne(original,lit(None)))
+    b.guard(eq(length(original),length(captured)))
+    b.guard(eq(original,captured))
+    b.finish(0,drop=True)
+    captures=compile_parser(b,p,n,components);normalized=_normalize(b,n,captures)
     if selected is not None:emit_class_gate(b,rules,normalized,selected)
     _map(b,fields,normalized)
     return parser_condition(p),tuple(b.rows)

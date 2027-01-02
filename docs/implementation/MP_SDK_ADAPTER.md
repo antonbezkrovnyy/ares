@@ -146,6 +146,21 @@ modification, time and pipe budgets, private file readback, and no ambient
 secret inheritance. The fixture adapter is programmatic-test-only; its receipt
 ares.mp-siem-xp-sdk-fixture-receipt/1.0.0 is incompatible with the official
 receipt verifier. The CLI accepts only the official profile; it cannot certify
-a fixture result as official. Actual vendor SDK execution is still unverified
-until an authorized owner-provided 28.0 installation is available. No target
+a fixture result as official. Execution under the direct official adapter profile
+is still unverified; the separate compatibility study below is not that receipt. No target
 product was imported and no product-side behavioral result is claimed.
+
+## Controlled ASA XP compatibility result
+
+A separate Linux Wine compatibility study successfully compiled and replayed
+one synthetic Cisco ASA 106100 candidate using genuine RCC 1.2.4429 and
+normalizer-cli 28.0.6218. All 17 independently expected controls matched:
+4 normalized events and 13 rejections, including whitespace mutations.
+
+The export generator uses modulo call syntax and checks the automatic event
+body against the REST capture before parsing to preserve whole-message
+fidelity. This result is limited to the tested candidate and its controls.
+It is not a vendor-certified Linux SDK installation, a direct official SDK
+adapter receipt, proof of general XP compatibility, MP SIEM product import,
+or product-side behavior verification. The ordinary candidate remains
+unverified unless it passes its own applicable acceptance gates.
