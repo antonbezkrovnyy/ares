@@ -105,11 +105,14 @@ services:
         bind: {create_host_path: false}
     ports:
       - {target: 3000, published: '${ARES_MON_GRAFANA_PORT:?}', host_ip: '${ARES_MON_GRAFANA_LISTEN:?}', protocol: tcp}
-    networks: [metrics-internal]
+    # Only the UI can publish a port. Docker intentionally omits port NAT
+    # for internal-only bridges; exporter/Prometheus stay isolated.
+    networks: [metrics-internal, grafana-ui]
     restart: unless-stopped
     logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
 networks:
   metrics-internal: {internal: true}
+  grafana-ui: {internal: false}
 volumes:
   runtime-state:
     external: true

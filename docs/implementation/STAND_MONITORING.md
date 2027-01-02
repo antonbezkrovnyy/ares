@@ -34,7 +34,12 @@ change Grafana's admin password in the UI during this pilot; an explicit
 credential rotation procedure is a separate migration.
 
 Grafana loopback URL is `http://127.0.0.1:3000/d/ares-operations`. The only
-published monitoring port is Grafana. Prometheus and metric exporter stay
+published monitoring port is Grafana. Its dedicated UI bridge enables the
+explicit host-port mapping (Docker does not implement port publishing on an
+internal-only bridge). Grafana also joins the private scrape network; no
+other monitoring service joins the UI bridge. The UI bridge permits routing
+for Grafana, so this is not an absolute container egress firewall; telemetry
+and update checks remain disabled. Prometheus and metric exporter stay
 internal, have no Docker socket, and exporter uses a separate randomly generated
 stable token in two private, UID-specific files. Grafana reads its own admin
 password through a protected file, anonymous login is disabled, analytics/update
@@ -66,7 +71,9 @@ release references:
 [Prometheus](https://prometheus.io/download/) and
 [Grafana Docker](https://grafana.com/grafana/download/13.4.1?edition=oss&platform=docker)).
 Promtool validates the actual scrape configuration. Start/status verifies
-container IDs, image IDs, network and host bindings, runtime-state read-only
+container IDs, image IDs, nonroot UIDs, exact network membership (including
+only Grafana on the UI bridge), requested and actual published host bindings,
+runtime-state read-only
 mount, Grafana database health, anonymous API refusal, actual authenticated
 provisioned dashboard and datasource, and real Prometheus query
 `up{job="ares"} == 1` through Grafana. Partial metadata is represented by
@@ -82,5 +89,6 @@ The hosted workflow tests actual local Docker images, HTTPS/HTTP loopback,
 Vector/Rust known + unknown, K06 feedback, actual offline scripted F04 accounting,
 explicit synthetic queue metadata (not a learned parser), Grafana authenticated
 query/dashboards, unauthorized scrape denial and monitoring restart preserving
-a pre-restart time-series sample. No external model request. The workflow must
+a pre-restart time-series sample. Readiness failures report only a fixed
+reason code, never response bodies or credentials. No external model request. The workflow must
 pass before claiming actual deployment readiness.

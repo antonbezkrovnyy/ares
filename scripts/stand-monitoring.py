@@ -7,11 +7,15 @@ from urllib.parse import urlencode
 REPO=Path(__file__).resolve().parents[1]
 IMAGES={'prometheus':'prom/prometheus:v3.13.7','grafana':'grafana/grafana:13.4.1-ubuntu'}
 SERVICES=('metrics','prometheus','grafana')
+FAILURE_CODES=frozenset(('services_not_running','private_network','ui_network','network_membership','container_image','container_ports','container_published_ports','container_network','docker_socket_forbidden','runtime_mount','container_state','container_identity','container_user','grafana_health','grafana_anonymous','grafana_dashboard','grafana_datasource','prometheus_query','prometheus_scrape','api_response','command_failed'))
 ID=re.compile(r'sha256:[a-f0-9]{64}')
 PROJECT=re.compile(r'ares-stand-[a-f0-9]{16}')
-class MonitorError(ValueError):pass
+class MonitorError(ValueError):
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__('monitor.'+reason)
 def need(ok,reason):
-    if not ok:raise MonitorError('monitor.'+reason)
+    if not ok:raise MonitorError(reason)
 def private_dir(path):
     s=path.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o077,'private_directory')
 def read(path,uid=0,max_bytes=65536):
@@ -129,16 +133,46 @@ def service_ids(directory,c,pins):
     return out
 def container_state(cid,service,c,pins):
     if cid is None:return {'state':'absent','running':False}
-    data=json.loads(docker('inspect','--format','{"status":{{json .State.Status}},"running":{{json .State.Running}},"restarting":{{json .State.Restarting}},"restarts":{{.RestartCount}},"exit":{{.State.ExitCode}},"image":{{json .Image}},"ports":{{json .HostConfig.PortBindings}},"mounts":{{json .Mounts}},"networks":{{json .NetworkSettings.Networks}}}',cid))
+    data=json.loads(docker('inspect','--format','{"status":{{json .State.Status}},"running":{{json .State.Running}},"restarting":{{json .State.Restarting}},"restarts":{{.RestartCount}},"exit":{{.State.ExitCode}},"image":{{json .Image}},"ports":{{json .HostConfig.PortBindings}},"actual_ports":{{json .NetworkSettings.Ports}},"user":{{json .Config.User}},"mounts":{{json .Mounts}},"networks":{{json .NetworkSettings.Networks}}}',cid))
     wanted=pins['operator' if service=='metrics' else service]['id'];need(data['image']==wanted,'container_image')
     expected={'3000/tcp':[{'HostIp':c['listen'],'HostPort':str(c['port'])}]} if service=='grafana' else {}
     need((data['ports'] or {})==expected,'container_ports')
-    need(set(data['networks'])=={c['project']+'-monitoring_metrics-internal'},'container_network')
+    # Docker can accept HostConfig.PortBindings but omit the actual NAT on
+    # an internal-only network. An exposing image can also report null
+    # port entries; these are not published ports.
+    actual=data['actual_ports'] or {}
+    need(type(actual) is dict,'container_published_ports')
+    published={port:bindings for port,bindings in actual.items() if bindings is not None}
+    running=data['status']=='running' and data['running'] and not data['restarting']
+    need((published==expected if running else published in ({},expected)),'container_published_ports')
+    networks={c['project']+'-monitoring_metrics-internal'}
+    if service=='grafana':networks.add(c['project']+'-monitoring_grafana-ui')
+    need(set(data['networks'])==networks,'container_network')
+    need(data['user']=={'metrics':'65532:65532','prometheus':'65534:65534','grafana':'472:472'}[service],'container_user')
     mounts=data['mounts'];need(all(m.get('Destination')!='/var/run/docker.sock' and not str(m.get('Source','')).endswith('/docker.sock') for m in mounts),'docker_socket_forbidden')
     if service=='metrics':
         rows=[m for m in mounts if m.get('Destination')=='/var/lib/ares'];need(len(rows)==1 and rows[0].get('Name')==c['project']+'_runtime-state' and rows[0].get('RW') is False,'runtime_mount')
     need(data['status'] in ('created','restarting','running','removing','paused','exited','dead') and type(data['running']) is bool and type(data['restarting']) is bool and type(data['restarts']) is int and type(data['exit']) is int,'container_state')
-    return {'state':data['status'],'running':data['status']=='running' and data['running'] and not data['restarting'],'restart_count':data['restarts'],'exit_code':data['exit']}
+    return {'state':data['status'],'running':running,'restart_count':data['restarts'],'exit_code':data['exit']}
+def verify_networks(c,ids):
+    prefix=c['project']+'-monitoring_'
+    for name,internal,members,reason in (
+            ('metrics-internal',True,set(ids.values()),'private_network'),
+            ('grafana-ui',False,{ids['grafana']},'ui_network')):
+        value=json.loads(docker('network','inspect',prefix+name,'--format','{"internal":{{json .Internal}},"driver":{{json .Driver}},"containers":{{json .Containers}}}'))
+        need(value['internal'] is internal and value['driver']=='bridge',reason)
+        need(type(value['containers']) is dict and set(value['containers'])==members,'network_membership')
+
+def verification_reason(exc):
+    # Closed metadata only, never raw exception text, URLs, response or secrets.
+    if isinstance(exc,MonitorError):return exc.reason if exc.reason in FAILURE_CODES else 'verification_failed'
+    if isinstance(exc,ssl.SSLError):return 'grafana_tls_failed'
+    if isinstance(exc,ConnectionRefusedError):return 'grafana_connect_refused'
+    if isinstance(exc,TimeoutError):return 'grafana_connect_timeout'
+    if isinstance(exc,http.client.HTTPException):return 'grafana_http_protocol'
+    if isinstance(exc,OSError):return 'grafana_connection_failed'
+    return 'grafana_api_contract'
+
 class LocalTLS(http.client.HTTPSConnection):
     def __init__(self,address,host,port,context):
         self.address=address;super().__init__(host,port,context=context,timeout=5)
@@ -163,13 +197,15 @@ def verify_api(directory,c,password):
 def status(directory,c,pins,password,wait=False):
     deadline=time.monotonic()+(180 if wait else 0)
     while True:
-        states={k:container_state(cid,k,c,pins) for k,cid in service_ids(directory,c,pins).items()}
+        states={}
         try:
+            ids=service_ids(directory,c,pins)
+            for k,cid in ids.items():states[k]=container_state(cid,k,c,pins)
             need(all(v['running'] for v in states.values()),'services_not_running')
-            network=c['project']+'-monitoring_metrics-internal';need(docker('network','inspect',network,'--format','{{.Internal}}').strip()==b'true','private_network')
+            verify_networks(c,ids)
             verified=verify_api(directory,c,password);return {'services':states,**verified,'grafana_url':f"{c['protocol']}://{c['access_ip']}:{c['port']}/d/ares-operations"},True
-        except (MonitorError,OSError,ValueError,TypeError,KeyError,http.client.HTTPException):
-            if time.monotonic()>=deadline:return {'services':states,'grafana_database':'unavailable','dashboard_provisioned':False,'prometheus_scrape_up':False},False
+        except (MonitorError,OSError,ValueError,TypeError,KeyError,http.client.HTTPException) as exc:
+            if time.monotonic()>=deadline:return {'services':states,'grafana_database':'unavailable','dashboard_provisioned':False,'prometheus_scrape_up':False,'failure_reason':verification_reason(exc)},False
             time.sleep(2)
 def main(argv=None):
     cli=argparse.ArgumentParser(allow_abbrev=False);sub=cli.add_subparsers(dest='action',required=True)
@@ -198,6 +234,6 @@ def main(argv=None):
         if a.action=='stop':
             compose(directory,c,pins,'stop',*SERVICES);print('Monitoring stopped; both data volumes retained, ARES unchanged.');return 0
         out,ready=status(directory,c,pins,password,wait=a.action=='start');print(json.dumps(out,sort_keys=True));return 0 if ready else 1
-    except (MonitorError,OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,http.client.HTTPException):
-        print('monitor.failed_closed',file=sys.stderr);return 1
+    except (MonitorError,OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,http.client.HTTPException) as exc:
+        print('monitor.failed_closed:'+verification_reason(exc),file=sys.stderr);return 1
 if __name__=='__main__':raise SystemExit(main())

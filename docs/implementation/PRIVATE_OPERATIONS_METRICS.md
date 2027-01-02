@@ -40,7 +40,10 @@ Prometheus and Grafana container deployment are separate acceptance tests.
 
 Use three independent services on a dedicated internal monitoring network:
 the exporter above (no Docker socket, no host port), Prometheus (no Docker
-socket or published port), Grafana (loopback only by default). Keep exporter
+socket or published port), Grafana (loopback only by default). Grafana also
+uses a dedicated UI bridge because Docker port publishing does not work on
+an internal-only bridge; neither exporter nor Prometheus joins the UI bridge.
+Grafana routing is not an absolute egress firewall. Keep exporter
 volume read-only; configure a separate token file copy for Prometheus with
 that service's exact UID/0600. A trusted host installer generates the random
 token once, does not output it, and stores both private copies under a
