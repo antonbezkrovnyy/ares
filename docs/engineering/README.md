@@ -15,6 +15,7 @@
 | [COMMON_CONTRACTS.md](COMMON_CONTRACTS.md) | S01–S04: research request, message envelopes, scope, наблюдения, версии знаний. |
 | [AGENT_ENGINE.md](AGENT_ENGINE.md) | S05: агентный цикл, требования, workflow, ресурсные лимиты и восстановление. |
 | [CONTROL_AND_OPERATIONS.md](CONTROL_AND_OPERATIONS.md) | S06: стенд, конфигурация, здоровье, наблюдаемость. |
+| [PERSISTENCE_AND_RUNTIME.md](PERSISTENCE_AND_RUNTIME.md) | Предложение перехода с файлового стенда на целевой PostgreSQL, контракты очереди/доставки, поэтапная реализация, миграция и приёмка. |
 | [DATA_INTELLIGENCE_DOMAINS.md](DATA_INTELLIGENCE_DOMAINS.md) | S07–S10: три домена, версии, validation, impact и публикация. |
 | [SIEM_COMMUNITY.md](SIEM_COMMUNITY.md) | S11–S13: vendor feasibility, пакет знаний, квитанция, доступ к результату. |
 | [RUNTIME_AND_EXPORT.md](RUNTIME_AND_EXPORT.md) | S14–S17: IR, compiler, Runtime, буфер, replay, JSON, export. |
