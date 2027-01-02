@@ -28,7 +28,8 @@ from .engine import AgentEngine
 from .engine_types import Limits as EngineLimits
 from .experiment_admission import CaseClock, ExperimentAdmission, ProviderPlan, CONTEXT_RESULT_LIMIT
 from .gateway import ModelGateway, RoutePolicy
-from .knowledge_registry import KnowledgeRegistry, KnowledgeError
+from .knowledge_registry import KnowledgeError
+from .stand_knowledge_backend import configure_postgres, open_registry, KnowledgeBackendError
 from .knowledge_pilot import _Policy
 from .llm_provider import LEGACY_RULE_FORMATS
 from .orchestration import LocalWorkflow
@@ -107,13 +108,14 @@ class StandResearch:
     and the predeclared full Runtime suite are not provider context. A failed or
     uncertain dispatch is not reopened as a new model attempt by this adapter.
     """
-    def __init__(self, stand):
+    def __init__(self, stand, *, existing_knowledge=False):
         _need(type(stand) is RuntimeStand and stand._lock_fd is not None, "stand_required")
         self.stand = stand
         self.scope = stand.scope
         self.key = stand.session.scope_key
         self.root = stand.root / "research"
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        if not existing_knowledge:
+            self.root.mkdir(mode=0o700, exist_ok=True)
         _private_dir(self.root)
         with stand.session.atomic() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS stand_research_cases(
@@ -122,7 +124,7 @@ class StandResearch:
             db.execute("""CREATE TABLE IF NOT EXISTS stand_research_approved(
                 scope TEXT NOT NULL, ref TEXT NOT NULL, purpose TEXT NOT NULL,
                 PRIMARY KEY(scope,ref))""")
-        self.registry = KnowledgeRegistry(self.root / "knowledge.db", gate=self._gate)
+        self.registry = open_registry(stand,self._gate,require_existing=existing_knowledge)
         self.reader = self.registry.session(self.scope, stand.operator_id, roles=("auditor",))
 
     def __enter__(self):
@@ -865,6 +867,7 @@ def main(argv=None):
     def approve(q,name):
         q.add_argument("--"+name,required=True,type=Path)
         q.add_argument("--"+name+"-sha256",required=True)
+    q=subs.add_parser("configure-knowledge-postgres");q.add_argument("--schema",required=True)
     q=subs.add_parser("prepare");approve(q,"plan");approve(q,"suite")
     q.add_argument("--allow-synthetic-model-material",action="store_true")
     q=subs.add_parser("publish-catalog");approve(q,"catalog")
@@ -886,6 +889,10 @@ def main(argv=None):
             q.add_argument("--expected-bundle-id",required=True);q.add_argument("--operation-id",required=True)
     a=p.parse_args(argv)
     try:
+        if a.command=="configure-knowledge-postgres":
+            with RuntimeStand.open(a.root,runtime_binary=a.runtime) as stand:
+                result=configure_postgres(stand,a.schema)
+            print(_json(result));return 0
         with RuntimeStand.open(a.root,runtime_binary=a.runtime) as stand, StandResearch(stand) as svc:
             cmd=a.command;cid=getattr(a,"case_id",None)
             if cmd=="prepare":
@@ -924,7 +931,7 @@ def main(argv=None):
             elif cmd in {"activate","replay"}:result=getattr(svc,cmd)(cid,a.expected_bundle_id,a.operation_id)
             else:result=getattr(svc,cmd.replace("-","_"))(cid)
         print(_json(result));return 0
-    except StandResearchError as exc:
+    except (StandResearchError,KnowledgeBackendError) as exc:
         print(_json({"error":str(exc)}));return 1
     except Exception:
         # No provider body, credentials, paths, source material or exception

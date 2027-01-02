@@ -42,9 +42,9 @@ _MAX_INT = 2**53 - 1
 _MAX_SCAN = 4096
 _MAX_PAGE = 128
 _CHECKS = {"positive", "negative", "boundary", "regression"}
-_MIGRATION_FILE = "001_registry.sql"
-_MIGRATION = files(__package__).joinpath("knowledge_migrations", _MIGRATION_FILE).read_text("utf-8")
-_CHECKSUM = sha256(_MIGRATION.encode()).hexdigest()
+_MIGRATIONS = tuple((n, body, sha256(body.encode()).hexdigest())
+    for n, name in ((1, "001_registry.sql"), (2, "002_stand_binding.sql"))
+    for body in (files(__package__).joinpath("knowledge_migrations", name).read_text("utf-8"),))
 _MIGRATION_DDL = "CREATE TABLE IF NOT EXISTS k01_migrations(version INTEGER PRIMARY KEY, checksum TEXT NOT NULL)"
 
 
@@ -186,19 +186,20 @@ def _pg():
 def _install(db):
     db.execute(_MIGRATION_DDL)
     rows = db.execute("SELECT version,checksum FROM k01_migrations ORDER BY version").fetchall()
-    if not rows:
-        # Only the committed SQL asset is split. It has no procedural bodies, SQL
-        # literals containing semicolons, or request-controlled fragments.
-        for statement in _MIGRATION.split(";"):
+    expected = [(n,digest) for n,_,digest in _MIGRATIONS]
+    _need(rows == expected[:len(rows)], "knowledge.migration_mismatch")
+    for n,body,digest in _MIGRATIONS[len(rows):]:
+        # Only committed migration assets are split; no request-controlled SQL.
+        for statement in body.split(";"):
             if statement.strip():
                 db.execute(statement)
-        db.execute("INSERT INTO k01_migrations(version,checksum) VALUES(?,?)", (1, _CHECKSUM))
+        db.execute("INSERT INTO k01_migrations(version,checksum) VALUES(?,?)",(n,digest))
     _verify_migration(db)
 
 
 def _verify_migration(db):
     _need(db.execute("SELECT version,checksum FROM k01_migrations ORDER BY version").fetchall()
-          == [(1, _CHECKSUM)], "knowledge.migration_mismatch")
+          == [(n,digest) for n,_,digest in _MIGRATIONS], "knowledge.migration_mismatch")
 
 
 class _PgStatements:
@@ -308,6 +309,32 @@ class PostgreSQLKnowledgeRegistry(_Authority):
 
     def _tx(self, *, write=False):
         return _pg_tx(self._dsn, self._schema, write=write)
+
+    def _stand_binding(self, identity, *, create=False):
+        # Private installation composition, not a KnowledgeSession operation.
+        _need(type(identity) is dict and set(identity)=={"format","scope","source","operator_id","schema","binding_id"}
+              and identity["format"]=="ares.stand.k01-backend/1" and identity["schema"]==self._schema
+              and _plain(identity["source"],128), "knowledge.binding_invalid")
+        scope=_scope(identity["scope"])
+        key=_json(scope)
+        try:
+            _need(all(str(UUID(identity[k]))==identity[k] and UUID(identity[k]).version==4
+                      for k in ("operator_id","binding_id")), "knowledge.binding_invalid")
+        except (ValueError,TypeError,AttributeError):
+            raise KnowledgeError("knowledge.binding_invalid") from None
+        value=_json(identity)
+        digest=sha256(value.encode()).hexdigest()
+        with self._tx(write=create) as db:
+            row=db.execute("SELECT digest,body FROM k01_stand_binding WHERE scope=?",(key,)).fetchone()
+            if create:
+                # A pending local binding may only resume before domain material exists.
+                for table in ("k01_candidates","k01_evidence","k01_releases","k01_operations","k01_history"):
+                    _need(db.execute("SELECT 1 FROM "+table+" WHERE scope=? LIMIT 1",(key,)).fetchone() is None,
+                          "knowledge.binding_scope_not_fresh")
+                if row is None:
+                    db.execute("INSERT INTO k01_stand_binding(scope,digest,body) VALUES(?,?,?)",(key,digest,value))
+                    row=(digest,value)
+            _need(row==(digest,value),"knowledge.binding_mismatch")
 
     def close(self):
         pass  # Transactions create and close their own independent connections.

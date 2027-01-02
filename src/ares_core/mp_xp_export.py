@@ -543,15 +543,13 @@ def run_approved_request(registry_path,request_path,request_sha256,directory,*,s
 def run_stand_chain_request(root,request_path,request_sha256,directory,*,synthetic_authorized,runtime=None):
     """Owner's existing private stand lock + existing K01 reader; no publish/activate/replay."""
     _require(synthetic_authorized is True,"xp.request_authority")
-    from .runtime_stand import RuntimeStand,_private_dir,_owned_file
+    from .runtime_stand import RuntimeStand
     from .stand_research import StandResearch
     try:
         with RuntimeStand.open(root,runtime_binary=runtime) as stand:
-            # Never create an empty research registry to make an export appear
-            # authorized. Existing owner knowledge is required.
-            research=_private_dir(stand.root/"research")
-            os.close(_owned_file(research/"knowledge.db",writable=False))
-            with StandResearch(stand) as svc:
+            # Never create an empty research registry to make export appear authorized.
+            # The selected local or PostgreSQL authority must already be bound.
+            with StandResearch(stand,existing_knowledge=True) as svc:
                 return run_approved_request(stand.root/"bundles.db",request_path,request_sha256,directory,
                     synthetic_authorized=True,knowledge_reader=svc.reader,_stand_identity=(stand.scope,stand.source))
     except BundleError:raise
