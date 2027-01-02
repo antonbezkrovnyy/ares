@@ -18,6 +18,11 @@ class InstallerTests(TestCase):
         self.run_plan('--approve-live-neuraldeep','--live-parallel','13',ok=False)
         self.run_plan('--approve-live-neuraldeep','--live-model-timeout','3600',ok=False)
         self.run_plan('--approve-live-neuraldeep','--live-model-calls','121',ok=False)
+        full=self.run_plan('--approve-live-neuraldeep','--live-max-jobs','1763')
+        self.assertIn('live_buffer_count=1763',full)
+        self.assertIn('live_metadata_limit=9007199254740991',full)
+        self.run_plan('--approve-live-neuraldeep','--live-buffer-count','2000','--live-metadata-limit','1000',ok=False)
+
     def test_exact_pins_and_directory(self):
         for x in (('--release','latest'),('--source-commit','deadbeef'),('--directory','/tmp/ares'),('--vector-port','65536')):
             self.run_plan(*x,ok=False)

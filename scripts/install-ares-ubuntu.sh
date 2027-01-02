@@ -3,16 +3,17 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240
 while (($#)); do
     case "$1" in
-      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls)
+      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls)
         (($# >= 2)) || die "Missing argument: $1"
         case "$1" in
           --release) release=$2;; --source-commit) commit=$2;; --directory) base=$2;;
           --vector-listen) listen=$2;; --vector-port) port=$2;; --web-public-ip) public=$2;;
           --web-bind-ip) bind=$2;; --web-cert-dir) cert=$2;;
           --live-until-epoch) live_until=$2;; --live-max-jobs) live_jobs=$2;;
+          --live-buffer-count) live_buffer=$2;; --live-metadata-limit) live_metadata=$2;;
           --live-parallel) live_parallel=$2;; --live-task-deadline) live_deadline=$2;;
           --live-model-timeout) live_timeout=$2;; --live-model-calls) live_model_calls=$2;;
           --live-tool-calls) live_tool_calls=$2;;
@@ -59,11 +60,12 @@ PY
 plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
 if ((public_vector)); then plan+=$'\npublic_vector_ingress=1'; fi
 if ((live)); then
-    for v in "$live_until" "$live_jobs" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls"; do
+    [[ -n "$live_buffer" ]] || live_buffer=$live_jobs
+    for v in "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls"; do
         [[ "$v" =~ ^[1-9][0-9]{0,15}$ ]] || die 'Invalid positive live learning parameter.'
     done
-    ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
-    plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
+    ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_buffer>=live_parallel && live_buffer<=live_metadata && live_buffer<=2199023255551 && live_metadata<=9007199254740991 && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
+    plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_buffer_count=%s\nlive_metadata_limit=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
 fi
 if ((dry)); then
     printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch during dry run. No changes made.'
@@ -148,7 +150,7 @@ private_file "$D/broker-policy.json"
 phase control-init python3 scripts/stand-control.py init "$D" --collect-poll-seconds 1 --collect-limit 8 --temporal-poll-seconds 3 --max-ticks 64 --activity-timeout-seconds 780 --docker-stop-seconds 900 --retention-seconds 86400 --publish-limit 8 --broker-policy "$D/broker-policy.json" --broker-policy-sha256 "$(sha256sum "$D/broker-policy.json" | cut -d' ' -f1)"
 phase images pilot install "$D" "${flags[@]}"
 phase broker-start stand start "$D"
-if ((live)); then phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit --ttl-seconds "$live_deadline"; else phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit; fi
+if ((live)); then phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit --ttl-seconds "$live_deadline" --buffer-count "$live_buffer" --buffer-bytes "$((live_buffer*4096))" --max-observations "$live_metadata"; else phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit; fi
 phase knowledge-provision python3 scripts/stand-k01.py provision "$D" --approve-fresh-k01
 phase temporal-provision python3 scripts/stand-control.py provision "$D" --approve-fresh-temporal
 phase baseline-files stand sample-prepare "$D"

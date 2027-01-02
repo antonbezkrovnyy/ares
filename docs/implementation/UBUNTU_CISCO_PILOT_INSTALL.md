@@ -92,7 +92,15 @@ Default owner-approved task budget: Qwen model `qwen4-unlim-xl`, 12 concurrent
 workers, shared 120 requests/minute, 138k context and 16,384 completion tokens,
 120 model/240 tool calls per task, 3,600s task deadline, 900s request timeout.
 The local queue defaults to the pilot's 100 retained-source observation capacity,
-not a provider limit; change `--live-max-jobs` for the evaluation as appropriate.
+not a provider limit; set `--live-max-jobs` to the intended corpus size (e.g.
+1763 for that many distinct deliveries). Unless overridden with
+`--live-buffer-count`, raw retention capacity follows this queue setting.
+Bytes are derived from the runtime's 4096-byte maximum frame. The raw retention
+deadline and disk spool give backpressure, not infinite throughput. Metadata
+storage is separate: `--live-metadata-limit` is an explicit owner capacity,
+defaulting to the wire representation ceiling (no practical arbitrary lifetime
+cap). Keep disk space under observation; this pilot does not compact all
+historical failed-observation metadata.
 Other explicit controls are `--live-parallel`, `--live-task-deadline`,
 `--live-model-timeout`, `--live-model-calls`, `--live-tool-calls` and
 `--live-until-epoch`. The standing approval lasts until revoked or the chosen
