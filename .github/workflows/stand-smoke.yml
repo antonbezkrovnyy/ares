@@ -6,6 +6,10 @@ on:
     paths:
       - '.github/workflows/stand-smoke.yml'
       - 'Dockerfile'
+      - 'compose.pg-occurrence-ci.yaml'
+      - 'src/ares_core/postgres*.py'
+      - 'src/ares_core/postgres_migrations/**'
+      - 'tests/test_postgres_*.py'
       - '.dockerignore'
       - 'compose.stand.yaml'
       - 'compose.stand-worker.yaml'
@@ -348,3 +352,32 @@ jobs:
           result=unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(0 if result.wasSuccessful() and result.testsRun==3 and not result.skipped else 1)
           PY
+
+  postgres-v2-foundations:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/ares-pg-v2-ci"
+          git init --quiet "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual PostgreSQL 17, native Rust, provider receipts and derived-domain gates (fake HTTPS)
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-pg-v2-ci
+        run: |
+          set -euo pipefail
+          export ARES_PG_OCCURRENCE_TEST_PASSWORD="$(openssl rand -hex 24)"
+          compose=(docker compose -p ares-pg-v2-ci -f compose.pg-occurrence-ci.yaml)
+          trap '"${compose[@]}" down -v --remove-orphans' EXIT
+          "${compose[@]}" build test
+          "${compose[@]}" up -d --wait postgres
+          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py; do
+            "${compose[@]}" run --rm --no-deps test python -m ares_core.acceptance --pattern "$pattern"
+          done

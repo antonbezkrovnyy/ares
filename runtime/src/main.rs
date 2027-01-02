@@ -4,6 +4,7 @@ mod parser_graph;
 mod evaluate_stream;
 mod normalization_primitives;
 mod normalization_chain;
+mod normalization_preview;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde::{
@@ -630,6 +631,46 @@ fn validate_module_definition(d:&ModuleDefinition)->Res<()> {
     }
     Ok(())
 }
+fn validate_normalizer(n:&Norm,p:&Parser)->Res<()> {
+    check(
+        n.capture_schema == p.capture_schema
+            && size(n.fields.len())
+            && unique(n.fields.iter().map(|f| f.name.as_str())),
+        "normalization.shape",
+    )?;
+    normalization_chain::validate(n)?;
+    for f in &n.fields {
+        let metadata = f.operation.metadata()?;
+        check(
+            TOKEN.is_match(&f.name)
+                && p.captures.iter().any(|c| c.name == f.capture)
+                && f.typ == metadata.output_type,
+            "normalization.field",
+        )?;
+        check(
+            f.unit.as_deref() == metadata.unit.as_deref(),
+            "normalization.unit",
+        )?;
+        check(
+            match metadata.parameters.as_str() {
+                "exact-dictionary" => {
+                    let entries = metadata.max_entries.ok_or("normalization.primitive_manifest")?;
+                    let chars = metadata.max_key_characters.ok_or("normalization.primitive_manifest")?;
+                    (1..=entries).contains(&f.mapping.len())
+                        && f.mapping.iter().all(|(k, v)| {
+                            !k.is_empty() && k.chars().count() <= chars && TOKEN.is_match(v)
+                        })
+                }
+                "fixed-utc-offset" => f.mapping.len() == 1
+                    && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some(),
+                "none" => f.mapping.is_empty(),
+                _ => return Err("normalization.primitive_manifest"),
+            },
+            "normalization.mapping",
+        )?;
+    }
+    Ok(())
+}
 impl Artifact {
     fn validate(&self) -> Res<()> {
         let (ps, ns, ts) = (&self.parsers, &self.normalizers, &self.taxonomies);
@@ -665,43 +706,7 @@ impl Artifact {
                 .iter()
                 .find(|p| p.r == n.parser)
                 .ok_or("dependency.parser")?;
-            check(
-                n.capture_schema == p.capture_schema
-                    && size(n.fields.len())
-                    && unique(n.fields.iter().map(|f| f.name.as_str())),
-                "normalization.shape",
-            )?;
-            normalization_chain::validate(n)?;
-            for f in &n.fields {
-                let metadata = f.operation.metadata()?;
-                check(
-                    TOKEN.is_match(&f.name)
-                        && p.captures.iter().any(|c| c.name == f.capture)
-                        && f.typ == metadata.output_type,
-                    "normalization.field",
-                )?;
-                check(
-                    f.unit.as_deref() == metadata.unit.as_deref(),
-                    "normalization.unit",
-                )?;
-                check(
-                    match metadata.parameters.as_str() {
-                        "exact-dictionary" => {
-                            let entries = metadata.max_entries.ok_or("normalization.primitive_manifest")?;
-                            let chars = metadata.max_key_characters.ok_or("normalization.primitive_manifest")?;
-                            (1..=entries).contains(&f.mapping.len())
-                                && f.mapping.iter().all(|(k, v)| {
-                                    !k.is_empty() && k.chars().count() <= chars && TOKEN.is_match(v)
-                                })
-                        }
-                        "fixed-utc-offset" => f.mapping.len() == 1
-                            && f.mapping.get("offset").and_then(|v| fixed_offset(v)).is_some(),
-                        "none" => f.mapping.is_empty(),
-                        _ => return Err("normalization.primitive_manifest"),
-                    },
-                    "normalization.mapping",
-                )?;
-            }
+            validate_normalizer(n,p)?;
         }
         for t in ts {
             let n = ns
@@ -1159,6 +1164,29 @@ fn semantic_lineage(event:&V)->Res<V> {
     }
     Ok(json!(result))
 }
+type NormalizedValues<'a> = (BTreeMap<&'a str,V>,BTreeMap<&'a str,V>,Vec<String>,bool);
+fn normalize_captures<'a>(p:&Parser,n:&'a Norm,caps:&Caps<'_>)->Res<NormalizedValues<'a>> {
+    let mut vals = BTreeMap::new();
+    let mut line = BTreeMap::new();
+    let mut diagnostics = vec![];
+    let mut required_fail = false;
+    for f in &n.fields {
+        let (v, path) = &caps[f.capture.as_str()];
+        match v.as_ref().ok_or("missing").and_then(|v| normalization_chain::execute(n,f,v)) {
+            Ok(v) => {
+                vals.insert(f.name.as_str(), v);
+                let mut origin=json!({"parser":p.r,"capture":f.capture,"path":path,"normalization":n.r,"operation":f.operation.name()});
+                if n.chain_policy.is_some(){origin["chain"]=normalization_chain::lineage(n,f)?;}
+                line.insert(f.name.as_str(),origin);
+            }
+            Err(reason) => {
+                diagnostics.push(format!("normalization.{}.{reason}", f.name));
+                required_fail |= f.required;
+            }
+        }
+    }
+    Ok((vals,line,diagnostics,required_fail))
+}
 impl Bundle {
     fn evaluate(&self,x:&Input)->Res<V> {
         self.evaluate_match(x,parse_input(&self.a.parsers,self.a.parser_components.as_deref().unwrap_or(&[]),x)?)
@@ -1175,25 +1203,7 @@ impl Bundle {
         if let Some(scope)=normalization_chain::scope(n) {
             if scope!=&x.scope {return Ok(failure("normalization_error",&matched,"normalization.chain_scope"));}
         }
-        let mut vals = BTreeMap::new();
-        let mut line = BTreeMap::new();
-        let mut diagnostics = vec![];
-        let mut required_fail = false;
-        for f in &n.fields {
-            let (v, path) = &caps[f.capture.as_str()];
-            match v.as_ref().ok_or("missing").and_then(|v| normalization_chain::execute(n,f,v)) {
-                Ok(v) => {
-                    vals.insert(f.name.as_str(), v);
-                    let mut origin=json!({"parser":p.r,"capture":f.capture,"path":path,"normalization":n.r,"operation":f.operation.name()});
-                    if n.chain_policy.is_some(){origin["chain"]=normalization_chain::lineage(n,f)?;}
-                    line.insert(f.name.as_str(),origin);
-                }
-                Err(reason) => {
-                    diagnostics.push(format!("normalization.{}.{reason}", f.name));
-                    required_fail |= f.required;
-                }
-            }
-        }
+        let (vals,line,mut diagnostics,required_fail)=normalize_captures(p,n,&caps)?;
         if required_fail {
             return Ok(result(
                 "normalization_error",
@@ -1384,6 +1394,11 @@ fn run() -> Res<V> {
     validate_normalization_catalog()?;
     let args: Vec<_> = std::env::args().collect();
     check((3..=4).contains(&args.len()), "cli.usage")?;
+    if args[1]=="normalize-preview" {
+        let artifact=file(&args[2])?;
+        let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};
+        return normalization_preview::evaluate(artifact,rows);
+    }
     if args[1]=="parse-preview"||args[1]=="inspect-graph" {
         let preview=load_preview_all(file(&args[2])?)?;
         let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};

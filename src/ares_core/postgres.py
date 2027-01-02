@@ -18,10 +18,11 @@ import threading
 from typing import Any
 
 from .state import Json, StateError, StateSession
+from .postgres_provider_sql import TABLE as _PROVIDER_TABLE, QUERIES as _PROVIDER_QUERIES, DDL_HASHES as _PROVIDER_DDL
 
 _SCHEMA = re.compile(r'[a-z_][a-z0-9_]{0,62}\Z')
 _MIGRATIONS = ((1, '001_f02.sql'), (2, '002_f04_temporal.sql'), (3, '003_wire_outbox.sql'),
-               (4, '004_knowledge_feedback.sql'), (5, '005_occurrence_queue.sql'), (6, '006_occurrence_control.sql'))
+               (4, '004_knowledge_feedback.sql'), (5, '005_occurrence_queue.sql'), (6, '006_occurrence_control.sql'), (7, '007_provider_egress.sql'))
 _JSON_FIELDS = {'task_id': 'effect_task_id', 'state': 'effect_state',
                 'source_task_id': 'requirement_source_task_id'}
 _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(?,?,?,?,?)'
@@ -176,6 +177,10 @@ def _rows(cursor):
 def _query(statement: str) -> str:
     # Known F02 JSON scalar expressions become indexed typed projections.
     # Keep stored JSON as text (even escaped U+0000 is valid canonical JSON).
+    if _PROVIDER_TABLE.search(statement):
+        if statement not in _PROVIDER_QUERIES:
+            raise StateError('storage.unsupported_statement')
+        return statement.replace('?', '%s')
     if not _TABLE.search(statement) or not re.match(r'\s*(SELECT|INSERT|UPDATE|DELETE)\b', statement):
         raise StateError('storage.unsupported_statement')
     for alias in ('', 'h.'):
@@ -197,7 +202,7 @@ class _F02Connection:
     def execute(self, statement: str, params=()):
         psycopg, _ = _driver()
         if statement.lstrip().startswith('CREATE '):
-            if sha256(' '.join(statement.split()).encode()).hexdigest() not in _PROVISIONING or params:
+            if sha256(' '.join(statement.split()).encode()).hexdigest() not in (_PROVISIONING | _PROVIDER_DDL) or params:
                 raise StateError('storage.migration_required')
             # The constructor's local provision() call is intentionally a no-op;
             # the already verified migration created exactly that table/index.
@@ -214,7 +219,10 @@ class _F02Connection:
             statement = ('INSERT INTO f02_history(scope,kind,id,revision,value,'
                          'effect_task_id,effect_state,requirement_source_task_id) '
                          'VALUES(?,?,?,?,?,?,?,?)')
-        query = _query(statement)
+        if statement == "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?" and tuple(params) in (('f04_call',),('provider_egress_handoff',)):
+            query = 'SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname=current_schema() AND tablename=%s'
+        else:
+            query = _query(statement)
         try:
             return self._db.execute(query, params)
         except psycopg.Error:

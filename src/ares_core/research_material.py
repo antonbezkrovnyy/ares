@@ -20,6 +20,7 @@ from .contracts import canonical_json, content_digest, load_json, validate_contr
 from .engine_types import EngineError, checked_ref, require
 from .control_capacity import MAX_TASK_MODEL_CALLS
 from .live_raw_contract import CATEGORY as LIVE_RAW_CATEGORY,check_source
+from .live_derived_contract import CATEGORY as LIVE_DERIVED_CATEGORY,check_source as check_derived_source
 
 CATEGORY = "synthetic"
 OWNERS = frozenset({"parser", "normalization", "taxonomy"})
@@ -55,11 +56,13 @@ class ResearchMaterial:
     constructed ResearchBridge has to install current owner/admission read guards.
     Deletion and volume encryption are operator responsibilities; revoke cuts off reads.
     """
-    def __init__(self, path, scope, *, clock=None, live_source=None):
+    def __init__(self, path, scope, *, clock=None, live_source=None, derived_source=None):
         self.scope = validate_contract("Scope", scope)
         self._scope = canonical_json(self.scope).decode()
         self.live_source = None if live_source is None else check_source(live_source,material=True)
-        self.category = CATEGORY if self.live_source is None else LIVE_RAW_CATEGORY
+        self.derived_source=None if derived_source is None else check_derived_source(derived_source)
+        require(self.derived_source is None or (self.live_source is None and str(path)==":memory:" and self.derived_source["scope"]==self.scope),"policy.denied")
+        self.category = LIVE_DERIVED_CATEGORY if self.derived_source is not None else CATEGORY if self.live_source is None else LIVE_RAW_CATEGORY
         require(self.live_source is None or (str(path)==":memory:" and self.live_source["scope"]==self.scope),"policy.denied")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if str(path) != ":memory:":
@@ -74,7 +77,7 @@ class ResearchMaterial:
                 os.close(fd)
         self._db = sqlite3.connect(path, isolation_level="IMMEDIATE", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        if self.live_source is not None:self._db.execute("PRAGMA temp_store=MEMORY")
+        if self.live_source is not None or self.derived_source is not None:self._db.execute("PRAGMA temp_store=MEMORY")
         self._lock, self._guards = RLock(), {}
         with self._db:
             self._db.executescript("""
@@ -122,6 +125,12 @@ class ResearchMaterial:
         require(available_until<=until and (datetime.fromisoformat(available_until.replace("Z","+00:00"))-self.clock()).total_seconds()<=self.live_source["max_raw_ttl_seconds"],"policy.denied")
         return self._authorize(task_ref,route_policy_ref,domain,None,available_until)
 
+    def authorize_derived_task(self,task_ref,route_policy_ref,domain,*,derived_source,authorize,available_until):
+        require(authorize is True and self.category==LIVE_DERIVED_CATEGORY and check_derived_source(derived_source)==self.derived_source and domain==self.derived_source["domain"] and type(available_until) is str,"policy.denied")
+        until=timestamp(datetime.fromtimestamp(self.derived_source["expires_at_ms"]/1000,timezone.utc))
+        require(available_until<=until,"policy.denied")
+        return self._authorize(task_ref,route_policy_ref,domain,None,available_until)
+
     def _authorize(self,task_ref,route_policy_ref,domain,research_id,available_until):
         task = validate_contract("EntityRef", task_ref)
         policy = validate_contract("PolicyRef", route_policy_ref)
@@ -134,6 +143,7 @@ class ResearchMaterial:
                        research_id=check_id(research_id or task["id"]),
                        available_until=available_until, category=self.category)
         if self.live_source is not None:binding["live_source"]=copy.deepcopy(self.live_source)
+        if self.derived_source is not None:binding["derived_source"]=copy.deepcopy(self.derived_source)
         encoded = _encode(binding, 4096)
         with self._lock, self._db:
             self._db.execute("INSERT OR IGNORE INTO k05_grant VALUES(?,?,?,1)",
@@ -150,7 +160,7 @@ class ResearchMaterial:
             require(row is not None and row["active"] == 1, "policy.denied")
             g = load_json(row["binding"])
         require(g["task"] == task_ref and g["route"] == route and
-                g["category"] == self.category and g.get("live_source")==self.live_source and (domain is None or g["domain"] == domain), "policy.denied")
+                g["category"] == self.category and g.get("live_source")==self.live_source and g.get("derived_source")==self.derived_source and (domain is None or g["domain"] == domain), "policy.denied")
         require(g["available_until"] is None or timestamp(self.clock()) < g["available_until"], "input.expired")
         return g
 

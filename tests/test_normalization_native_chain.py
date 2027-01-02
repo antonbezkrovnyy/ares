@@ -117,6 +117,20 @@ class NativeChainTests(unittest.TestCase):
         result=rt.evaluate(bundle,[data])[0];self.assertEqual(result["event"]["lineage"]["core.action"]["chain"],self.chain_expected["action"])
         _validate_result(result,bundle["manifest"],data["scope"],data["source"],data["observation_id"],262144)
         _verify_event_artifact(result,bundle)
+        # Owner-local preview executes exactly the same typed reusable chain
+        # on verified parser captures; no dummy Taxonomy or bypass of K01.
+        from ares_core.compiler import compile_parser_preview
+        from ares_core.normalization_chain import chain_scope
+        from ares_core.normalization_native_preview import native_normalization_stage
+        preview_scope=chain_scope(n)
+        row={**data,"scope":preview_scope}
+        captures=rt._call("parse-preview",compile_parser_preview([self.p]),[row])[0]
+        self.assertEqual(captures["outcome"],"unique_match")
+        pref={"scope":preview_scope,"domain":"parser","kind":"rule","id":self.p["id"],"version":self.p["version"],"digest":"a"*64}
+        envelope={"scope":preview_scope,"upstream_ref":pref,"observation_id":row["observation_id"],"stage":captures}
+        stages,_=native_normalization_stage(rt,preview_scope,self.p,n,pref,[envelope])
+        self.assertEqual(stages[0]["outcome"],"normalized")
+        self.assertEqual(stages[0]["values"]["action"]["lineage"]["chain"],self.chain_expected["action"])
         tampered=deepcopy(result);tampered["event"]["lineage"]["core.action"]["chain"]["steps"][0]["transform"]["digest"]="a"*64
         with self.assertRaises(ValueError):_verify_event_artifact(tampered,bundle)
         foreign={**data,"scope":{**data["scope"],"tenant_id":ID()}}
