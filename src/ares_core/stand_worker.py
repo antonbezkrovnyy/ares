@@ -1,7 +1,7 @@
 """Persistent opt-in owner-local stand collector and approved Parser run queue.
 
 This is a supervisor of the actual K06/StandResearch/F02-F04 ports, not a new
-research engine. Default mode collects durable failure receipts only. It never
+research engine. Default mode resumes durable first intake attempts and collects failure receipts. It never
 sends external model requests or automatically publishes/activates/replays.
 """
 from __future__ import annotations
@@ -290,7 +290,7 @@ class WorkerJournal:
                            ("interrupted",_json(prior),content_digest(prior),*self.key,row["run_id"]))
             body={"format":RUN,"identity":self.identity,"run_id":run_id,"state":"running","started_at_epoch":now,
                   "stopped_at_epoch":None,"last_tick_at_epoch":None,"limits":asdict(limits),"cycles":0,
-                  "collected_receipts_recorded":0,"jobs_started":0,"last_outcome":"started"}
+                  "collected_receipts_recorded":0,"recovered_initial_attempts_recorded":0,"jobs_started":0,"last_outcome":"started"}
             db.execute("INSERT INTO stand_worker_runs VALUES(?,?,?,?,?,?,?,?)",
                        (*self.key,run_id,"running",now,_json(body),content_digest(body)))
 
@@ -307,11 +307,13 @@ class WorkerJournal:
             (run["state"],_json(run),content_digest(run),*self.key,run["run_id"])).rowcount
         _need(count==1,"run_missing")
 
-    def tick_receipt(self,run_id,*,collected,now,outcome):
+    def tick_receipt(self,run_id,*,collected,now,outcome,recovered_initial=0):
+        _int(recovered_initial,0,128)
         with self.session.atomic() as db:
             r=self._run(db,run_id);_need(r["state"]=="running","run_state")
             r.update(last_tick_at_epoch=now,cycles=r["cycles"]+1,
-                     collected_receipts_recorded=r["collected_receipts_recorded"]+collected,last_outcome=outcome)
+                     collected_receipts_recorded=r["collected_receipts_recorded"]+collected,
+                     recovered_initial_attempts_recorded=r.get("recovered_initial_attempts_recorded",0)+recovered_initial,last_outcome=outcome)
             self._save_run(db,r)
 
     def stop_run(self,run_id,now,outcome):
@@ -507,7 +509,7 @@ class StandWorker:
         _need(type(limits) is WorkerLimits,"invalid_limits")
         stop=stop if stop is not None else Event()
         _need(isinstance(stop,Event),"invalid_stop")
-        rid=str(uuid4());started=False;attempted=0;collected=0;jobs=0;outcome="stopped"
+        rid=str(uuid4());started=False;attempted=0;collected=0;recovered=0;jobs=0;outcome="stopped"
         rate_gates=_WorkerRateGates(limits.max_approved_jobs)
         with _daemon_lock(self.root):
             try:
@@ -518,6 +520,7 @@ class StandWorker:
                             journal=WorkerJournal(stand)
                             if not started:
                                 journal.start_run(rid,limits,_now());started=True
+                            recovered_batch=stand.recover_initial(limit=limits.collect_limit);recovered+=recovered_batch
                             receipts=stand.collect(limit=limits.collect_limit)
                             collected+=len(receipts)
                             candidates=journal.candidates(limits.collect_limit)
@@ -532,7 +535,7 @@ class StandWorker:
                                     if (limits.enable_loopback_provider and jobs<limits.max_approved_jobs
                                         and ready and not stop.is_set()):
                                         if _execute(journal,svc,ready[0],rid,_now(),stop,rate_gates):jobs+=1
-                            journal.tick_receipt(rid,collected=len(receipts),now=_now(),outcome="polled")
+                            journal.tick_receipt(rid,collected=len(receipts),now=_now(),outcome="polled",recovered_initial=recovered_batch)
                     except StandError as exc:
                         if str(exc)!="stand.busy":raise
                         # Busy owner lock is not a work receipt nor a failed task.
@@ -550,7 +553,7 @@ class StandWorker:
                         # recorded run may remain stale, never claim liveness.
                         pass
         return {"format":FORMAT,"run_id":rid,"scope":self.identity["scope"],"source":self.identity["source"],
-                "cycle_attempts":attempted,"collected_receipts_observed":collected,"jobs_started_observed":jobs,
+                "cycle_attempts":attempted,"collected_receipts_observed":collected,"recovered_initial_attempts_observed":recovered,"jobs_started_observed":jobs,
                 "network_mode":"explicit_synthetic_loopback_only" if limits.enable_loopback_provider else "disabled",
                 "publication_authority":False,"activation_authority":False,"replay_authority":False,
                 "liveness":"not_probed","stopped":True}
@@ -625,6 +628,18 @@ def status(root):
     finally:os.close(fd)
 
 
+def _open_for_run(root,runtime,limits,stop,startup_attempts):
+    _int(startup_attempts,1,1000000)
+    for i in range(startup_attempts):
+        if stop.is_set():return None
+        try:return StandWorker(root,runtime_binary=runtime)
+        except StandError as exc:
+            if str(exc)!="stand.busy":raise
+            if stop.is_set():return None
+            if i+1==startup_attempts:raise WorkerError("worker.startup_busy") from None
+            if stop.wait(limits.poll_seconds):return None
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument("--root",type=Path,required=True);p.add_argument("--runtime",type=Path)
@@ -637,6 +652,7 @@ def main(argv=None):
     run=sub.add_parser("run");run.add_argument("--poll-seconds",type=int,default=5)
     run.add_argument("--collect-limit",type=int,default=32);run.add_argument("--max-approved-jobs",type=int,default=0)
     run.add_argument("--enable-loopback-provider",action="store_true");run.add_argument("--cycles",type=int)
+    run.add_argument("--startup-attempts",type=int,default=1)
     a=p.parse_args(argv)
     try:
         if a.command=="status":result=status(a.root)
@@ -650,7 +666,8 @@ def main(argv=None):
             stopped=Event()
             def stop(*_):stopped.set()
             for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,stop)
-            result=StandWorker(a.root,runtime_binary=a.runtime).run(limits,stop=stopped)
+            worker=_open_for_run(a.root,a.runtime,limits,stopped,a.startup_attempts)
+            result=worker.run(limits,stop=stopped) if worker else {"format":FORMAT,"run_started":False,"reason":"stop_before_identity","stopped":True,"liveness":"not_probed"}
         print(_json(result),flush=True);return 0
     except WorkerError as exc:print(_json({"error":str(exc)}),flush=True);return 1
     except (StandError,ObservationError):

@@ -115,6 +115,7 @@ function render(s){
     meta(agents,"Daemon lock evidence",label(w.daemon_lock));
     meta(agents,"Last recorded run",label(w.latest_recorded_run?.state));
     meta(agents,"Last recorded tick",time(w.latest_recorded_run?.last_tick_at_epoch));
+    meta(agents,"Recovered first attempts (recorded run)",fmt(w.latest_recorded_run?.recovered_initial_attempts_recorded));
     meta(agents,"Recorded provider mode",w.latest_recorded_run?.limits?.enable_loopback_provider?"Explicit local loopback":"Network disabled");
     meta(agents,"Live health probe","Not performed");
     outcomes(agents,w.queue_states,total(w.queue_states));

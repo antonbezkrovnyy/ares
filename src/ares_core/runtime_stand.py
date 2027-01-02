@@ -360,10 +360,17 @@ class RuntimeStand:
         _need(self.active_pin() is not None,"stand.source_not_bootstrapped")
         return self.flow.ingest(self.scope,self.source,upload_id,position,raw)
 
+    def ingest_bytes(self, upload_id, position, raw):
+        _need(self.active_pin() is not None,"stand.source_not_bootstrapped")
+        return self.flow.ingest_bytes(self.scope,self.source,upload_id,position,raw)
+
     def observation(self,observation_id):
         result=self.flow.status(self.scope,observation_id)
         _need(result["source"]==self.source,"stand.scope")
         return result
+
+    def recover_initial(self, *, limit=32):
+        return self.flow.process_pending_initial(self.scope,self.source,limit=limit)
 
     def collect(self,*,limit=32):
         return self.reconciler.collect(self.source,limit=limit)

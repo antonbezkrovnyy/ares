@@ -1,0 +1,315 @@
+"""Private Vector HTTP-to-RuntimeStand delivery adapter; not a syslog receiver.
+
+Each Vector-assigned event UUID is a stable F07 upload ID (position zero).
+Only an all-committed batch gets HTTP 200; partial commits are retry-safe.
+Source/scope is the owner-local initialized stand, not supplied by the sender.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+from collections import Counter
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import ipaddress
+import math
+import os
+from pathlib import Path
+import signal
+import threading
+import time
+
+from .contracts import MAX_WIRE_BYTES, canonical_json, load_json, validate_id
+from .domains.rules import token
+from .f07_pilot import runtime_binary
+from .runtime_flow import FlowError
+from .runtime_stand import RuntimeStand, StandError, _owned_file, _private_dir
+
+
+class IngressError(ValueError):
+    """Closed, adapter-owned error codes only."""
+
+
+def require(ok, code):
+    if not ok:
+        raise IngressError(code)
+
+
+def _body_bound(batch_rows, frame_bytes):
+    # Compact Vector NDJSON, exact UUID and standard padded base64 overhead.
+    envelope=len(canonical_json({'id':'00000000-0000-4000-8000-000000000000','raw_b64':''}))+1
+    bound=batch_rows*(envelope+4*((frame_bytes+2)//3))
+    require(bound<=MAX_WIRE_BYTES,'ingress.batch_wire_bound')
+    return bound
+
+
+def decode_batch(body, batch_rows):
+    """Validate complete closed envelope before any state mutation."""
+    lines=body.split(b'\n',batch_rows)
+    if lines[-1]==b'':
+        lines.pop()
+    require(1<=len(lines)<=batch_rows and all(lines),'ingress.batch_shape')
+    seen=set();rows=[]
+    for line in lines:
+        try:
+            item=load_json(line)
+            require(type(item) is dict and set(item)=={'id','raw_b64'},'ingress.event_shape')
+            id_=validate_id(item['id']);encoded=item['raw_b64']
+            require(type(encoded) is str and id_ not in seen,'ingress.event_shape')
+            rb=base64.b64decode(encoded,validate=True)
+            require(base64.b64encode(rb).decode('ascii')==encoded,'ingress.event_base64')
+        except (ValueError,TypeError,binascii.Error):
+            raise IngressError('ingress.event_shape') from None
+        seen.add(id_);rows.append((id_,rb))
+    return rows
+
+
+@contextmanager
+def exclusive_ingress(root):
+    """Daemon lifetime lease separate from the short RuntimeStand lock."""
+    import fcntl
+    root=_private_dir(Path(root))
+    try:
+        fd=_owned_file(root/'.ingress.lock',create=True)
+    except FileExistsError:
+        fd=_owned_file(root/'.ingress.lock')
+    try:
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            raise IngressError('ingress.already_running') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _identity(stand):
+    return (canonical_json(stand.scope),stand.source,stand.operator_id,stand.policy,
+            stand.runtime_sha256,stand.flow.research_stream_id)
+
+
+class VectorIngress:
+    def __init__(self,root,*,binary,source,bind,port,batch_rows,idle_seconds,poll_seconds,approved,allow_nonloopback=False,stop=None,emit=None):
+        require(approved is True and token(source),'ingress.local_approval_required')
+        try:
+            addr=ipaddress.IPv4Address(bind)
+        except (ValueError,TypeError):
+            raise IngressError('ingress.bind_ipv4_required') from None
+        require(addr.is_loopback or allow_nonloopback is True,'ingress.nonloopback_not_approved')
+        require(type(port) is int and 0<=port<=65535,'ingress.port')
+        require(type(batch_rows) is int and batch_rows>=1,'ingress.batch_rows')
+        require(all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (idle_seconds,poll_seconds)),'ingress.time_policy')
+        require(poll_seconds<=idle_seconds,'ingress.time_policy')
+        self.root=Path(root);self.binary=binary;self.source=source
+        self.bind=str(addr);self.port=port;self.batch_rows=batch_rows
+        self.idle=idle_seconds;self.poll=poll_seconds
+        self.stop=stop if stop is not None else threading.Event()
+        self.emit=emit if emit is not None else lambda row:print(canonical_json(row).decode(),flush=True)
+        self.counts=Counter();self.outcomes=Counter();self.pinned=None
+        self.frame_bytes=None;self.max_body=None
+        self.last_pause=None
+
+    def report(self,state,**extra):
+        # Process-lifetime transport counters only. No raw, IDs, peer or body.
+        self.emit({'format':'ares.local.vector-ingress/1','status':state,
+                   'external_model_calls':0,'counters':dict(self.counts),
+                   'outcomes':dict(self.outcomes),**extra})
+
+    def preflight(self):
+        while not self.stop.is_set():
+            try:
+                with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+                    require(stand.source==self.source,'ingress.source_mismatch')
+                    require(self.batch_rows<=stand.policy.max_batch,'ingress.batch_rows')
+                    require(stand.active_pin() is not None,'ingress.source_not_bootstrapped')
+                    self.pinned=_identity(stand);self.frame_bytes=stand.policy.max_input_bytes
+                    self.max_body=_body_bound(self.batch_rows,self.frame_bytes)
+                    return True
+            except StandError as exc:
+                if str(exc)!='stand.busy':
+                    raise IngressError('ingress.stand_preflight_failed') from None
+                self.stop.wait(self.poll)
+        return False
+
+    def deliver(self,rows):
+        """Durable F07 acceptance, not atomic batch, not output/model success."""
+        n=new=duplicates=uncertain=0;outcomes=Counter();code=200;reason='all_committed'
+        self.counts['batches_received']+=1
+        try:
+            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+                require(_identity(stand)==self.pinned,'ingress.stand_identity_changed')
+                for event_id,raw in rows:
+                    if self.stop.is_set():
+                        code=503;reason='ingress.stopping';break
+                    try:
+                        result=stand.ingest_bytes(event_id,0,raw)
+                    except FlowError as exc:
+                        if str(exc)=='delivery_identity_conflict':
+                            code=409;reason='ingress.delivery_identity_conflict';break
+                        # An unexpected error may be after the durable intake.
+                        uncertain+=1;code=503;reason='ingress.intake_uncertain';break
+                    except Exception:
+                        uncertain+=1;code=503;reason='ingress.intake_uncertain';break
+                    if not result['ack']:
+                        require(result['outcome']=='backpressure','ingress.intake_refused')
+                        code=429;reason=('storage.metadata_limit' if result.get('reason')=='storage.metadata_limit' else 'runtime.raw_backpressure');break
+                    n+=1;duplicates+=int(result['duplicate']);new+=int(not result['duplicate'])
+                    outcomes[result['outcome']]+=1
+        except StandError as exc:
+            code=503;reason='stand.busy' if str(exc)=='stand.busy' else 'ingress.stand_unavailable'
+        except Exception:
+            code=503;reason='ingress.stand_unavailable'
+        require(code!=200 or n==len(rows),'ingress.incomplete_ack')
+        self.counts['durable_accepted_deliveries']+=n
+        self.counts['durable_new_observations']+=new
+        self.counts['durable_duplicate_deliveries']+=duplicates
+        self.counts['uncertain_current_rows']+=uncertain
+        self.outcomes.update(outcomes)
+        if code==200:
+            self.counts['batches_acknowledged']+=1
+            if self.last_pause is not None:
+                self.report('resumed');self.last_pause=None
+        elif reason!=self.last_pause:
+            self.report('backpressure' if code in (429,503) else 'conflict',reason=reason)
+            self.last_pause=reason
+        # A non-2xx reply may follow partial commits. Retry the original batch
+        # with stable UUIDs; do not infer missing rows from non-2xx.
+        return code,{'status':'accepted' if code==200 else 'not_fully_acknowledged',
+                     'reason':reason,'rows':len(rows),'durable_accepted':n,'new':new,
+                     'duplicates':duplicates,'uncertain':uncertain,'outcomes':dict(outcomes),
+                     'all_durable':code==200}
+
+    def serve(self):
+        with exclusive_ingress(self.root):
+            if not self.preflight():
+                return
+            with _HTTPServer((self.bind,self.port),_Handler) as server:
+                server.ingress=self;server.timeout=self.poll
+                self.report('listening',port=server.server_port,frame_bytes=self.frame_bytes,
+                            batch_rows=self.batch_rows,max_body_bytes=self.max_body)
+                while not self.stop.is_set():
+                    server.handle_request()
+            self.report('stopped')
+
+
+class _HTTPServer(HTTPServer):
+    # Deliberately synchronous: one request owner; internal Vector concurrency=1.
+    allow_reuse_address=True
+
+    def handle_error(self,request,client_address):
+        # Never let stdlib traceback expose request path/body/peer details.
+        self.ingress.counts['transport_failures']+=1
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    server_version='ARES-ingress';sys_version=''
+
+    def setup(self):
+        self.request.settimeout(self.server.ingress.idle)
+        super().setup()
+
+    def log_message(self,*_):
+        pass
+
+    def _reply(self,code,body):
+        data=canonical_json(body)
+        self.close_connection=True
+        self.send_response(code)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Connection','close')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        if self.command!='HEAD':
+            self.wfile.write(data)
+
+    def send_error(self,code,*_,**__):
+        # Stdlib parse errors/method names may otherwise echo arbitrary input.
+        self._reply(code,{'status':'rejected','reason':'ingress.http_request'})
+
+    def handle_expect_100(self):
+        self._reply(417,{'status':'rejected','reason':'ingress.expect_unsupported'})
+        return False
+
+    def do_GET(self):
+        if self.path=='/health':
+            self._reply(200,{'status':'listening'})
+        else:
+            self._reply(404,{'status':'rejected','reason':'ingress.route'})
+
+    do_HEAD=do_GET
+
+    def do_POST(self):
+        ingress=self.server.ingress
+        if self.path!='/v1/events':
+            self._reply(404,{'status':'rejected','reason':'ingress.route'});return
+        lengths=self.headers.get_all('Content-Length',[])
+        types=self.headers.get_all('Content-Type',[])
+        encodings=self.headers.get_all('Content-Encoding',[])
+        if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit() or len(lengths[0])>16 or
+            types!=['application/x-ndjson'] or encodings not in ([],['identity']) or self.headers.get_all('Transfer-Encoding',[])):
+            self._reply(400,{'status':'rejected','reason':'ingress.http_envelope'});return
+        size=int(lengths[0])
+        if not 0<size<=ingress.max_body:
+            self._reply(413,{'status':'rejected','reason':'ingress.body_bound'});return
+        # Bounded total body deadline (not per-chunk idle timeout alone).
+        body=bytearray();deadline=time.monotonic()+ingress.idle
+        try:
+            while len(body)<size:
+                remaining=deadline-time.monotonic()
+                if remaining<=0 or ingress.stop.is_set():
+                    raise TimeoutError
+                self.connection.settimeout(remaining)
+                piece=self.rfile.read1(min(size-len(body),65536))
+                if not piece:
+                    raise TimeoutError
+                body.extend(piece)
+        except (OSError,ValueError):
+            self._reply(408,{'status':'rejected','reason':'ingress.body_incomplete'});return
+        self.connection.settimeout(ingress.idle)
+        try:
+            rows=decode_batch(bytes(body),ingress.batch_rows)
+        except IngressError as exc:
+            ingress.counts['malformed_batches']+=1
+            self._reply(400,{'status':'rejected','reason':str(exc)});return
+        code,report=ingress.deliver(rows)
+        self._reply(code,report)
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    p.add_argument('--root',required=True,type=Path)
+    p.add_argument('--runtime',type=Path)
+    p.add_argument('--source',required=True)
+    p.add_argument('--bind',default='127.0.0.1')
+    p.add_argument('--port',required=True,type=int)
+    p.add_argument('--batch-rows',required=True,type=int)
+    p.add_argument('--idle-timeout-seconds',required=True,type=float)
+    p.add_argument('--poll-seconds',default=.2,type=float)
+    p.add_argument('--approve-local-processing',required=True,action='store_true')
+    p.add_argument('--allow-nonloopback',action='store_true')
+    a=p.parse_args(argv);stop=threading.Event();server=None
+    def halt(*_):stop.set()
+    signal.signal(signal.SIGTERM,halt);signal.signal(signal.SIGINT,halt)
+    try:
+        binary=runtime_binary(a.runtime)
+        require(binary is not None,'ingress.rust_required')
+        server=VectorIngress(a.root,binary=binary,source=a.source,bind=a.bind,port=a.port,
+                             batch_rows=a.batch_rows,idle_seconds=a.idle_timeout_seconds,poll_seconds=a.poll_seconds,
+                             approved=a.approve_local_processing,allow_nonloopback=a.allow_nonloopback,stop=stop)
+        server.serve();return 0
+    except IngressError as exc:
+        reason=str(exc)
+    except Exception:
+        reason='ingress.failed_closed'
+    if server is None:
+        print(canonical_json({'status':'failed','reason':reason}).decode(),flush=True)
+    else:
+        server.report('failed',reason=reason)
+    return 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

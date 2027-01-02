@@ -1,0 +1,58 @@
+# Template rendered locally by stand-pilot.py, not Vector interpolation.
+data_dir = "/var/lib/vector"
+[api]
+enabled = false
+[schema]
+log_namespace = false
+[acknowledgements]
+enabled = false
+[sources.stream]
+type = "socket"
+mode = "tcp"
+address = "0.0.0.0:5514"
+framing.method = "newline_delimited"
+framing.newline_delimited.max_length = ${ARES_PILOT_FRAME_BYTES}
+framing.newline_delimited.oversized_action = "drop"
+decoding.codec = "bytes"
+host_key = ""
+[sources.datagrams]
+type = "socket"
+mode = "udp"
+address = "0.0.0.0:5514"
+max_length = 65535
+framing.method = "bytes"
+decoding.codec = "bytes"
+host_key = ""
+[transforms.bounded_frames]
+type = "filter"
+inputs = ["stream", "datagrams"]
+condition = '''
+m = string!(.message)
+length(m) <= ${ARES_PILOT_FRAME_BYTES}
+'''
+[transforms.ares_envelope]
+type = "remap"
+inputs = ["bounded_frames"]
+source = '''
+. = {"id": uuid_v4(), "raw_b64": encode_base64(string!(.message))}
+'''
+[sinks.local_ares]
+type = "http"
+inputs = ["ares_envelope"]
+uri = "http://ingress:5515/v1/events"
+method = "post"
+encoding.codec = "json"
+encoding.only_fields = ["id", "raw_b64"]
+framing.method = "newline_delimited"
+compression = "none"
+request.headers.Content-Type = "application/x-ndjson"
+request.concurrency = 1
+request.timeout_secs = ${ARES_PILOT_HTTP_TIMEOUT_SECONDS}
+request.retry_attempts = ${ARES_PILOT_RETRY_ATTEMPTS}
+proxy.enabled = false
+healthcheck.uri = "http://ingress:5515/health"
+batch.max_events = ${ARES_PILOT_BATCH_ROWS}
+buffer.type = "memory"
+buffer.max_events = ${ARES_PILOT_VECTOR_EVENTS}
+buffer.when_full = "block"
+acknowledgements.enabled = false

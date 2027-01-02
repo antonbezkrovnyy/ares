@@ -9,6 +9,14 @@ on:
       - '.dockerignore'
       - 'compose.stand.yaml'
       - 'compose.stand-worker.yaml'
+      - 'compose.stand-pilot.yaml'
+      - 'deploy/vector-pilot.toml'
+      - 'scripts/stand-pilot*.py'
+      - 'scripts/tests/test_stand_pilot.py'
+      - 'src/ares_core/stand_ingress.py'
+      - 'src/ares_core/stand_pilot_dashboard.py'
+      - 'tests/test_stand_ingress.py'
+      - 'tests/test_stand_pilot_dashboard.py'
       - 'scripts/stand*.sh'
       - 'scripts/check-stand-launcher.sh'
       - 'src/ares_core/runtime_stand.py'
@@ -30,7 +38,7 @@ on:
 permissions: {}
 concurrency:
   group: local-stand-test-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   stand:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
@@ -51,3 +59,24 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/ares-stand
         run: sh scripts/stand-ci.sh
+  vector-pilot:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-vector-ci"
+          cd "$RUNNER_TEMP/ares-vector-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Launcher fixture tests and actual pinned Vector transport
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-vector-ci
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_pilot.py
+          python3 scripts/stand-pilot-ci.py

@@ -455,6 +455,35 @@ class RuntimeFlow:
                     "duplicate": received["duplicate"]}
         return received
 
+    def ingest_bytes(self, scope, source, upload_id, position, raw):
+        """One exact byte frame; record malformed encoding/size without RAW."""
+        if type(raw) is not bytes:
+            raise FlowError("input_not_bytes")
+        invalid = "input.size_limit" if len(raw) > self.policy.max_input_bytes else None
+        if invalid is None:
+            try:
+                raw.decode("utf-8", "strict")
+            except UnicodeError:
+                invalid = "input.encoding"
+        received = self._intake_record(scope, source, upload_id, position,
+                                       None if invalid else raw, len(raw), _hash(raw), invalid)
+        if received["outcome"] == "received" and received["attempt"] == 1:
+            # Recheck inside the same transaction that evaluates. A duplicate
+            # transport delivery may never resume an operator replay attempt.
+            with self._tx():
+                self._expire(self._now())
+                row = self._row(scope, received["observation_id"])
+                attempt = self.db.execute(
+                    "SELECT operation FROM attempts WHERE observation=? AND revision=1",
+                    (row["id"],)).fetchone()
+                if (row["outcome"] == "received" and row["active_attempt"] == 1
+                        and attempt is not None and attempt["operation"] == "intake"):
+                    result = self._run(row)
+                else:
+                    result = self._describe(row["id"])
+            return {**result, "ack": True, "duplicate": received["duplicate"]}
+        return received
+
     def ingest_file(self, scope, source, upload_id, path):
         """Yield outcomes for LF-delimited UTF-8 rows from a reproducible file.
 
@@ -532,6 +561,30 @@ class RuntimeFlow:
             if row["outcome"] != "received":
                 return self._describe(observation_id)
             return self._run(row)
+
+    def process_pending_initial(self, scope, source, *, limit=32):
+        """Resume only durable first intake attempts; never create or resume replay."""
+        key = canonical_json(validate_scope(scope)), _source(source)
+        if type(limit) is not int or not 1 <= limit <= 128:
+            raise FlowError("feedback_page_invalid")
+        processed = 0
+        for _ in range(limit):
+            # Select and run in the same transaction, each row committed independently.
+            # Recheck retention every time; _run may expire later rows.
+            with self._tx():
+                self._expire(self._now())
+                row = self.db.execute("""SELECT o.* FROM obs o JOIN attempts a
+                    ON a.observation=o.id AND a.revision=o.active_attempt
+                    WHERE o.scope=? AND o.source=? AND o.outcome='received'
+                    AND o.raw IS NOT NULL AND o.availability='retained'
+                    AND o.active_attempt=1 AND a.revision=1 AND a.operation='intake'
+                    AND a.outcome='received' AND a.completed IS NULL
+                    ORDER BY o.received,o.rowid LIMIT 1""", key).fetchone()
+                if row is None:
+                    break
+                self._run(row)
+            processed += 1
+        return processed
 
     def _run(self, row):
         a = self.db.execute("SELECT * FROM attempts WHERE observation=? AND revision=?",

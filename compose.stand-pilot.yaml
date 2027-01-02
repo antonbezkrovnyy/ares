@@ -1,0 +1,80 @@
+# Opt-in owner-local pilot. Only Vector's explicitly selected host socket is
+# published. The existing stand keeps its original named volumes.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  FTP_PROXY: ''
+  ALL_PROXY: ''
+  NO_PROXY: ''
+  http_proxy: ''
+  https_proxy: ''
+  ftp_proxy: ''
+  all_proxy: ''
+  no_proxy: ''
+services:
+  nats:
+    restart: unless-stopped
+  worker:
+    command: [run, --poll-seconds, '5', --collect-limit, '32', --startup-attempts, '5']
+    environment: *no-proxy
+    restart: unless-stopped
+    logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
+  ingress:
+    profiles: [pilot]
+    image: "${COMPOSE_PROJECT_NAME:?Verified stand project}-operator"
+    entrypoint: [python, -m, ares_core.stand_ingress, --root, /var/lib/ares]
+    command: [--bind, '0.0.0.0', --allow-nonloopback, --port, '5515', --source, '${ARES_PILOT_SOURCE:?}', --approve-local-processing, --batch-rows, '${ARES_PILOT_BATCH_ROWS:?}', --idle-timeout-seconds, '${ARES_PILOT_IDLE_SECONDS:?}']
+    environment: *no-proxy
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+    volumes: [runtime-state:/var/lib/ares]
+    networks: [pilot-back]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
+  vector:
+    profiles: [pilot]
+    image: '${ARES_PILOT_VECTOR_IMAGE:?Run explicit install first}'
+    command: [--config, /etc/vector/pilot.toml, --require-healthy]
+    environment: *no-proxy
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/var/lib/vector:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=65532,gid=65532', '/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    volumes:
+      - type: bind
+        source: '${ARES_PILOT_VECTOR_CONFIG:?}'
+        target: /etc/vector/pilot.toml
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - {target: 5514, published: '${ARES_PILOT_PORT:?}', host_ip: '${ARES_PILOT_LISTEN:?}', protocol: tcp}
+      - {target: 5514, published: '${ARES_PILOT_PORT:?}', host_ip: '${ARES_PILOT_LISTEN:?}', protocol: udp}
+    networks: [pilot-front, pilot-back]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: {driver: none}
+  dashboard:
+    profiles: [pilot]
+    image: "${COMPOSE_PROJECT_NAME:?Verified stand project}-operator"
+    entrypoint: [python, -m, ares_core.stand_pilot_dashboard, --root, /var/lib/ares]
+    environment: *no-proxy
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    network_mode: host
+    volumes: [runtime-state:/var/lib/ares:ro]
+    restart: unless-stopped
+    logging: {driver: none}
+networks:
+  pilot-front: {}
+  pilot-back: {internal: true}

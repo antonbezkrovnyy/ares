@@ -101,6 +101,59 @@ class RuntimeFlowTests(TestCase):
         self.assertEqual(complete["pin"]["bundle_id"], old)
         self.assertEqual(self.ingest(baseline_record())["pin"]["bundle_id"], self.rules.digest)
 
+    def test_worker_pending_initial_scope_limit_pin_and_no_owner_replay(self):
+        old = self.rules.digest
+        a = self.flow.intake(self.scope, SOURCE, uid(), 0, baseline_record())
+        b = self.flow.intake(self.scope, SOURCE, uid(), 0, "bad-frame")
+        other_scope = {**self.scope, "tenant_id": uid()}
+        foreign = self.flow.intake(other_scope, SOURCE, uid(), 0, baseline_record())
+        other = self.flow.intake(self.scope, "synthetic.foreign", uid(), 0, baseline_record())
+        prior = self.ingest("unresolved-owner-replay")
+        with mock.patch.object(self.flow,"evaluator",side_effect=SimulatedCrash):
+            with self.assertRaises(SimulatedCrash):
+                self.flow.replay(self.scope,prior["observation_id"],uid())
+        self.new_bundle();self.restart()
+        for invalid in (0,129,True):
+            with self.assertRaises(FlowError):self.flow.process_pending_initial(self.scope,SOURCE,limit=invalid)
+        n = len(self.invocations)
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=1),1)
+        first = self.flow.status(self.scope,a["observation_id"])
+        self.assertEqual((first["outcome"],first["attempt"],first["pin"]["bundle_id"]),("complete",1,old))
+        self.assertEqual(self.flow.status(self.scope,b["observation_id"])["outcome"],"received")
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=1),1)
+        second = self.flow.status(self.scope,b["observation_id"])
+        self.assertEqual((second["outcome"],second["attempt"],second["pin"]["bundle_id"]),("unknown_format",1,old))
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=1),0)
+        self.assertEqual(self.invocations[n:],[old,old])
+        self.assertEqual(self.flow.status(other_scope,foreign["observation_id"])["outcome"],"received")
+        self.assertEqual(self.flow.status(self.scope,other["observation_id"])["outcome"],"received")
+        replay=self.flow.status(self.scope,prior["observation_id"])
+        self.assertEqual((replay["outcome"],replay["attempt"]),("received",2))
+        expired=self.flow.intake(self.scope,SOURCE,uid(),0,baseline_record())
+        self.now += self.policy.ttl_seconds
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=1),0)
+        lost=self.flow.status(self.scope,expired["observation_id"])
+        self.assertEqual((lost["outcome"],lost["diagnostics"]),("lost",["input.expired"]))
+
+    def test_worker_pending_initial_commits_each_row_before_crash(self):
+        a=self.flow.intake(self.scope,SOURCE,uid(),0,baseline_record())
+        b=self.flow.intake(self.scope,SOURCE,uid(),0,"bad")
+        calls=[]
+        def crashing_evaluator(*args):
+            calls.append(args[4])
+            if len(calls)==2:raise SimulatedCrash
+            return self.evaluate(*args)
+        with mock.patch.object(self.flow,"evaluator",side_effect=crashing_evaluator):
+            with self.assertRaises(SimulatedCrash):
+                self.flow.process_pending_initial(self.scope,SOURCE,limit=2)
+        self.assertEqual(calls,[a["observation_id"],b["observation_id"]])
+        self.restart()
+        self.assertEqual(self.flow.status(self.scope,a["observation_id"])["outcome"],"complete")
+        self.assertEqual(self.flow.status(self.scope,b["observation_id"])["outcome"],"received")
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=2),1)
+        self.assertEqual(self.flow.status(self.scope,b["observation_id"])["outcome"],"unknown_format")
+        self.assertEqual(self.flow.process_pending_initial(self.scope,SOURCE,limit=2),0)
+
     def test_unknown_invalid_ambiguous_no_partial_output(self):
         unknown = self.ingest("bad")
         invalid = self.ingest(baseline_record(bytes="abc"))

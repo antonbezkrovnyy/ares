@@ -92,6 +92,36 @@ class StandWorkerTests(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='f04_call'").fetchone())
                 self.assertEqual(db.execute("SELECT count(*) FROM f02_history WHERE kind='task'").fetchone()[0],0)
 
+    def test_cli_recovers_only_committed_initial_rows_after_restart(self):
+        with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary) as stand:
+            pin,_=provision(stand);upload=uid()
+            a=stand.flow.intake(stand.scope,SOURCE,upload,0,baseline_record())
+            b=stand.flow.intake(stand.scope,SOURCE,upload,1,demo_record())
+            self.assertEqual((a["outcome"],b["outcome"]),("received","received"))
+        first=self.cli("run","--cycles","1","--collect-limit","1")
+        self.assertEqual(first["recovered_initial_attempts_observed"],1)
+        self.assertEqual(first["collected_receipts_observed"],0)
+        with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+            self.assertEqual(stand.observation(a["observation_id"])["outcome"],"complete")
+            self.assertEqual(stand.observation(b["observation_id"])["outcome"],"received")
+        second=self.cli("run","--cycles","1","--collect-limit","1")
+        self.assertEqual((second["recovered_initial_attempts_observed"],second["collected_receipts_observed"],second["jobs_started_observed"]),(1,1,0))
+        self.assertEqual(status(self.root)["latest_recorded_run"]["recovered_initial_attempts_recorded"],1)
+        third=self.cli("run","--cycles","1","--collect-limit","1")
+        self.assertEqual((third["recovered_initial_attempts_observed"],third["collected_receipts_observed"]),(0,0))
+        with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+            self.assertEqual(stand.active_pin(),pin)
+            self.assertEqual(stand.observation(b["observation_id"])["attempt"],1)
+            self.assertEqual(stand.feedback(b["observation_id"],1)["status"],"awaiting_plan")
+            self.assertIsNone(stand.feedback(b["observation_id"],1)["task_ref"])
+            self.assertFalse(stand.session.list_wire_outbox())
+
+    def test_cli_startup_busy_budget_and_later_explicit_start(self):
+        with RuntimeStand.create(self.root,SOURCE,demo_profile=True,runtime_binary=self.binary):
+            refused=self.cli("run","--cycles","1","--poll-seconds","1","--startup-attempts","2",ok=False)
+            self.assertEqual(refused["error"],"worker.startup_busy")
+        self.assertEqual(self.cli("run","--cycles","1","--startup-attempts","2")["cycle_attempts"],1)
+
     def test_approved_actual_loopback_run_is_atomic_no_auto_publication_then_explicit_replay(self):
         with peer() as server:
             cid=self.fixture(server)

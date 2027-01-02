@@ -8,10 +8,14 @@ research engine or generic autonomous publisher**.
 
 ## Default: collect actual unknowns, no network dispatch
 
-The default worker polls RuntimeStand.collect on the exact configured source,
+The default worker first resumes retained, durable first intake attempts that
+were accepted but not processed before a restart. It runs only the exact persisted
+first-attempt pin, in the same transaction as selection, and does not create or
+resume an explicit owner replay. Expired or evicted RAW is not reconstructed.
+The worker then polls RuntimeStand.collect on the exact configured source,
 including that existing owner-local TTL retention sweep (not a read-only
 operation),
-in bounded pages (1–128 receipts per poll), commits the existing K06 cursor and
+in bounded pages (1–128 initial attempts and at most the same number of receipts per poll), commits the existing K06 cursor and
 feedback identities, then releases the stand lock. Unknown events without owner
 plans remain awaiting_plan; no fake runnable task, known format or model call.
 Poll interval is at least one second; no busy-wait. Known Rust processing works
@@ -26,10 +30,15 @@ python -m ares_core.stand_worker --root /absolute/private/stand-root --runtime /
 
 Foreground persistent daemon, Ctrl-C/SIGTERM stops starting work and allows its
 current bounded operation to finish; no unknown effect cancellation/retry.
-Use --cycles N for a finite smoke test. One distinct owner-local exclusive
+Use --cycles N for a finite smoke test. A busy initial stand identity read
+can be retried at the configured poll interval with an explicit
+`--startup-attempts N` budget (default 1, e.g. 5 at a five-second interval).
+No actual work or run identity is started until the stand is opened. One distinct owner-local exclusive
 worker lock prevents competing daemons; each poll uses the existing stand lock
 and state store. The durable run record contains exact scope/source, run and
-heartbeat time, bounded poll/job counts and last recorded status. A held worker
+heartbeat time, bounded poll/job counts, recorded recovered first attempts
+and last recorded status. The recovery count is only what this run recorded
+after completed polls, not global accepted or processed events. A held worker
 lock or recorded running status is not a live health measurement. After a crash
 the next exclusive daemon marks the previous recorded run interrupted.
 
