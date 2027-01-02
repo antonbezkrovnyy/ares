@@ -10,6 +10,50 @@ EVENT_FIELDS={'ready':('parallel',),'heartbeat':('active_futures','publication_f
 FORMAT='ares.live-parser.ops/1'
 PHASES=('startup','open','candidate_read','publish','future_readback','queue_scan','prepare','idle')
 ERRORS=('sqlite_busy','sqlite_operational','private_file','private_directory','invalid_config','lock_busy','filesystem','failed_closed')
+
+METRICS={
+    'observed_unixtime_seconds','runtime_available','runtime_accepted_observations','runtime_accepted_duplicate_deliveries','runtime_accepted_deliveries','runtime_attempts','runtime_replay_attempts','runtime_last_received_age_seconds','runtime_last_completed_age_seconds',
+    'runtime_retirement_accepted_lifetime','runtime_retirement_retired_complete','runtime_retirement_duplicate_deliveries_lifetime','runtime_retirement_tombstones','runtime_horizon_stale_delivery_attempts','runtime_horizon_expired_v2_tombstones',
+    'runtime_buffer_physically_retained_count','runtime_buffer_physically_retained_bytes','runtime_buffer_expired_unswept_count','runtime_buffer_recoverable_by_retention_count','runtime_buffer_oldest_recoverable_age_seconds',
+    'runtime_backlog_recorded_received_pending','runtime_backlog_processable_by_retention','runtime_backlog_oldest_processable_age_seconds','live_metadata_available','live_configured','live_policy_queue_policy_revoked','live_policy_queue_policy_expires_at_epoch','live_capacity_jobs','live_capacity_parallel','live_queue_expired_skipped','live_queue_enqueued','live_queue_capacity_blocked','accounting_available','model_calls','model_unsettled_calls','model_known_settled_input_tokens','model_known_settled_output_tokens','model_accounting_complete','parser_preview_available'
+}
+# "model_calls" scalar and labelled series must have distinct names in Prometheus.
+LABEL_STATES={
+    'runtime_outcomes':('received','complete','unknown_format','ambiguous_parser','parser_error','normalization_error','taxonomy_error','missing_capability','invalid','incomplete','runtime_failure','lost','other'),
+    'runtime_input_availability':('retained','released_complete','expired','evicted','rejected_size','rejected_encoding','other'),
+    'live_jobs':('queued','claimed','expired','revoked','blocked','needs_reconcile','staged'),
+    'live_candidates':('intent','prepared','started','staged','blocked','needs_reconcile'),
+    'live_publications':('provisional_published','reused_existing_lexical','blocked_conflict','blocked_not_eligible'),
+    'model_calls_by_state':('reserved','dispatched','unknown','settled','released','other'),
+    'parser_preview_attempts':('pending','baseline_mismatch','not_retained','unique_match','unknown_format','ambiguous_parser','parser_error','preview_failed','not_evaluated')
+}
+def metric_samples(raw):
+    # Reject anything outside the exact finite exporter vocabulary; never echo
+    # a failed command, arbitrary text, labels, or stderr.
+    out=[];seen=set();types=set()
+    for line in raw.splitlines():
+        if line.startswith('# TYPE '):
+            match=re.fullmatch(r'# TYPE ares_ops_([a-z0-9_]+) gauge',line)
+            need(match is not None and (match[1] in METRICS or match[1] in LABEL_STATES) and match[1] not in types);types.add(match[1]);out.append(line);continue
+        match=re.fullmatch(r'ares_ops_([a-z0-9_]+)(?:\{state="([a-z_]+)"\})? ([0-9]{1,16})',line)
+        need(match is not None and int(match[3])<2**53)
+        name,label=match[1],match[2]
+        need((label is None and name in METRICS) or (label is not None and label in LABEL_STATES.get(name,())))
+        key=(name,label);need(key not in seen);seen.add(key);out.append(line)
+    need(('observed_unixtime_seconds',None) in seen)
+    return out
+def container_metrics(report):
+    rows=['# TYPE ares_ops_service_state gauge','# TYPE ares_ops_service_running gauge','# TYPE ares_ops_service_restart_count gauge','# TYPE ares_ops_service_exit_code gauge']
+    for service,v in report.items():
+        need(service in SERVICES)
+        st=v['state'];need(st in (*STATES,'absent','ambiguous','unavailable'))
+        rows.append(f'ares_ops_service_state{{service="{service}",state="{st}"}} 1')
+        if type(v.get('running')) is bool:rows.append(f'ares_ops_service_running{{service="{service}"}} {int(v["running"])}')
+        for k in ('restart_count','exit_code'):
+            value=v.get(k)
+            if type(value) is int and 0<=value<2**53:rows.append(f'ares_ops_service_{k}{{service="{service}"}} {value}')
+    return rows
+
 class OpsError(ValueError):pass
 def need(ok):
     if not ok:raise OpsError('ops.unavailable')
@@ -60,10 +104,19 @@ def safe_logs(raw):
         result.append(v)
     return result
 def main(argv=None):
-    p=argparse.ArgumentParser(allow_abbrev=False);p.add_argument('action',choices=('status','results','logs'));p.add_argument('root',type=Path);p.add_argument('--limit',type=int,default=20);a=p.parse_args(argv)
+    p=argparse.ArgumentParser(allow_abbrev=False);p.add_argument('action',choices=('status','results','logs','metrics'));p.add_argument('root',type=Path);p.add_argument('--limit',type=int,default=20);a=p.parse_args(argv)
     try:
         need(1<=a.limit<=100);ids=containers(project(a.root))
         if a.action=='status':out={'services':statuses(ids),'service_status_not_health_proof':True}
+        elif a.action=='metrics':
+            lines=container_metrics(statuses(ids));reachable=False
+            try:
+                need(len(ids['dashboard'])==1 and inspect_state(ids['dashboard'][0])['running'])
+                raw=docker('exec',ids['dashboard'][0],'python','-m','ares_core.stand_ops_metrics','--root','/var/lib/ares',timeout=30)
+                lines.extend(metric_samples(raw));reachable=True
+            except (OpsError,OSError,ValueError,TypeError,subprocess.SubprocessError):pass
+            lines.extend(['# TYPE ares_ops_exporter_reachable gauge','ares_ops_exporter_reachable '+str(int(reachable))])
+            print('\n'.join(lines));return 0
         elif a.action=='logs':
             need(len(ids['live-parser'])==1)
             raw=docker('logs','--tail',str(a.limit),ids['live-parser'][0],logs=True)
