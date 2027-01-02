@@ -1,0 +1,102 @@
+name: Actual persistent live Parser (owner manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      approved_source_commit:
+        description: Exact separately reviewed public commit (40 hex)
+        type: string
+        required: true
+      confirm_synthetic_live_provider:
+        description: Authorize only 12 independently authored synthetic live unknown occurrences (two distinct formats), no original/customer corpus
+        type: boolean
+        required: true
+        default: false
+      confirm_included_chat_plan:
+        description: Confirm existing exact NeuralDeep endpoint/model included usage and zero marginal cost
+        type: boolean
+        required: true
+        default: false
+      confirm_campaign_budget:
+        description: 12 concurrent, 120 RPM, 138k context/16384 output; 12 tasks each up to 120 model/240 tool calls and 3600s, no automatic retry
+        type: boolean
+        required: true
+        default: false
+permissions: {}
+concurrency:
+  group: ares-k07-manual-research
+  cancel-in-progress: false
+jobs:
+  real-live-parser:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
+      github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == true &&
+      inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Validate exact owner intent (no checkout or secrets)
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.approved_source_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_REPOSITORY" == 'antonbezkrovnyy/ares' && "$GITHUB_REF" == 'refs/heads/integration/next-acceptance' && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_TRIGGERING_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+      - name: Exact checkout and host harness validation (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          src="$RUNNER_TEMP/ares-real-live-source"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          (umask 022; git -C "$src" checkout --quiet --detach FETCH_HEAD)
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          python3 -m unittest discover -s scripts/tests -p test_stand_live_neuraldeep_ci.py
+          python3 scripts/stand-live-neuraldeep-ci.py dry-run
+      - name: Actual private persistent stand + network-disabled native/fake-provider preflight (no secrets)
+        id: prepare
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-real-live-source
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 scripts/stand-live-neuraldeep-ci.py prepare --workspace "$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA"
+      - name: Actual owner-authorized NeuralDeep synthetic live campaign (no retry)
+        id: provider
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-real-live-source
+        env:
+          PARSER_AI_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          PARSER_AI_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          PARSER_AI_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Python removes all secrets from child environments; only explicit
+          # owner provisioning receives the key on stdin. No raw/model logs.
+          python3 scripts/stand-live-neuraldeep-ci.py execute --workspace "$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1" --expected-sha "$GITHUB_SHA" --approve-real-synthetic-neuraldeep
+      - name: Retain closed successful aggregate only
+        if: steps.provider.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: real-live-parser-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ares-live-e2e-${{ github.run_id }}-1/aggregate.json
+          retention-days: 3
+          if-no-files-found: error
+      - name: Stop only this disposable project's services (no volume deletion, no secrets)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/ares-real-live-source"
+          workspace="$RUNNER_TEMP/ares-live-e2e-$GITHUB_RUN_ID-1"
+          if [[ -f "$workspace/owned.json" && -f "$src/scripts/stand-live-neuraldeep-ci.py" ]]; then
+            cd "$src"
+            python3 scripts/stand-live-neuraldeep-ci.py cleanup --workspace "$workspace" --expected-sha "$GITHUB_SHA"
+          fi
