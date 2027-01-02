@@ -16,7 +16,7 @@ SCHEMA=HTTPS_APPROVAL_SCHEMA
 def _config(p,a):
     return ResearchProviderConfig(p['endpoint'],p['model'],'ARES_UNUSED_HTTPS_KEY',p['route_kind'],p['payer'],p['max_cost']['currency'],p['input_rate'],p['output_rate'],timeout_seconds=a['timeout_seconds'],supported_rule_formats=tuple(a['supported_rule_formats']))
 def _check(gate,p,d,a):
-    need(type(a) is dict and set(a)==FIELDS and a['format']==FORMAT and a['policy_digest']==d and all(a[k]==p[k] for k in ROUTE_FIELDS) and a['domain']=='parser' and a['classification']=='synthetic_fixture','https_approval_binding')
+    need(type(a) is dict and FIELDS<=set(a)<=FIELDS|{'temperature','completion_token_field'} and ('temperature' not in a or (type(a['temperature']) is int and a['temperature']==0)) and ('completion_token_field' not in a or (a['completion_token_field']=='max_tokens' and a['endpoint']=='https://api.neuraldeep.ru/v1/chat/completions')) and a['format']==FORMAT and a['policy_digest']==d and all(a[k]==p[k] for k in ROUTE_FIELDS) and a['domain']=='parser' and a['classification']=='synthetic_fixture','https_approval_binding')
     need(type(a['expires_at_ms']) is int and gate._now()<a['expires_at_ms']<=p['expires_at_ms'] and type(a['streaming']) is bool and type(a['timeout_seconds']) is int and 0<a['timeout_seconds']<=ResearchProviderConfig.timeout_ceiling,'https_approval_deadline')
     need(type(a['max_response_wire_bytes']) is int and 0<a['max_response_wire_bytes']<=(MAX_WIRE_BYTES if a['streaming'] else MAX_WIRE) and type(a['max_key_bytes']) is int and 0<a['max_key_bytes']<=MAX_WIRE,'https_approval_bounds')
     f=a['supported_rule_formats'];need(type(f) is list and bool(f) and all(type(x) is str and x in ('ares.parser/1.0.0',*PARSER_ASSET_FORMATS) for x in f) and len(f)==len(set(f)),'https_approval_formats')
@@ -100,6 +100,8 @@ class ApprovedHTTPSProvider(LocalFixtureProvider):
         return self.gate.before_intent(r)
     def _payload(self,context,max_output):
         p=OpenAIResearchProvider._payload(self,context,max_output)
+        if 'temperature' in self._settings:p['temperature']=self._settings['temperature']
+        if self._settings.get('completion_token_field')=='max_tokens':p['max_tokens']=p.pop('max_completion_tokens')
         if self._settings['streaming']:p.update(stream=True,stream_options={'include_usage':True})
         return p
     def _connection(self,url,timeout,deadline):

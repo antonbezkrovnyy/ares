@@ -37,7 +37,7 @@ def budget_check(b,*,scripted=True):
     need(type(b) is dict and set(b)==BUDGET,'family_parser_budget')
     # The existing local scripted provider has a narrower 8192 output
     # representation than the general K05 HTTP adapter.
-    ranges={'model_calls':(1,MAX_TASK_MODEL_CALLS),'tool_calls':(1,MAX_TASK_TOOL_CALLS),'max_steps':(1,64),'max_input_tokens':(1,1<<20),'max_output_tokens':(1,min(8192,RESEARCH_OUTPUT_LIMIT) if scripted else RESEARCH_OUTPUT_LIMIT),'context_results':(1,32),'context_evidence':(0,64),'max_corrections':(0,4),'lease_seconds':(1,86400)}
+    ranges={'model_calls':(1,MAX_TASK_MODEL_CALLS),'tool_calls':(1,MAX_TASK_TOOL_CALLS),'max_steps':(1,64 if scripted else MAX_TASK_MODEL_CALLS+MAX_TASK_TOOL_CALLS),'max_input_tokens':(1,1<<20),'max_output_tokens':(1,min(8192,RESEARCH_OUTPUT_LIMIT) if scripted else RESEARCH_OUTPUT_LIMIT),'context_results':(1,32),'context_evidence':(0,64),'max_corrections':(0,4),'lease_seconds':(1,86400)}
     need(all(type(b[k]) is int and lo<=b[k]<=hi for k,(lo,hi) in ranges.items()),'family_parser_budget')
     return deepcopy(b)
 

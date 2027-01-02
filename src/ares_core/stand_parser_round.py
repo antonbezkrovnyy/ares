@@ -35,7 +35,7 @@ def _preview(stand,rules,records):
 class _ReviewedBridge(FamilyParserBridge):
     def __init__(self,rounds):super().__init__(rounds.stand);self.rounds=rounds
     def _frozen(self,family,manifest_digest):return self.rounds._binding(family,manifest_digest)
-    def _budget_check(self,bind,budget):return budget_check(budget,scripted=self.rounds._get(bind['family'])[0].get('transport')!='approved_https_projection')
+    def _budget_check(self,bind,budget):return budget_check(budget,scripted=self.rounds._get(bind['family'])[0].get('transport') not in ('approved_https_projection','approved_https_independent'))
     def _live(self,p):self.rounds._binding(p['family'],p['manifest_digest'])
     def _native_proof(self,p,rule,peers,data):
         # Unlike flat-JSON family discovery, independently reviewed rounds may
@@ -129,7 +129,7 @@ class ParserRound:
         return prior
     def approve(self,body,sha,*,authorize):
         need(authorize is True,'parser_round_approval');self.session.authorize('parser.round.approve')
-        p=_document(body,sha);need(type(p) is dict and (set(p)==FIELDS or (set(p)==FIELDS|{'transport'} and p.get('transport')=='approved_https_projection')) and p['format']==POLICY and all(p[k]==x for k,x in self.identity.items()) and p['classification']=='synthetic_fixture','parser_round_policy')
+        p=_document(body,sha);need(type(p) is dict and (set(p)==FIELDS or (set(p)==FIELDS|{'transport'} and p.get('transport') in ('approved_https_projection','approved_https_independent'))) and p['format']==POLICY and all(p[k]==x for k,x in self.identity.items()) and p['classification']=='synthetic_fixture','parser_round_policy')
         rid=content_digest(p)
         with self.session.atomic() as db:old=self._row(db,rid)
         if old:need(old[0]==p and old[2]==sha,'parser_round_conflict');return self.status(rid)
@@ -140,7 +140,7 @@ class ParserRound:
         controls=freeze_controls(p['controls']);blind=freeze_controls(p['blind_controls']);need(len(controls)+len(blind)<=MAX_CONTROLS and all({x['category'] for x in rows}=={'positive','negative','boundary'} for rows in (controls,blind)),'parser_round_controls')
         all_raw=training+[x['raw'] for x in controls+blind];need(len(set(all_raw))==len(all_raw),'parser_round_overlap')
         need(type(p['owner_contract']) is dict and len(canonical_json(p['owner_contract']))<=4096 and all(canonical_json(x['raw']) not in canonical_json(p['owner_contract']) for x in controls+blind),'parser_round_contract')
-        https=p.get('transport')=='approved_https_projection';budget_check(p['budget'],scripted=not https);q=p['shared_quota'];need(type(q) is dict and set(q)==set(Limits.__dataclass_fields__) and type(q['max_concurrent']) is int and (1<=q['max_concurrent']<=12 if https else q['max_concurrent']==1),'parser_round_quota')
+        https=p.get('transport') in ('approved_https_projection','approved_https_independent');budget_check(p['budget'],scripted=not https);q=p['shared_quota'];need(type(q) is dict and set(q)==set(Limits.__dataclass_fields__) and type(q['max_concurrent']) is int and (1<=q['max_concurrent']<=12 if https else q['max_concurrent']==1),'parser_round_quota')
         representative=self._representative(p);need(now()<representative['expires'],'parser_round_retained_input')
         rules=self._overlay(p['previous_pin'])['rules'];need(all(x['id']!=p['rule_id'] for x in rules['parsers']),'parser_round_rule_exists');[check_rule(x) for x in rules['parsers']]
         baseline=self.stand.bundles.evidence(p['previous_pin']['baseline_pin'])['examples'];need(not set(all_raw)&{x['raw'] for x in baseline},'parser_round_regression_overlap')
@@ -164,7 +164,7 @@ class ParserRound:
     def run(self,rid,decide,*,authorize):
         need(authorize is True and callable(decide),'parser_round_approval');p,v,_=self._get(rid)
         if v['state']!='prepared':return self.status(rid)
-        need(p.get('transport')!='approved_https_projection','parser_round_transport_mismatch')
+        need(p.get('transport') not in ('approved_https_projection','approved_https_independent'),'parser_round_transport_mismatch')
         # Prior owner controls are private regression evidence, never sent to callback.
         x=self.bridge.run(rid,rid,decide,authorize=True);b=x['receipt']
         state='staged' if b['state']=='staged' else 'needs_reconcile' if x['reconciliation_required'] else 'blocked'
@@ -269,4 +269,4 @@ class ParserRound:
         need(self.active_parser_pin()==pin,'parser_round_pin');return {'pin':pin,'rows':got}
     def status(self,rid):
         p,v,_=self._get(rid)
-        return {'format':FORMAT,**self.identity,'receipt':v,'active_pin':self.active_parser_pin(),'f07_active_pin':self.stand.active_pin(),'external_model_calls':None if p.get('transport')=='approved_https_projection' else 0,'parser_only':True,'normalization_authority':False,'feedback_resolution_claim':False}
+        return {'format':FORMAT,**self.identity,'receipt':v,'active_pin':self.active_parser_pin(),'f07_active_pin':self.stand.active_pin(),'external_model_calls':None if p.get('transport') in ('approved_https_projection','approved_https_independent') else 0,'parser_only':True,'normalization_authority':False,'feedback_resolution_claim':False}
