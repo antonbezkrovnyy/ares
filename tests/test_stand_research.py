@@ -95,7 +95,7 @@ def route(server):
         owner_public_key=None,owner_fingerprint=None,credential=lambda:KEY,run_rate_gate=None)
 
 
-def prepare(stand,research,*,bad_blind=False,model_material=True,do_prepare=True,ingress_class=None):
+def prepare(stand,research,*,bad_blind=False,model_material=True,do_prepare=True,ingress_class=None,input_root=None):
     base=[]
     for e in baseline_examples():
         base.append({**e,"scope":stand.scope,"id":"kv."+e["id"]})
@@ -106,7 +106,7 @@ def prepare(stand,research,*,bad_blind=False,model_material=True,do_prepare=True
     assert known["outcome"]=="complete"
     if ingress_class:
         from ares_core.fixture_ingress import FixtureIngress, FixtureApproval
-        folder=stand.root.parent/"input";folder.mkdir()
+        folder=stand.root.parent/"input" if input_root is None else Path(input_root);folder.mkdir()
         body=raw.encode()+b"\n";(folder/"events.txt").write_bytes(body)
         ingress=FixtureIngress(stand.root/"fixture-uploads.db",folder,stand.flow,scope=stand.scope,source=SOURCE,operator_id=stand.operator_id)
         approval=FixtureApproval(stand.scope,SOURCE,uid(),stand.operator_id,hashlib.sha256(body).hexdigest(),

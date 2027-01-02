@@ -1,0 +1,44 @@
+# Explicit synthetic supervisor: same private K01 authority; no provider route,
+# credentials, published ports, or default worker changes.
+x-supervisor-private: &supervisor-private
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+  environment:
+    HTTP_PROXY: ''
+    HTTPS_PROXY: ''
+    FTP_PROXY: ''
+    ALL_PROXY: ''
+    NO_PROXY: ''
+    http_proxy: ''
+    https_proxy: ''
+    ftp_proxy: ''
+    all_proxy: ''
+    no_proxy: ''
+  networks: [k01]
+  volumes:
+    - runtime-state:/var/lib/ares
+    - type: bind
+      source: '${ARES_K01_SECRET_DIR:?}/app'
+      target: /run/k01/app
+      read_only: true
+      bind: {create_host_path: false}
+  logging: {driver: none}
+services:
+  k01-supervisor:
+    <<: *supervisor-private
+    profiles: [supervisor]
+    entrypoint: [python, -m, ares_core.stand_supervisor_compose]
+    command: [run]
+    restart: 'on-failure'
+    stop_grace_period: 90s
+  k01-supervisor-admin:
+    <<: *supervisor-private
+    profiles: [supervisor]
+    entrypoint: [python, -m, ares_core.stand_supervisor_compose]
+    command: [status]
+    restart: 'no'

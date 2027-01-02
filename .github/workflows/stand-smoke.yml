@@ -23,6 +23,15 @@ on:
       - 'tests/test_stand_delivery_horizon.py'
       - 'compose.stand-pilot-ci.yaml'
       - 'compose.stand-k01.yaml'
+      - 'compose.stand-supervisor.yaml'
+      - 'compose.stand-supervisor-ci.yaml'
+      - 'scripts/stand-supervisor*.py'
+      - 'scripts/tests/test_stand_supervisor.py'
+      - 'src/ares_core/stand_supervisor_compose.py'
+      - 'src/ares_core/stand_learning_supervisor.py'
+      - 'tests/stand_supervisor_container_check.py'
+      - name: Check out exact public revision (no secrets)
+      - name: Supervisor launcher and actual K01 synthetic restart
       - 'scripts/stand-k01*.py'
       - 'scripts/tests/test_stand_k01.py'
       - 'src/ares_core/stand_pg_compose.py'
@@ -165,3 +174,25 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/ares-vector-disk-ci
         run: python3 scripts/stand-pilot-disk-ci.py
+
+  k01-supervisor:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-supervisor-ci"
+          cd "$RUNNER_TEMP/ares-supervisor-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Supervisor launcher and actual K01 synthetic restart
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-supervisor-ci
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_supervisor.py
+          python3 scripts/stand-supervisor-ci.py

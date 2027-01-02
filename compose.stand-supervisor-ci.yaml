@@ -1,0 +1,6 @@
+# CI-only disposable synthetic peer; not a provider or a default runtime service.
+services:
+  k01-supervisor:
+    entrypoint: [python, /opt/ares/tests/stand_supervisor_container_check.py]
+    environment: {ARES_CI_SYNTHETIC_SUPERVISOR: '1'}
+    command: [run, '--poll-seconds', '${ARES_SUPERVISOR_POLL_SECONDS:?Explicit synthetic poll interval}']
