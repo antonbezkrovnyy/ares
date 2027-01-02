@@ -81,9 +81,11 @@ async def notify_supervisor(client:Client,binding,*,task_queue,limits):
     need(memo.get("ares_supervisor_limits_digest")==digest,"temporal_control_limits_changed")
     return handle
 
-async def run_supervisor_worker(client:Client,*,root,runtime_binary,binding,task_queue,limits,stop=None):
+async def run_supervisor_worker(client:Client,*,root,runtime_binary,binding,task_queue,limits,stop=None,backend=None):
     need(type(limits) is ControlLimits and task_queue==supervisor_task_queue(binding),"temporal_control_queue")
-    acts=ControlActivities(ControlBackend(root,runtime_binary,binding,limits))
+    if backend is None:backend=ControlBackend(root,runtime_binary,binding,limits)
+    need(isinstance(backend,ControlBackend) and backend.binding==binding and backend.root==root and backend.runtime_binary==runtime_binary and backend.limits==limits,"temporal_control_host")
+    acts=ControlActivities(backend)
     with ThreadPoolExecutor(max_workers=1) as executor:
         worker=Worker(client,task_queue=task_queue,workflows=[SupervisorControlWorkflow],activities=[acts.observe,acts.tick,acts.tick_status],activity_executor=executor,max_concurrent_activities=1)
         if stop is None:await worker.run()

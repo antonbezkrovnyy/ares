@@ -40,7 +40,10 @@ class LiveFullChain:
         return new
     def _live(self,p,*,prior=True):
         s=self.stand;need(now()<p['expires_at_epoch'],'live_chain_expired')
-        if prior:need(s.active_pin()==p['previous_pin'],'live_chain_prior_pin')
+        if prior:
+            need(s.active_pin()==p['previous_pin'],'live_chain_prior_pin')
+            ob=s.observation(p['observation_id'])
+            need(ob['availability']=='retained' and ob['attempt']==p['failed_attempt'] and ob['pin']==p['previous_pin'] and now()<p['expires_at_epoch']<=ob['expires'],'live_chain_retained')
         f=s.feedback(p['observation_id'],p['failed_attempt']);need(f['feedback_ref']==p['feedback_ref'] and f['owner_domain']=='parser' and f['outcome']=='unknown_format','live_chain_feedback')
         origin=s.flow.ingress_origin(s.scope,p['observation_id']);need(origin['input_digest']==p['input_sha256'] and origin['source']==s.source,'live_chain_input')
         return f

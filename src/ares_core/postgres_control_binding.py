@@ -120,6 +120,12 @@ def configure(root,store,*,binding_id,max_jobs,max_parallel,expires,authorize):
         # and observed all old workers; existing business facts force refusal.
         _fresh_local(root)
         identity,origin=source_identity(root)
+        with local_read(root,'runtime.db') as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parser_preview_active'").fetchone():
+                # On exact resumed PG binding the local projection may already
+                # be present and will be validated by the F07 cache consumer.
+                require(os.path.lexists(root/MARKER) or db.execute('SELECT 1 FROM parser_preview_active LIMIT 1').fetchone() is None,
+                        'local_overlay_requires_migration')
         require(now()<expires<=origin['expires_at_epoch'],'expiry')
         d={'format':FORMAT,'binding_id':binding_id,'schema':store.schema,**identity,
            'max_jobs':max_jobs,'max_parallel':max_parallel,'expires_at_epoch':expires}

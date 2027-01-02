@@ -26,13 +26,18 @@ INSERTS=('f02_history','f02_operations','f02_inbox','f02_outbox','f02_edges',
          'f04_projection','f04_delivery','f04_recheck','temporal_tick',
          'k06_cursors','k06_feedback','k06_occurrences','k06_work','k06_publications','k06_requirements',
          'k06_assemblies','k06_source_mode','p1_queue','p1_job','p1_receipt','p2_control_binding',
-         'p2_ingress_cursor','p2_ingress_disposition','p2_claim_task')
+         'p2_ingress_cursor','p2_ingress_disposition','p2_claim_task',
+         'provider_egress_account','provider_egress_policy','provider_egress_binding','provider_egress_handoff',
+         'provider_egress_rate_permit','provider_https_approval','provider_downstream_https_approval',
+         'p3_candidate','p3_overlay','p3_overlay_head','p3_publication','p3_export')
 UPDATES={'f02_outbox':('published',),'f04_admission':('state',),'f04_route':('revision','body'),
          'f04_limit':('revision','body'),'f04_call':('state','reason','result'),
          'f04_projection':('body',),'temporal_tick':('state',),'k06_cursors':('seq',),
          'k06_occurrences':('resolution',),'p1_queue':('cursor','revoked'),
-         'p1_job':('state','revision','body','digest','lease_until'),'p2_ingress_cursor':('sequence',)}
-DELETES=('f02_edges',)
+         'p1_job':('state','revision','body','digest','lease_until'),'p2_ingress_cursor':('sequence',),
+         'provider_egress_account':('highwater_ms',),'provider_egress_policy':('revoked',),
+         'p3_overlay_head':('generation','overlay_id','digest'),'p3_export':('state',)}
+DELETES=('f02_edges','provider_egress_rate_permit')
 TABLES=('f02_migrations',*INSERTS)
 SEQUENCE='f02_outbox_ordinal_seq'
 

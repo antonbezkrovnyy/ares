@@ -22,7 +22,7 @@ from .postgres_provider_sql import TABLE as _PROVIDER_TABLE, QUERIES as _PROVIDE
 
 _SCHEMA = re.compile(r'[a-z_][a-z0-9_]{0,62}\Z')
 _MIGRATIONS = ((1, '001_f02.sql'), (2, '002_f04_temporal.sql'), (3, '003_wire_outbox.sql'),
-               (4, '004_knowledge_feedback.sql'), (5, '005_occurrence_queue.sql'), (6, '006_occurrence_control.sql'), (7, '007_provider_egress.sql'))
+               (4, '004_knowledge_feedback.sql'), (5, '005_occurrence_queue.sql'), (6, '006_occurrence_control.sql'), (7, '007_provider_egress.sql'), (8, '008_lexical_candidates.sql'))
 _JSON_FIELDS = {'task_id': 'effect_task_id', 'state': 'effect_state',
                 'source_task_id': 'requirement_source_task_id'}
 _HISTORY_INSERT = 'INSERT INTO f02_history(scope,kind,id,revision,value) VALUES(?,?,?,?,?)'

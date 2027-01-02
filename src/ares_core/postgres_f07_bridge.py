@@ -58,7 +58,9 @@ def page(root,d,origin,after,limit):
                'diagnostics_digest':digest_bytes(r['diagnostics']),'matches_digest':digest_bytes(r['matches']),
                'identity_mode':'per_occurrence_v1','mode_digest':content_digest(policy_documents(d,origin)['mode']),
                'observation_id':validate_id(r['id']),'attempt':r['revision']}
-            result.append({'sequence':r['seq'],'feedback':f,'manifest_pin':pin,'input_bytes':r['size'],
+            from .runtime_parser_overlay import _attempt
+            preview=_attempt(db,r['id'])
+            result.append({'preview_unique':bool(preview and preview['state']=='unique_match'),'sequence':r['seq'],'feedback':f,'manifest_pin':pin,'input_bytes':r['size'],
                            'origin_digest':r['origin_digest'],'expires_at_epoch':r['expires'],
                            'retained':bool(r['retained'] and r['availability']=='retained'),
                            'current':r['active_attempt']==1 and r['current_outcome']=='unknown_format'})
@@ -131,7 +133,7 @@ def scan_once(root,store,*,limit=32):
                          outcome='source_journal_gap')
                 gaps+=last-cursor;cursor=last
             fid=op([d['binding_id'],f['stream_id'],f['observation_id'],f['attempt'],'k06-feedback'])
-            available=f['attempt']==1 and f['outcome']=='unknown_format' and r['retained'] and r['current']
+            available=f['attempt']==1 and f['outcome']=='unknown_format' and r['retained'] and r['current'] and not r['preview_unique']
             expires=min(r['expires_at_epoch'],origin['expires_at_epoch'],d['expires_at_epoch'])
             if available and q._now()<expires:
                 manifest=manifest_from_entry(d,origin,r,fid)
@@ -142,7 +144,7 @@ def scan_once(root,store,*,limit=32):
                 outcome='queued' if job['state']=='queued' else 'expired'
             else:
                 _feedback(db,q,fid,f)
-                outcome='other_or_historical_failure' if f['attempt']!=1 or f['outcome']!='unknown_format' else 'material_unavailable'
+                outcome='parser_preview_known' if r['preview_unique'] else ('other_or_historical_failure' if f['attempt']!=1 or f['outcome']!='unknown_format' else 'material_unavailable')
             _advance(db,q,cursor,seq,observation=f['observation_id'],attempt=f['attempt'],
                      source_digest=content_digest(r),outcome=outcome)
             cursor=seq;processed+=1

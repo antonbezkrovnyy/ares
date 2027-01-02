@@ -1,0 +1,47 @@
+# Explicit PG owner services. Include only after pg-control is set up and bound.
+# No model route is auto-approved by Compose; provision requires stdin + owner flag.
+x-private: &private
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+  environment:
+    HTTP_PROXY: ''
+    HTTPS_PROXY: ''
+    ALL_PROXY: ''
+    NO_PROXY: ''
+    http_proxy: ''
+    https_proxy: ''
+    all_proxy: ''
+    no_proxy: ''
+  restart: 'no'
+  logging: {driver: local,options: {max-size: '4m',max-file: '2'}}
+  volumes:
+    # RW is needed only for private provider key, daemon lock and optional
+    # atomically exported runtime overlay; all local SQLite reads stay RO.
+    - runtime-state:/var/lib/ares
+    - type: bind
+      source: '${ARES_PG_CONTROL_SECRET_DIR:?}/app'
+      target: /run/pg-control/app
+      read_only: true
+      bind: {create_host_path: false}
+services:
+  pg-live-admin:
+    <<: *private
+    profiles: [pg-live]
+    entrypoint: [python,-m,ares_core.stand_pg_live_compose]
+    command: [status]
+    networks: [pg-control]
+  pg-live-parser:
+    <<: *private
+    profiles: [pg-live]
+    entrypoint: [python,-m,ares_core.stand_pg_live_compose]
+    # No default external authority. Owner's launcher must supply exact run
+    # arguments via reviewed override; bare compose up is status only.
+    command: [status]
+    networks: [pg-control,pg-live-provider-egress]
+networks:
+  pg-live-provider-egress: {}

@@ -25,20 +25,20 @@ from .postgres_occurrence_control import PostgreSQLOccurrenceControl
 from .scheduler import Scheduler
 
 
-def _check_claim(q,claim):
+def _check_claim(q,claim,expected_state="claimed"):
     q._authorized('local_material')
     with q.session._native_occurrence_atomic() as db:
         cfg,row=q._cfg(db);q._active(cfg,row)
         r=db.execute('SELECT * FROM p1_job WHERE '+_KEYS+' AND observation=%s AND attempt=%s',
                      (*q.key,claim['observation'],claim['attempt'])).fetchone()
-        require(r is not None and q._job(r)==claim and claim['state']=='claimed' and
-                row['digest']==claim['policy_digest'] and q._now()<min(claim['expires'],claim['lease_until']),
+        require(r is not None and q._job(r)==claim and claim['state']==expected_state and
+                row['digest']==claim['policy_digest'] and q._now()<(min(claim['expires'],claim['lease_until']) if expected_state=='claimed' else claim['expires']),
                 'claim_stale')
 
 
-def _read_material(root,store,claim,*,runtime):
+def _read_material(root,store,claim,*,runtime,expected_state="claimed",require_unknown=True):
     d,source,q=verify_binding(root,store)
-    _check_claim(q,claim)
+    _check_claim(q,claim,expected_state)
     seq=claim['first_seq']
     entries,_=page(root,d,source,seq-1,1)
     require(len(entries)==1 and entries[0]['sequence']==seq,'material_unavailable')
@@ -54,11 +54,10 @@ def _read_material(root,store,claim,*,runtime):
     with local_read(root,'runtime.db') as db:
         cfg=policy_for(db,sb,d['source'])
         require(cfg is not None and not cfg[3] and cfg[0]==source and cfg[1]==d['origin_policy_digest'],'origin')
-        # No previously published local provisional parser may be silently dropped
-        # by this baseline-only preparation port.
+        local_overlay=None
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parser_preview_active'").fetchone():
-            require(db.execute('SELECT 1 FROM parser_preview_active WHERE scope=? AND source=?',
-                               (sb,d['source'])).fetchone() is None,'overlay_requires_migration')
+            local_overlay=db.execute('SELECT overlay_id FROM parser_preview_active WHERE scope=? AND source=?',
+                                     (sb,d['source'])).fetchone()
         row=db.execute("""SELECT o.raw,o.digest,o.expires,o.availability,o.active_attempt,o.outcome,a.pin,p.digest
                             FROM obs o JOIN attempts a ON a.observation=o.id AND a.revision=1
                             JOIN live_origin_receipt p ON p.observation=o.id
@@ -83,11 +82,21 @@ def _read_material(root,store,claim,*,runtime):
     pin=bundles.pin(d['scope'],d['source'])
     require(pin==m['pin'],'active_pin_changed')
     rules=bundles.rules(pin)
+    from .postgres_overlay_registry import active_overlay,is_overlay
+    overlay=active_overlay(q)
+    if local_overlay is not None:
+        require(is_overlay(q,local_overlay[0]),'overlay_requires_migration')
+    if overlay:
+        require(overlay['pin']['baseline_pin']==pin,'baseline_changed')
+        rules=overlay['rules']
     prior=[x['raw'] for x in bundles.evidence(pin)['examples'] if x['source']==d['source'] and x['scope']==d['scope']]
     require(bool(prior),'prior_evidence')
-    result=_rows(native,rules['parsers'],d['scope'],d['source'],[raw])
-    require(result[0]['outcome']=='unknown_format','already_recognized')
-    _check_claim(q,claim)
+    # This lexical candidate contract does not prove component-graph semantics.
+    require(not rules.get('parser_components'),'unsupported_component_proof')
+    if require_unknown:
+        result=_rows(native,rules['parsers'],d['scope'],d['source'],[raw])
+        require(result[0]['outcome']=='unknown_format','already_recognized')
+    _check_claim(q,claim,expected_state)
     return d,q,m,live_source,raw,rules,prior,binary
 
 

@@ -30,11 +30,13 @@ def _busy():return {"status":"busy","phase":"unavailable","enabled":None,"operat
 
 class ControlBackend:
     """Trusted local binding. Caller owns the existing stand daemon lock."""
-    def __init__(self,root,runtime_binary,binding,limits):
+    def __init__(self,root,runtime_binary,binding,limits,*,supervisor_factory=None,case_timeout_seconds=None):
         self.root=root;self.runtime_binary=runtime_binary;self.binding=_binding(binding)
         need(type(limits) is ControlLimits,"temporal_control_limits");self.limits=limits
         self.key=(js(self.binding["scope"]),self.binding["source"],self.binding["operator_id"],self.binding["policy_digest"])
         self.limit_doc=asdict(limits);self.limit_digest=content_digest(self.limit_doc)
+        need((supervisor_factory is None and case_timeout_seconds is None) or (callable(supervisor_factory) and type(case_timeout_seconds) is int and 1<=case_timeout_seconds<=86400),"temporal_control_host")
+        self.supervisor_factory=supervisor_factory;self.case_timeout_seconds=case_timeout_seconds
     def _request(self,req,*,sequence=False):
         fields={"binding","limits_digest"}|({"sequence","operation_id"} if sequence else set())
         need(type(req) is dict and set(req)==fields and req["binding"]==self.binding and req["limits_digest"]==self.limit_digest,"temporal_control_request")
@@ -48,12 +50,14 @@ class ControlBackend:
             if str(e)!="stand.busy":raise
             yield None;return
         with s:
-            sup=LearningSupervisor(s);status=sup.status()
+            sup=(self.supervisor_factory or LearningSupervisor)(s);status=sup.status()
             need(all(status[k]==self.binding[k] for k in ("scope","source","operator_id","policy_digest")),"temporal_control_policy_changed")
             s.session.authorize("learning.supervisor.temporal")
             with s.session.atomic() as db:
-                ex=sup.execution._row(db)
-                seconds=ex[0]["route"]["admission"]["case_timeout_seconds"]
+                if self.supervisor_factory is None:
+                    ex=sup.execution._row(db)
+                    seconds=ex[0]["route"]["admission"]["case_timeout_seconds"]
+                else:seconds=self.case_timeout_seconds
                 need(type(seconds) is int and self.limits.activity_timeout_seconds>=seconds+180,"temporal_control_timeout")
                 db.execute("""CREATE TABLE IF NOT EXISTS stand_supervisor_temporal_binding(
                     scope TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,policy_digest TEXT NOT NULL,

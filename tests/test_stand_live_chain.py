@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 import unittest
+import os
 
 from ares_core.compiler import compile_parser_preview
 from ares_core.contracts import canonical_json, digest_bytes, load_json, content_digest, content_digest, load_json
@@ -33,6 +34,13 @@ def _native_rows(runtime,scope,p,raws):
 @unittest.skipUnless(runtime_binary(),"actual native Rust required")
 class LiveFullChainTests(unittest.TestCase):
     def test_actual_complete_chain_restart_no_redispatch(self):
+        self._complete_chain()
+    @unittest.skipUnless(os.environ.get('TEMPORAL_ADDRESS','').rsplit(':',1)[0] in ('127.0.0.1','localhost','temporal','[::1]'),'isolated real Temporal service required')
+    def test_real_temporal_control_history_no_private_payload(self):
+        try:import temporalio
+        except ImportError:self.skipTest('Temporal SDK missing')
+        self._complete_chain(real_temporal=True)
+    def _complete_chain(self,real_temporal=False):
         live=True
         from unittest import mock
         import io
@@ -145,6 +153,8 @@ class LiveFullChainTests(unittest.TestCase):
                 chain_plan={**ident,'format':POLICY,'case_id':cid,'normalization_case_id':case,'normalization_plan_sha256':digest_bytes(normal_body),'taxonomy_case_id':taxid,'parser_task_id':t['task_id'],'parser_release_ref':p_ref,'feedback_ref':feedback['feedback_ref'],'observation_id':unknown['observation_id'],'failed_attempt':1,'input_sha256':digest_bytes(original.encode()),'previous_pin':base,'expected':_complete(_row()),'expires_at_epoch':expiry}
                 chain=LiveFullChain(stand);cb=canonical_json(chain_plan)
                 with self.assertRaises(ValueError):chain.approve(cb,digest_bytes(cb),authorize=False)
+                bad_expiry=canonical_json({**chain_plan,'expires_at_epoch':stand.observation(unknown['observation_id'])['expires']+1})
+                with self.assertRaisesRegex(ValueError,'live_chain_retained'):chain.approve(bad_expiry,digest_bytes(bad_expiry),authorize=True)
                 self.assertEqual(chain.approve(cb,digest_bytes(cb),authorize=True)['receipt']['state'],'normalization_ready');self.assertEqual(calls,[])
                 with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=fake_connection),mock.patch('socket.socket',side_effect=AssertionError('no external socket')):
                     r=chain.normalize(cid,normal_body,digest_bytes(normal_body),authorize=True,**options)
@@ -187,6 +197,18 @@ class LiveFullChainTests(unittest.TestCase):
                 self.assertEqual(len(taxposts),7);self.assertEqual(gate.status()['possible_handoffs'],n_calls+len(taxposts));self.assertEqual(stand.active_pin(),base)
                 self.assertEqual(chain.publish(cid,authorize=True)['receipt']['state'],'taxonomy_published')
                 r=chain.assemble(cid,authorize=True);self.assertEqual(r['receipt']['state'],'assembled');target=r['receipt']['assembly']['pin'];self.assertNotEqual(base,target);self.assertEqual(stand.active_pin(),base);self.assertEqual(stand.observation(unknown['observation_id'])['attempt'],1)
+            from ares_core.stand_live_chain_control import make_backend,FORMAT as CONTROL
+            from ares_core.stand_control_backend import ControlLimits,_op
+            from ares_core.stand_worker import _daemon_lock
+            lim=ControlLimits(1,8,780)
+            def backend(operations):
+                doc={**ident,'format':CONTROL,'case_id':cid,'chain_policy_digest':content_digest(chain_plan),'control_id':uid(),'allowed_operations':operations,'normalization_plan_sha256':None,'normalization_approval_digest':None,'expires_at_epoch':expiry,'case_timeout_seconds':600};body=canonical_json(doc)
+                with self.assertRaises(ValueError):make_backend(root,runtime_binary(),body,digest_bytes(body),lim,authorize=False)
+                host=make_backend(root,runtime_binary(),body,digest_bytes(body),lim,authorize=True);base_req={'binding':host.binding,'limits_digest':host.limit_digest}
+                return host,base_req,body
+            paused,req,_=backend(['publish','assemble'])
+            with _daemon_lock(root):
+                self.assertEqual(paused.observe(req)['phase'],'awaiting_evidence');self.assertFalse(paused.observe(req)['enabled'])
             class Lost(BaseException):pass
             with RuntimeStand.open(root) as stand:
                 chain=LiveFullChain(stand);save=chain._save
@@ -196,14 +218,46 @@ class LiveFullChainTests(unittest.TestCase):
                     return save(p,v,**kw)
                 with mock.patch.object(chain,'_save',side_effect=lose_ack),self.assertRaises(Lost):chain.activate(cid,authorize=True)
                 self.assertEqual(stand.active_pin(),target);self.assertEqual(chain.status(cid)['receipt']['state'],'activating')
+            host,req,control_body=backend(['activate','replay'])
+            if real_temporal:
+                import asyncio
+                from temporalio.client import Client
+                from temporalio.worker import Replayer
+                from ares_core.stand_control_temporal import notify_supervisor,SupervisorControlWorkflow
+                from ares_core.stand_control_backend import supervisor_task_queue
+                from ares_core.stand_live_chain_control import run_worker
+                async def actual_worker():
+                    client=await Client.connect(os.environ['TEMPORAL_ADDRESS'],namespace=os.environ.get('TEMPORAL_NAMESPACE','default'));stop=asyncio.Event();queue=supervisor_task_queue(host.binding)
+                    worker=asyncio.create_task(run_worker(client,root,runtime_binary(),control_body,digest_bytes(control_body),lim,stop=stop,authorize=True))
+                    try:
+                        h=await notify_supervisor(client,host.binding,task_queue=queue,limits=lim);answer=await asyncio.wait_for(h.result(),timeout=300);self.assertEqual(answer['phase'],'completed')
+                        history=await h.fetch_history();data=b''.join(event.SerializeToString() for event in history.events)
+                        for forbidden in (b'fixture-normalization-key',b'blind-doc',b'validation-tax-object',b'chat/completions',b'archive.access'):self.assertNotIn(forbidden,data)
+                        await Replayer(workflows=[SupervisorControlWorkflow]).replay_workflow(history)
+                    finally:stop.set();await asyncio.wait_for(worker,timeout=60)
+                asyncio.run(actual_worker())
+                with RuntimeStand.open(root) as stand:
+                    result=LiveFullChain(stand).status(cid);self.assertEqual(result['receipt']['state'],'completed');self.assertEqual(stand.active_pin(),target);self.assertEqual(len(stand.flow.history(stand.scope,unknown['observation_id'])),2)
+                return
+            first={**req,'sequence':1,'operation_id':_op(host.binding,1)}
+            second={**req,'sequence':2,'operation_id':_op(host.binding,2)}
+            with _daemon_lock(root):
+                self.assertEqual(host.observe(req)['phase'],'activating');ack=host.tick(first);self.assertEqual(ack['phase'],'activating');self.assertEqual(host.tick(first),ack)
+                # Restart scope-bound host adapter, not model or workflow identity.
+                reopened=make_backend(root,runtime_binary(),control_body,digest_bytes(control_body),lim,authorize=True);self.assertEqual(reopened.tick_status(first),ack)
             with RuntimeStand.open(root) as stand:
-                chain=LiveFullChain(stand);self.assertEqual(chain.activate(cid,authorize=True)['receipt']['state'],'replaying');self.assertEqual(stand.active_pin(),target)
+                chain=LiveFullChain(stand);self.assertEqual(chain.status(cid)['receipt']['state'],'replaying');self.assertEqual(stand.active_pin(),target)
                 save=chain._save
                 def lose_replay(p,v,**kw):
                     if kw.get('state')=='completed':raise Lost()
                     return save(p,v,**kw)
                 with mock.patch.object(chain,'_save',side_effect=lose_replay),self.assertRaises(Lost):chain.replay(cid,authorize=True)
                 self.assertEqual(stand.observation(unknown['observation_id'])['attempt'],2)
+            with _daemon_lock(root):
+                ack2=reopened.tick(second);self.assertEqual(ack2['phase'],'completed');self.assertFalse(ack2['enabled']);self.assertEqual(reopened.tick(second),ack2);self.assertEqual(reopened.observe(req)['phase'],'completed')
+                # Temporal request/receipt are opaque binding and closed aggregate, no source material/keys.
+                for marker in ('fixture-normalization-key','blind-doc','validation-tax-object','chat/completions','archive.access'):
+                    self.assertNotIn(marker,str(req)+str(first)+str(second)+str(ack)+str(ack2))
             with RuntimeStand.open(root) as stand:
-                chain=LiveFullChain(stand);out=chain.replay(cid,authorize=True);self.assertEqual(out['receipt']['state'],'completed',out);self.assertTrue(out['receipt']['replay_proof']['feedback_resolved']);self.assertEqual(chain.replay(cid,authorize=True),out)
+                chain=LiveFullChain(stand);out=chain.status(cid);self.assertEqual(out['receipt']['state'],'completed',out);self.assertTrue(out['receipt']['replay_proof']['feedback_resolved']);self.assertEqual(chain.replay(cid,authorize=True),out)
                 hist=stand.flow.history(stand.scope,unknown['observation_id']);self.assertEqual(len(hist),2);self.assertEqual(hist[-1]['outcome'],'complete');self.assertEqual(stand.ingest(uid(),0,original)['outcome'],'complete');self.assertEqual(stand.active_pin(),target)
