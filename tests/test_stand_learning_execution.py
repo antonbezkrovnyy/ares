@@ -9,7 +9,7 @@ from threading import Thread
 from unittest import TestCase,skipUnless
 from unittest.mock import patch
 from ares_core._f04 import timestamp
-from ares_core.contracts import canonical_json
+from ares_core.contracts import canonical_json,content_digest
 from ares_core.coordinated_research import DOMAINS,StageLimits
 from ares_core.downstream_research import document_catalog,document_cases
 from ares_core.f07_pilot import runtime_binary
@@ -27,9 +27,14 @@ class LearningExecutionTests(TestCase):
     def setUp(self,*,postgres_schema=None):
         f=learning_fixture.LearningTests("test_exact_synthetic_unknown_prepares_one_durable_task_and_reopens")
         f.setUp();self.addCleanup(f.doCleanups);f.fixture(postgres_schema=postgres_schema);self.f=f
-        f.approve()
-        first=f.cli("tick");self.assertEqual(first["queue_states"]["prepared"],1,first)
-        self.work=first["recent_work"][0]
+        if getattr(self,"defer_learning",False):
+            learning_policy_digest=content_digest(f.policy)
+            self.work={"profile_digest":content_digest(f.policy["profiles"][0])}
+        else:
+            f.approve()
+            first=f.cli("tick");self.assertEqual(first["queue_states"]["prepared"],1,first)
+            self.work=first["recent_work"][0]
+            learning_policy_digest=first["policy_digest"]
         self.posts=[];self.calls=[];self.errors=[];self.peer_unknown=False
         self.names={"parser":"operator.archive.parser","normalization":"operator.archive.normalization","taxonomy":"operator.archive.taxonomy"}
         t=self
@@ -78,7 +83,7 @@ class LearningExecutionTests(TestCase):
                     "size_bytes":{"type":"integer","unit":"bytes","value":711}}}
                 caps=[{"kind":"semantic.field","field":"size_bytes","type":"integer","unit":"bytes","required":True,"canonical":None}]
             downstream[n]={"rule_id":self.names[n],"version":"1.0.0","catalog":catalog,"training":[sample(x) for x in teaching],"frozen":[{**x,"upstream":sample(x["upstream"])} for x in frozen],"required_capabilities":caps,"upstream_expected":expected}
-        self.policy={"format":POLICY,**identity,"learning_policy_digest":first["policy_digest"],"profile_digest":self.work["profile_digest"],"route":self.route,"route_sha256":wire(self.route)[1],"admission":{"approval_deadline":deadline,"case_deadline":deadline,"case_limits":total,"shared_limits":{n:total for n in ("provider","tenant","payer")},"owners":{n:{"route_limits":local,"stage_limits":asdict(StageLimits(12,16,65536,2048,16,0))} for n in DOMAINS}},"downstream":downstream}
+        self.policy={"format":POLICY,**identity,"learning_policy_digest":learning_policy_digest,"profile_digest":self.work["profile_digest"],"route":self.route,"route_sha256":wire(self.route)[1],"admission":{"approval_deadline":deadline,"case_deadline":deadline,"case_limits":total,"shared_limits":{n:total for n in ("provider","tenant","payer")},"owners":{n:{"route_limits":local,"stage_limits":asdict(StageLimits(12,16,65536,2048,16,0))} for n in DOMAINS}},"downstream":downstream}
         body,self.sha=wire(self.policy);self.path=f.folder/"execution.json";self.path.write_bytes(body);self.path.chmod(0o600)
     def cli(self,*args,ok=True):
         p=subprocess.run([sys.executable,"-m","ares_core.stand_learning_execution","--root",str(self.f.root),"--runtime",str(self.f.binary),*args],capture_output=True,timeout=300)
