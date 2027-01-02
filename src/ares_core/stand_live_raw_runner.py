@@ -158,6 +158,8 @@ class LiveRawCandidateRunner:
         search_sha=web_search.pin['policy_sha256'] if web_search is not None else (prepared.get('public_search_policy_sha256') if prepared is not None else None)
         v={'format':FORMAT,**self.queue.identity,'observation_id':oid,'attempt':attempt,'claim_id':claim['claim_id'],'claim_revision':claim['revision'],'manifest_digest':claim['manifest_digest'],'source_policy_digest':m['source_policy_digest'],'provider_policy_digest':m['provider_policy_digest'],'previous_pin':pin,'budget':b,'public_search_policy_sha256':search_sha,'execution_mode':'detached' if prepare_only or self.detached else 'serial','state':'intent','task_id':None,'candidate_ref':None,'candidate_digest':None,'proof':None,'trace':None,'reason':None}
         v['semantic_policy_digest']=prepared.get('semantic_policy_digest') if prepared is not None else semantic_digest(s)
+        from .stand_live_semantic_auto import plan as auto_catalog_plan
+        v['semantic_catalog_plan']=prepared.get('semantic_catalog_plan') if prepared is not None else auto_catalog_plan(s)
         if prepared is not None:
             need(prepared['execution_mode']=='detached' and all(prepared[k]==v[k] for k in ('claim_id','claim_revision','manifest_digest','source_policy_digest','provider_policy_digest','previous_pin','budget')),'detached_raw_prepared_binding')
             # Atomic claim of ephemeral execution. The losing worker only reads
@@ -176,7 +178,7 @@ class LiveRawCandidateRunner:
                 need((web_search.pin['policy_sha256'] if web_search is not None else None)==expected_search,'live_raw_candidate_search_pin')
             if v.get('semantic_policy_digest') is not None:
                 need(semantic_digest(s)==v['semantic_policy_digest'],'live_semantic_prepared_policy')
-                semantic=semantic_for_task(s,raws[0],claim)
+                semantic=semantic_for_task(s,raws[0],claim,v.get('semantic_catalog_plan'))
             domain=LiveLexicalResearchDomain(s.scope,source=s.source,rule_id='live.raw.'+content_digest({'observation':oid,'attempt':attempt,'manifest':claim['manifest_digest']}),training=raws,competing_rules=rules['parsers'],live_raw_source=source,runtime=s.runtime.binary,prior_rows=prior,web_search=web_search,**({'catalog':semantic.catalog,'semantic_query':semantic.semantic} if semantic is not None else {}))
             try:
                 with ResearchMaterial(':memory:',s.scope,live_source=source) as material:

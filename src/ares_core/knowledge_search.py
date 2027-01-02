@@ -545,6 +545,11 @@ class ProtectedHTTPEmbeddings:
                  type(pin) is EmbeddingPin and pin.purpose=="query","embedding.egress_denied")
         self._approve_pin(pin)
 
+    def approve_live_document(self,pin,*,authorize_live_metadata=False):
+        _require(authorize_live_metadata is True and self._credential_reader is not None and self._global_only and
+                 type(pin) is EmbeddingPin and pin.purpose=="document","embedding.egress_denied")
+        self._approve_pin(pin)
+
     def _approve_pin(self,pin):
         _require(type(pin) is EmbeddingPin and
                  pin.profile == self.profile and pin.purpose in {"query", "document"} and

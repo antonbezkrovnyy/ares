@@ -21,7 +21,7 @@ DIGEST = re.compile(r'timberio/vector@sha256:[a-f0-9]{64}\Z')
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}\Z')
 SERVICES = ('nats', 'snapshot-anchor', 'dashboard', 'ingress', 'worker', 'vector')
 LIVE_ACTIONS={'live-origin-info','approve-live-origin','revoke-live-origin','approve-live-family','live-family-status','live-family-tick','revoke-live-family'}
-SERVICE_ACTIONS={'provision-live-learning','start-live-learning','live-learning-status','stop-live-learning'}
+SERVICE_ACTIONS={'provision-live-embedding','provision-live-learning','start-live-learning','live-learning-status','stop-live-learning'}
 SEARCH_ACTIONS={'provision-live-search','start-live-search','live-search-status','stop-live-search','revoke-live-search','smoke-live-search'}
 SEARCH_IMAGE='searxng/searxng@sha256:5ed0323b5f5f8701264ef65e239a2bd83cb57098f2b971fa30bf79c06eeae271'
 SEARCH_MARKER='pilot-live-search.json'
@@ -526,6 +526,18 @@ def search_worker_network(project,env,compose,*,require=False):
          'pilot.search_network_isolation')
 
 
+def embedding_worker_network(project,env,compose,*,require=False):
+    ids=compose('ps','-a','-q','live-parser',collect=True).decode().split()
+    if not ids:need(not require,'pilot.embedding_worker_missing');return
+    need(len(ids)==1 and re.fullmatch(r'[a-f0-9]{12,64}',ids[0]),'pilot.embedding_worker_identity')
+    networks=strict_json(run(['docker','inspect',ids[0],'--format','{{json .NetworkSettings.Networks}}'],env=env,collect=True))
+    need({project+'_k01',project+'_live-provider-egress'}<=set(networks),'pilot.embedding_worker_requires_explicit_recreate')
+    need(strict_json(run(['docker','network','inspect',project+'_k01','--format','{{json .Internal}}'],env=env,collect=True)) is True,'pilot.embedding_network_isolation')
+    mounts=strict_json(run(['docker','inspect',ids[0],'--format','{{json .Mounts}}'],env=env,collect=True))
+    app=[m for m in mounts if m.get('Destination')=='/run/k01/app']
+    need(len(app)==1 and app[0].get('RW') is False and app[0].get('Source')==str(Path(env['ARES_K01_SECRET_DIR'])/'app') and not any(m.get('Destination') in ('/run/k01/admin','/run/k01/migrate') for m in mounts),'pilot.embedding_application_credential')
+
+
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
@@ -548,6 +560,9 @@ def parse(argv=None):
             for k in ('deadline','timeout','model-calls','tool-calls','poll-seconds','parallel','expires-at-epoch','max-jobs'):
                 q.add_argument('--'+k,type=int,required=True)
             q.add_argument('--max-provider-handoffs',type=int)
+        if name=='provision-live-embedding':
+            q.add_argument('--approve-live-embedding',required=True,action='store_true')
+            for k in ('expires-at-epoch','timeout-seconds','lease-seconds'):q.add_argument('--'+k,type=int,required=True)
         if name=='start-live-learning':q.add_argument('--approve-live-neuraldeep',required=True,action='store_true')
         if name=='stop-live-learning':q.add_argument('--approve',required=True,action='store_true')
         if name=='provision-live-search':
@@ -595,7 +610,7 @@ def main(argv=None):
         # Consume this explicitly approved secret before any Docker subprocess
         # can inherit the pipe. All other child stdin is closed.
         raw_key=None
-        if a.action=='provision-live-learning':
+        if a.action in {'provision-live-learning','provision-live-embedding'}:
             raw_key=sys.stdin.buffer.read(4097);need(0<len(raw_key)<=4096,'pilot.live_learning_key')
         project, password = installation(root)
         live=live_receipt(root,project)
@@ -692,6 +707,14 @@ def main(argv=None):
             base+=['--profile','disk-tools']
         if a.action in SERVICE_ACTIONS or service_configured:
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-live-service.yaml')]
+        embedding_marker=root/'pilot-live-embedding.json'
+        embedding_configured=embedding_marker.exists() or embedding_marker.is_symlink()
+        if embedding_configured:need(strict_json(read_file(embedding_marker))=={'project':project,'source':c['source'],'configured':True},'pilot.embedding_marker')
+        if embedding_configured or a.action=='provision-live-embedding':
+            need(service_configured and a.control_profile,'pilot.embedding_requires_live_k01')
+            ki=strict_json(read_file(root/'k01-postgres-image.json'));need(type(ki) is dict and set(ki)=={'image','id'} and IMAGE_ID.fullmatch(ki['id']) and ki['image'].startswith('postgres@sha256:'),'pilot.embedding_k01_image')
+            private_dir(root/'k01-secrets');env.update(ARES_K01_PG_IMAGE=ki['image'],ARES_K01_SECRET_DIR=str(root/'k01-secrets'))
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-k01.yaml'),'-f',str(REPO/'compose.stand-live-embedding.yaml')]
         search_doc=None
         if search is not None or a.action=='provision-live-search':
             if a.action=='provision-live-search':
@@ -791,7 +814,13 @@ def main(argv=None):
             if a.action in {'provision-live-learning','start-live-learning'}:
                 st=origin_status();need(st.get('active') is True and st.get('research_identity_mode')=='per_occurrence_v1','pilot.live_learning_origin')
             prefix=('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-m','ares_core.stand_live_service','--root','/var/lib/ares')
-            if a.action=='provision-live-learning':
+            if a.action=='provision-live-embedding':
+                need(not compose('ps','-a','-q','live-parser',collect=True).strip(),'pilot.embedding_before_live_start')
+                args=['--approve-live-embedding','--expires-at-epoch',str(a.expires_at_epoch),'--timeout-seconds',str(a.timeout_seconds),'--lease-seconds',str(a.lease_seconds)]
+                result=strict_json(compose('run','--rm','--no-deps','--pull','never','-T','embedding-provision',*args,collect=True,input_bytes=raw_key,timeout=180))
+                need(result.get('configured') is True and result.get('provider_calls_added_by_command')==0,'pilot.embedding_receipt')
+                write_once(embedding_marker,json_bytes({'project':project,'source':c['source'],'configured':True}))
+            elif a.action=='provision-live-learning':
                 raw=raw_key;need(raw is not None,'pilot.live_learning_key')
                 args=[]
                 for name in ('deadline','timeout','model_calls','tool_calls','poll_seconds','parallel','expires_at_epoch','max_jobs'):
@@ -812,8 +841,10 @@ def main(argv=None):
                 result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_not_configured',timeout=180))
                 need(result.get('configured') is True,'pilot.live_learning_not_configured')
                 if search is not None:search_worker_network(project,env,compose)
+                if embedding_configured:embedding_worker_network(project,env,compose)
                 compose('up','--pull','never','--no-build','--detach','--no-recreate','live-parser',reason='pilot.live_learning_start')
                 if search is not None:search_worker_network(project,env,compose,require=True)
+                if embedding_configured:embedding_worker_network(project,env,compose,require=True)
                 service=service_state(project,'live-parser',env)
                 need(service['running'],'pilot.live_learning_not_running')
                 result={**result,'service_running':service['running'],'service_state':service}

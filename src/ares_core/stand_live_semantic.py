@@ -146,11 +146,18 @@ class LiveSemantic:
                     task=s.get_task(tid);s.transition_task(tid,'CANCELLED',expected_revision=task['revision'],operation_id=op(tid,'close'),reason_code='embedding.operator_case_closed');sch.refresh(tid)
                 except Exception:pass
 
-def for_task(stand,raw,claim):
+def for_task(stand,raw,claim,catalog_plan=None):
+    from .stand_embedding_auto import CONFIG as AUTO
+    if os.path.lexists(stand.root/'embedding'/AUTO):
+        from .stand_live_semantic_auto import AutoSemantic
+        need(type(catalog_plan) is dict,'embedding_auto_catalog_pin')
+        return AutoSemantic(stand,raw,claim,catalog_plan) if catalog_plan['documents'] else None
     path=stand.root/'embedding'/CONFIG
     if not os.path.lexists(path):return None
     return LiveSemantic(stand,raw,claim)
 
 def configured_digest(stand):
+    from .stand_embedding_auto import CONFIG as AUTO,read_policy
+    if os.path.lexists(stand.root/'embedding'/AUTO):return content_digest(read_policy(stand))
     path=stand.root/'embedding'/CONFIG
     return content_digest(load_json(_read_private(path))) if os.path.lexists(path) else None

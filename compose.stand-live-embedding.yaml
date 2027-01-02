@@ -1,0 +1,28 @@
+# Explicit second-key embedding bootstrap + read-only K01 application credential.
+services:
+  embedding-provision:
+    image: '${COMPOSE_PROJECT_NAME:?}-operator'
+    user: '65532:65532'
+    entrypoint: [python, -m, ares_core.stand_embedding_auto, --root, /var/lib/ares]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777']
+    volumes:
+      - runtime-state:/var/lib/ares
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [k01]
+    restart: 'no'
+    logging: {driver: none}
+  live-parser:
+    networks: [live-provider-egress,k01]
+    volumes:
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}

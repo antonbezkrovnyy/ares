@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 embedding=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
 while (($#)); do
     case "$1" in
       --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls|--search-catalog|--search-catalog-sha256|--monitoring-port|--monitoring-retention-days|--monitoring-retention-bytes)
@@ -26,6 +26,7 @@ while (($#)); do
       --approve-public-vector-ingress) public_vector=1; shift;;
       --approve-direct-https) https=1; shift;;
       --approve-live-neuraldeep) live=1; shift;;
+      --approve-live-embedding) embedding=1; shift;;
       --approve-public-query-egress) search=1; shift;;
       --approve-monitoring) monitor=1; shift;;
       --dry-run) dry=1; shift;;
@@ -70,6 +71,10 @@ if ((live)); then
     done
     ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_buffer>=live_parallel && live_buffer<=live_metadata && live_buffer<=2199023255551 && live_metadata<=9007199254740991 && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
     plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_buffer_count=%s\nlive_metadata_limit=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
+fi
+if ((embedding)); then
+    ((live)) || die 'Embedding requires explicit live NeuralDeep approval.'
+    plan+=$'\nlive_embedding=1'
 fi
 if [[ -n "$search_catalog$search_sha" || "$search" == 1 ]]; then
     [[ "$live" == 1 && "$search" == 1 && "$search_catalog" == /* && "$search_sha" =~ ^[a-f0-9]{64}$ ]] || die 'Public search requires live learning, private catalog, exact SHA and explicit approval.'
@@ -252,6 +257,17 @@ PYTHON
         unset key
     }
     phase live-provider provision_live
+    if ((embedding)); then
+        provision_embedding(){
+            local key
+            printf 'NeuralDeep separate embedding API key (input hidden): ' >/dev/tty
+            IFS= read -rs key </dev/tty; printf '\n' >/dev/tty
+            [[ -n "$key" ]] || die 'Embedding API key required.'
+            printf '%s\n' "$key" | pilot provision-live-embedding "$D" "${flags[@]}" --approve-live-embedding --expires-at-epoch "$live_until" --timeout-seconds "$live_timeout" --lease-seconds "$live_deadline"
+            unset key
+        }
+        phase live-embedding provision_embedding
+    fi
     if ((search)); then
         phase live-search-policy pilot provision-live-search "$D" "${flags[@]}" --catalog "$search_catalog" --catalog-sha256 "$search_sha" --expires-at-epoch "$live_until" --approve-public-query-egress
         pilot start-live-search "$D" "${flags[@]}"

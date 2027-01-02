@@ -271,6 +271,11 @@ class EmbeddingGateway:
         _need(confirmed_synthetic is True and self.config.data_category=="synthetic")
         return port._approve(port.query_pin(trusted_query), None, available_until)
 
+    def approve_live_document(self,port,ref,*,authorize_live_metadata=False,available_until):
+        self._owner(port);_need(authorize_live_metadata is True and self.config.data_category=="live_raw_teaching")
+        pin,_=port._document(ref)
+        return port._approve(pin,deepcopy(ref),available_until)
+
     def approve_live_query(self,port,trusted_query,*,authorize_live=False,available_until):
         self._owner(port);_need(authorize_live is True and self.config.data_category=="live_raw_teaching")
         return port._approve(port.query_pin(trusted_query),None,available_until)
@@ -541,6 +546,8 @@ class MeteredEmbeddings:
         # K02's transport validates HTTPS, bounds and normalizes the response, and
         # rechecks the exact in-memory pin + live fence directly before a single POST.
         transport = cfg.transport(gate, s._credential_reader)
-        transport.approve_synthetic(pin, confirmed_synthetic=True) if cfg.data_category=="synthetic" else transport.approve_live_query(pin,authorize_live=True)
+        if cfg.data_category=="synthetic":transport.approve_synthetic(pin,confirmed_synthetic=True)
+        elif pin.purpose=="document":transport.approve_live_document(pin,authorize_live_metadata=True)
+        else:transport.approve_live_query(pin,authorize_live=True)
         transport.encode_checked(pin, text, live)
         return result.vector  # original verified bytes, not an extra normalization pass

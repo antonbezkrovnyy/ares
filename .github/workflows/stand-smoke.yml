@@ -378,6 +378,6 @@ jobs:
           trap '"${compose[@]}" down -v --remove-orphans' EXIT
           "${compose[@]}" build test
           "${compose[@]}" up -d --wait postgres
-          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py; do
+          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_live_chain.py test_stand_embedding_auto.py; do
             "${compose[@]}" run --rm --no-deps test python -m ares_core.acceptance --pattern "$pattern"
           done

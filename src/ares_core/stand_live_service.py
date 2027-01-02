@@ -106,6 +106,9 @@ def run(root,runtime,*,stop,authorize):
         from .stand_live_raw_runner import LiveRawCandidateRunner,execute_prepared
         from .stand_live_provisional import ProvisionalPublisher
         fd=_lock(root)
+        if (root/'embedding'/'auto-policy.json').exists():
+            from .stand_embedding_auto import bind_pg
+            bind_pg()
         while not stop.is_set():
             try:
                 with RuntimeStand.open(root,runtime_binary=runtime) as s:cfg=read_config(s);_key(s.root/SECRET,cfg['secret_version'],4096)
@@ -118,9 +121,13 @@ def run(root,runtime,*,stop,authorize):
                 stop.wait(.2)
         else:_event('stopped');return
         _event('ready',parallel=cfg['parallel'])
-        futures={}
+        futures={};index_future=None;index_completed_through=None
         with ThreadPoolExecutor(max_workers=cfg['parallel']) as pool:
             while not stop.is_set():
+                if index_future is not None and index_future.done():
+                    try:index_completed_through=index_future.result()
+                    except Exception:worker_failures+=1
+                    index_future=None
                 phase='open'
                 try:
                     with RuntimeStand.open(root,runtime_binary=runtime) as s:
@@ -139,7 +146,7 @@ def run(root,runtime,*,stop,authorize):
                                     # Retry local publication only; never repeat an external call.
                                     # Candidate and proof remain queryable. No output asserted.
                                     publication_failures+=1
-                            elif r['state']=='prepared' and len(futures)<cfg['parallel']:
+                            elif r['state']=='prepared' and len(futures)+(index_future is not None)<cfg['parallel']:
                                 with s.session.atomic() as db:claim=q._job(db,*k)
                                 if claim and claim['state']=='claimed':
                                     futures[k]=pool.submit(execute_prepared,root,runtime,claim,r['budget'],root/SECRET,r['previous_pin'],authorize=True)
@@ -161,7 +168,7 @@ def run(root,runtime,*,stop,authorize):
                         phase='queue_scan'
                         if q.status()['enabled']:
                             q.raw.tick(limit=min(128,s.policy.max_batch));q.scan(limit=min(128,s.policy.max_batch))
-                            while len(futures)<cfg['parallel']:
+                            while len(futures)+(index_future is not None)<cfg['parallel']:
                                 claim=q.claim(authorize=True)
                                 if claim is None:break
                                 phase='prepare'
@@ -179,8 +186,11 @@ def run(root,runtime,*,stop,authorize):
                     if not _busy(e):raise
                     busy_polls+=1
                 phase='idle'
+                if index_future is None and len(futures)<cfg['parallel'] and (root/'embedding'/'auto-policy.json').exists() and not stop.is_set():
+                    from .stand_live_semantic_auto import index_tick
+                    index_future=pool.submit(index_tick,root,stop,index_completed_through)
                 if time.monotonic()-last>=30:
-                    _event('heartbeat',active_futures=len(futures),publication_failures=publication_failures,worker_failures=worker_failures,prepare_failures=prepare_failures,busy_polls=busy_polls);last=time.monotonic()
+                    _event('heartbeat',active_futures=len(futures)+(index_future is not None),publication_failures=publication_failures,worker_failures=worker_failures,prepare_failures=prepare_failures,busy_polls=busy_polls);last=time.monotonic()
                 stop.wait(cfg['poll_seconds'])
         _event('stopped')
     except Exception as exc:
