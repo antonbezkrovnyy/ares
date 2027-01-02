@@ -41,6 +41,16 @@ on:
         type: boolean
         required: false
         default: false
+      confirm_one_synthetic_embedding_probe:
+        description: Authorize one new fixed tiny synthetic embedding protocol POST; no vectors or model response content retained
+        type: boolean
+        required: false
+        default: false
+      confirm_included_embedding_one_call:
+        description: Confirm this exact separate-key NeuralDeep embedding profile included usage; exactly one request maximum, no retries
+        type: boolean
+        required: false
+        default: false
 permissions: {}
 concurrency:
   group: ares-k07-manual-research
@@ -85,6 +95,7 @@ jobs:
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == true &&
       inputs.confirm_synthetic_pg_embedding == false && inputs.confirm_provider_capability_probe == false && inputs.confirm_one_synthetic_stream_probe == false &&
+      inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false &&
       inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -160,7 +171,8 @@ jobs:
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == false &&
-      inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_provider_capability_probe == false && inputs.confirm_one_synthetic_stream_probe == false && inputs.confirm_included_embedding_two_calls == true
+      inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_provider_capability_probe == false && inputs.confirm_one_synthetic_stream_probe == false && inputs.confirm_included_embedding_two_calls == true &&
+      inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -220,7 +232,8 @@ jobs:
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_provider_capability_probe == true && inputs.confirm_one_synthetic_stream_probe == false &&
-      inputs.confirm_synthetic_live_provider == false && inputs.confirm_synthetic_pg_embedding == false
+      inputs.confirm_synthetic_live_provider == false && inputs.confirm_synthetic_pg_embedding == false &&
+      inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -257,7 +270,8 @@ jobs:
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_one_synthetic_stream_probe == true &&
       inputs.confirm_included_chat_plan == true && inputs.confirm_synthetic_live_provider == false &&
-      inputs.confirm_synthetic_pg_embedding == false && inputs.confirm_provider_capability_probe == false
+      inputs.confirm_synthetic_pg_embedding == false && inputs.confirm_provider_capability_probe == false &&
+      inputs.confirm_one_synthetic_embedding_probe == false && inputs.confirm_included_embedding_one_call == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -288,3 +302,51 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH=src "$RUNNER_TEMP/ares-provider-protocol-venv/bin/python" scripts/neuraldeep-protocol-probe.py --expected-sha "$GITHUB_SHA" --approve-one-synthetic-stream-probe
+
+
+  embedding-protocol:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
+      github.sha == inputs.approved_source_commit && inputs.confirm_one_synthetic_embedding_probe == true &&
+      inputs.confirm_included_embedding_one_call == true && inputs.confirm_synthetic_pg_embedding == false &&
+      inputs.confirm_included_embedding_two_calls == false && inputs.confirm_synthetic_live_provider == false &&
+      inputs.confirm_one_synthetic_stream_probe == false && inputs.confirm_provider_capability_probe == false &&
+      inputs.confirm_included_chat_plan == false && inputs.confirm_campaign_budget == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      APPROVED_SHA: ${{ inputs.approved_source_commit }}
+      EMBED_PROTOCOL_OWNER_APPROVAL: ${{ inputs.confirm_one_synthetic_embedding_probe }}
+      EMBED_PROTOCOL_BUDGET_APPROVAL: ${{ inputs.confirm_included_embedding_one_call }}
+    steps:
+      - name: Exact source and offline embedding protocol tests (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_TRIGGERING_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          src="$RUNNER_TEMP/ares-embedding-protocol-source"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          python3 -m venv "$RUNNER_TEMP/ares-embedding-protocol-venv"
+          "$RUNNER_TEMP/ares-embedding-protocol-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema
+          PYTHONPATH=src "$RUNNER_TEMP/ares-embedding-protocol-venv/bin/python" -m unittest discover -s scripts/tests -p test_embedding_protocol_probe.py
+      - name: One owner-authorized fixed synthetic embedding protocol POST (no retry)
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-embedding-protocol-source
+        env:
+          PARSER_AI_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          EMBED_API_KEY: ${{ secrets.EMBED_API_KEY }}
+          EMBED_API_BASE_URL: ${{ secrets.EMBED_API_BASE_URL }}
+          EMBED_API_MODEL: ${{ secrets.EMBED_API_MODEL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          PYTHONPATH=src "$RUNNER_TEMP/ares-embedding-protocol-venv/bin/python" scripts/embedding-protocol-probe.py

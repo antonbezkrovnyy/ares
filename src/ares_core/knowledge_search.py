@@ -494,6 +494,44 @@ def _json_pairs(pairs):
     return result
 
 
+# Closed diagnostic projection only. Never return response field names outside
+# the allowlists, arbitrary text, token values, vectors or provider error body.
+_PROTOCOL_TOP_FIELDS=frozenset(('object','data','model','usage','error','id','created'))
+_PROTOCOL_USAGE_FIELDS=frozenset(('prompt_tokens','total_tokens','completion_tokens','input_tokens','output_tokens','prompt_tokens_details','completion_tokens_details','input_tokens_details','output_tokens_details'))
+
+def _embedding_protocol_report(profile):
+    return {'request_started':False,'http_status':None,'window_code':None,'body_complete':False,'json_decode_valid':False,
+            'top_level_fields':[],'top_level_unknown_count':0,'usage_fields':[],'usage_unknown_count':0,
+            'returned_count':None,'returned_dimension':None,'finite_numeric':False,'nonzero_vector':False,
+            'model_exact':False,'index_exact':False,'strict_usage_decode':False,'strict_receipt_decode':False,'strict_vector_decode':False,'strict_decode':False}
+
+def _observe_embedding_shape(report,data,profile):
+    report['json_decode_valid']=True
+    if type(data) is not dict:return
+    report['top_level_fields']=sorted(set(data)&_PROTOCOL_TOP_FIELDS);report['top_level_unknown_count']=len(set(data)-_PROTOCOL_TOP_FIELDS)
+    usage=data.get('usage')
+    if type(usage) is dict:
+        report['usage_fields']=sorted(set(usage)&_PROTOCOL_USAGE_FIELDS);report['usage_unknown_count']=len(set(usage)-_PROTOCOL_USAGE_FIELDS)
+        tin,total=usage.get('prompt_tokens'),usage.get('total_tokens')
+        report['strict_usage_decode']=_integer(tin,0,2**53-1) and _integer(total,tin,2**53-1)
+    report['model_exact']=data.get('model')==profile.model
+    report['strict_receipt_decode']=report['model_exact'] and report['strict_usage_decode']
+    rows=data.get('data')
+    if type(rows) is not list:return
+    report['returned_count']=len(rows)
+    if len(rows)!=1 or type(rows[0]) is not dict:return
+    item=rows[0];report['index_exact']=_integer(item.get('index'),0,0);vector=item.get('embedding')
+    if type(vector) is list:
+        report['returned_dimension']=len(vector)
+        try:report['finite_numeric']=bool(vector) and all(type(x) in (int,float) and math.isfinite(float(x)) for x in vector)
+        except (OverflowError,TypeError,ValueError):pass
+        report['nonzero_vector']=report['finite_numeric'] and any(x!=0 for x in vector)
+        try:
+            if report['index_exact']:_unit(vector,profile.dimensions);report['strict_vector_decode']=True
+        except SearchError:pass
+    report['strict_decode']=report['strict_receipt_decode'] and report['strict_vector_decode']
+
+
 class ProtectedHTTPEmbeddings:
     """Optional one-input OpenAI-compatible transport, NOT a policy/budget gateway.
 
@@ -503,7 +541,7 @@ class ProtectedHTTPEmbeddings:
     """
     def __init__(self, profile: EmbeddingProfile, *, endpoint: str, api_key_env: str,
                  gateway: EmbeddingGate | None = None, timeout_seconds: float = 10,
-                 credential_reader=None, global_only=False):
+                 credential_reader=None, global_only=False, protocol_observer=None):
         _require(type(profile) is EmbeddingProfile and (gateway is None or callable(gateway)),
                  "embedding.config_invalid")
         _require(type(endpoint) is str and 1 <= len(endpoint) <= 2048 and
@@ -524,10 +562,11 @@ class ProtectedHTTPEmbeddings:
                  "embedding.config_invalid")
         self._profile = profile
         self._host, self._port, self._path = host, port, u.path
-        _require((credential_reader is None or callable(credential_reader)) and type(global_only) is bool,
+        _require((credential_reader is None or callable(credential_reader)) and type(global_only) is bool and (protocol_observer is None or callable(protocol_observer)),
                  "embedding.config_invalid")
         self._env, self._timeout, self._gate = api_key_env, timeout_seconds, gateway
         self._credential_reader, self._global_only = credential_reader, global_only
+        self._protocol_observer = protocol_observer
         self._allowed: set[EmbeddingPin] = set()
         self._lock = RLock()
 
@@ -576,6 +615,7 @@ class ProtectedHTTPEmbeddings:
 
     def _post(self, text, key, current):
         conn = reply = timer = None
+        report = _embedding_protocol_report(self.profile) if self._protocol_observer is not None else None
         deadline = time.monotonic() + self._timeout
         def remaining():
             left = deadline - time.monotonic()
@@ -604,11 +644,18 @@ class ProtectedHTTPEmbeddings:
             timer.start()
             _require(current() is True, "embedding.egress_denied")
             sock.settimeout(remaining())
+            if report is not None:report['request_started']=True
             conn.request("POST", self._path, body, {"Authorization": "Bearer " + key,
                          "Content-Type": "application/json", "Accept": "application/json"})
             sock.settimeout(remaining())
             reply = conn.getresponse()
-            _require(reply.status == 200, "embedding.outcome_unknown")
+            if report is not None:
+                if _integer(reply.status,100,599):report['http_status']=reply.status
+                try:
+                    window=reply.getheader('X-Window')
+                    if window in ('vector-payload','vector-inflight','free-model','vector','wallet-empty'):report['window_code']=window
+                except Exception:pass
+            if report is None:_require(reply.status == 200, "embedding.outcome_unknown")
             raw = bytearray()
             while True:
                 left = remaining()
@@ -621,7 +668,10 @@ class ProtectedHTTPEmbeddings:
                 _require(len(raw) <= MAX_RESPONSE, "embedding.outcome_unknown")
             remaining()
             _require(reply.length in (None, 0), "embedding.outcome_unknown")
+            if report is not None:report['body_complete']=True
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_json_pairs)
+            if report is not None:_observe_embedding_shape(report,data,self.profile)
+            _require(reply.status == 200, "embedding.outcome_unknown")
             _require(data["model"] == self.profile.model, "embedding.outcome_unknown")
             usage = data["usage"]
             tin, total = usage["prompt_tokens"], usage["total_tokens"]
@@ -641,6 +691,9 @@ class ProtectedHTTPEmbeddings:
             # Unknown after possible dispatch: the gate must reconcile; never retry here.
             raise SearchError("embedding.outcome_unknown") from None
         finally:
+            if report is not None:
+                try:self._protocol_observer(report)
+                except Exception:pass  # Diagnostic observer cannot change transport authority/outcome.
             if timer is not None:
                 timer.cancel()
             if reply is not None:
