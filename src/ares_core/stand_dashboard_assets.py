@@ -138,6 +138,25 @@ function render(s){
     }
     agents.append(elem("p","hint","Recorded journal statuses only; this read-only view does not probe model provider, Temporal worker or process liveness."));
   }else unavailable(agents,learn?.reason??"not_provisioned");
+  const live=d.live_family;
+  if(live){
+  heading(agents,"Local live family observation");
+  if(live.available){
+    meta(agents,"Source classification",label(live.source_classification));
+    meta(agents,"Recorded source authority",live.source_authority_recorded_active?"Active":"Inactive");
+    meta(agents,"Hot attested observations",fmt(live.hot_attested_observations));
+    meta(agents,"Live family policy",live.family_configured?(live.family_authority_recorded_active?"Recorded active":"Inactive"):"Not provisioned");
+    if(live.family_configured){
+      meta(agents,"Classified live unknowns",fmt(live.counts?.classified));
+      meta(agents,"Families",fmt(live.family_count));
+      meta(agents,"Unsupported",fmt(live.counts?.unsupported_schema));
+      meta(agents,"Protected blocked",fmt(live.counts?.protected_blocked));
+      meta(agents,"Stored refs",fmt(live.stored_refs));
+      meta(agents,"Refs within deadline (availability unverified)",fmt(live.refs_within_deadline_not_availability));
+    }
+    agents.append(elem("p","hint","Owner-local metadata only. HMAC key and provider are not probed. No fixture, model, or rule publication authority."));
+  }else unavailable(agents,live.reason??"live_family_metadata_unavailable");
+  }
   const obHeads=["Observation","Received","Outcome","Attempt","Retention","Bytes","Bundle"];
   const obRows=arr=>arr.map(x=>[mono(x.observation_id),time(x.received_at_epoch),pill(x.outcome),fmt(x.active_attempt),
     label(x.availability)+(x.recoverable_by_retention===false?" / not recoverable":""),bytes(x.size_bytes),mono(x.bundle_id)]);

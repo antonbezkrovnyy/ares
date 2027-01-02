@@ -11,6 +11,15 @@ on:
       - 'compose.stand-worker.yaml'
       - 'compose.stand-pilot.yaml'
       - 'compose.stand-pilot-v2.yaml'
+      - 'compose.stand-pilot-live-origin.yaml'
+      - 'scripts/stand-live-family-ci.py'
+      - 'scripts/tests/test_stand_live_launcher.py'
+      - 'src/ares_core/runtime_live_origin.py'
+      - 'src/ares_core/stand_live_origin.py'
+      - 'src/ares_core/stand_live_family*.py'
+      - 'tests/test_stand_live_origin.py'
+      - 'tests/test_stand_live_family*.py'
+      - 'tests/stand_live_origin_native_vector_check.py'
       - 'compose.stand-pilot-disk.yaml'
       - 'src/ares_core/stand_vector_disk.py'
       - 'scripts/stand-vector-disk-native-check.py'
@@ -29,6 +38,7 @@ on:
       - 'deploy/temporal-stand-schema.sh'
       - 'deploy/temporal-stand.yaml'
       - 'scripts/stand-control*.py'
+      - 'scripts/stand-pilot-control-ci.py'
       - 'scripts/tests/test_stand_control.py'
       - 'src/ares_core/stand_temporal_compose.py'
       - 'tests/stand_control_container_check.py'
@@ -163,6 +173,26 @@ jobs:
         working-directory: ${{ runner.temp }}/ares-vector-v2-ci
         run: python3 scripts/stand-pilot-ci.py --delivery-v2
 
+  vector-pilot-live-family:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-vector-live-family-ci"
+          cd "$RUNNER_TEMP/ares-vector-live-family-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual pinned Vector local origin and opaque family counts
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-vector-live-family-ci
+        run: python3 scripts/stand-live-family-ci.py
+
   vector-pilot-v2-disk:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
     runs-on: ubuntu-24.04
@@ -226,3 +256,23 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/tests -p test_stand_control.py
           python3 scripts/stand-control-ci.py
+
+  unified-pilot-control:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-unified-control-ci"
+          cd "$RUNNER_TEMP/ares-unified-control-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual unified Vector V2 disk and persistent K01/Temporal pilot
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-unified-control-ci
+        run: python3 scripts/stand-pilot-control-ci.py

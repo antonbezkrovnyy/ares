@@ -7,13 +7,22 @@ from .stand_ingress import exclusive_ingress
 from .stand_research import _document,_read_private
 from . import runtime_live_origin as origin
 
+def _status(stand):
+    result=origin.status(stand.flow,stand.scope,stand.source)
+    with stand.flow._tx():
+        cfg=origin.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source)
+    return {**result,'scope':stand.scope,'source':stand.source,'operator_id':stand.operator_id,
+        'runtime_stream_id':stand.flow.research_stream_id,'generation_id':cfg[0]['generation_id'] if cfg else None,
+        'collector_config_sha256':cfg[0]['collector_config_sha256'] if cfg else None,
+        'expires_at_epoch':cfg[0]['expires_at_epoch'] if cfg else None}
+
 def approve(root,runtime,policy_path,sha,*,authorize):
     origin.need(authorize is True,'approval_required')
     body=_document(_read_private(policy_path),sha)
     with exclusive_ingress(root),RuntimeStand.open(root,runtime_binary=runtime) as stand:
         origin.configure(stand.flow,body,file_sha=sha,scope=stand.scope,source=stand.source,
             operator_id=stand.operator_id,authorize=authorize)
-        return origin.status(stand.flow,stand.scope,stand.source)
+        return _status(stand)
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument('--root',required=True,type=Path);p.add_argument('--runtime',type=Path)
@@ -26,7 +35,7 @@ def main(argv=None):
         else:
             with RuntimeStand.open(args.root,runtime_binary=args.runtime) as stand:
                 if args.command=='revoke':origin.revoke(stand.flow,stand.scope,stand.source,operator_id=stand.operator_id,authorize=args.approve)
-                body=origin.status(stand.flow,stand.scope,stand.source)
+                body=_status(stand)
         print(canonical_json(body).decode(),flush=True);return 0
     except Exception as exc:
         # Do not expose paths, documents, raw or arbitrary exception text.

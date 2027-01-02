@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owner-operated Vector + ARES persistent pilot; no implicit approval/activation."""
 import argparse
+import hashlib
 import ipaddress
 import json
 import os
@@ -18,6 +19,9 @@ TAG = 'timberio/vector:0.64.0-debian'
 DIGEST = re.compile(r'timberio/vector@sha256:[a-f0-9]{64}\Z')
 IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}\Z')
 SERVICES = ('nats', 'dashboard', 'ingress', 'worker', 'vector')
+LIVE_ACTIONS={'live-origin-info','approve-live-origin','revoke-live-origin','approve-live-family','live-family-status','live-family-tick','revoke-live-family'}
+SHA256=re.compile(r'[a-f0-9]{64}\Z')
+UUID=re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\Z')
 PRIVATE_NETS = tuple(ipaddress.ip_network(x) for x in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 NUMERIC = {'FRAME_BYTES': 'frame_bytes', 'VECTOR_EVENTS': 'vector_events',
            'BATCH_ROWS': 'batch_rows', 'HTTP_TIMEOUT_SECONDS': 'http_timeout_seconds',
@@ -243,11 +247,11 @@ def ci_diagnostic_output(raw, password):
 
 
 def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=None,
-        combine_stderr=False, ci_failure_password=None):
+        combine_stderr=False, ci_failure_password=None,input_bytes=None):
     try:
         p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect or ci_failure_password else subprocess.DEVNULL,
                            stderr=subprocess.STDOUT if combine_stderr or ci_failure_password else subprocess.DEVNULL,
-                           check=False, timeout=timeout)
+                           check=False, timeout=timeout,input=input_bytes)
     except subprocess.TimeoutExpired as e:
         if ci_failure_password:
             ci_diagnostic_output(e.stdout, ci_failure_password)
@@ -348,15 +352,86 @@ def vector_ready(compose, env, config, *, wait_seconds=180):
     raise PilotError(last)
 
 
+def live_receipt(root,project):
+    path=root/'pilot-live-origin.json'
+    if not path.exists() and not path.is_symlink():return None
+    d=strict_json(read_file(path))
+    need(type(d) is dict and set(d)=={'project','source','policy_digest','collector_config_sha256','generation_id'}
+         and d['project']==project and type(d['source']) is str and SHA256.fullmatch(d['policy_digest'])
+         and SHA256.fullmatch(d['collector_config_sha256']) and UUID.fullmatch(d['generation_id']),
+         'pilot.live_origin_receipt')
+    return d
+
+def live_policy_document(path,sha,expected):
+    raw=read_file(path,maxbytes=2*1024*1024)
+    need(SHA256.fullmatch(sha) is not None and hashlib.sha256(raw).hexdigest()==sha,'pilot.live_policy_sha')
+    doc=strict_json(raw)
+    need(type(doc) is dict and all(doc.get(k)==v for k,v in expected.items()),'pilot.live_policy_binding')
+    return raw,doc
+
+def live_policy_stdin(module,flag,sha):
+    # The only dynamic argv value is a verified SHA, never policy bytes/path.
+    helper=("import os,pathlib,sys,tempfile; from "+module+" import main; "
+        "b=sys.stdin.buffer.read(2*1024*1024+1); assert 0<len(b)<=2*1024*1024; "
+        "t=tempfile.TemporaryDirectory(); p=pathlib.Path(t.name)/'policy.json'; "
+        "fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'wb'); f.write(b); f.close(); "
+        "raise SystemExit(main(['--root','/var/lib/ares','approve','--policy',str(p),'--sha256',sys.argv[1],"+repr(flag)+"]))")
+    return ('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',helper,sha)
+
+def live_container(project,env,compose,*,require=False):
+    """Verify actual existing collector/ingress identity; never replace it."""
+    for service in ('vector','ingress'):
+        ids=compose('ps','-a','-q',service,collect=True).decode().split()
+        if not ids:
+            need(not require,'pilot.live_container_missing');continue
+        need(len(ids)==1 and re.fullmatch(r'[a-f0-9]{12,64}',ids[0]),'pilot.live_container_identity')
+        def inspect(fmt):
+            return strict_json(run(['docker','inspect',ids[0],'--format',fmt],env=env,collect=True))
+        labels=inspect('{{json .Config.Labels}}')
+        need(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==service,'pilot.live_container_identity')
+        mounts=inspect('{{json .Mounts}}')
+        if service=='vector':
+            conf=[m for m in mounts if m.get('Destination')=='/etc/vector/pilot.toml']
+            need(len(conf)==1 and conf[0].get('Type')=='bind' and conf[0].get('Source')==env['ARES_PILOT_VECTOR_CONFIG']
+                 and conf[0].get('RW') is False and not any(m.get('Type')=='volume' and m.get('Destination')=='/var/lib/vector' for m in mounts),
+                 'pilot.live_vector_config_mount')
+            tmpfs=inspect('{{json .HostConfig.Tmpfs}}') or {}
+            data=[m for m in mounts if m.get('Destination')=='/var/lib/vector']
+            need((('/var/lib/vector' in tmpfs) or (len(data)==1 and data[0].get('Type')=='tmpfs'))
+                 and all(m.get('Type')=='tmpfs' for m in data),'pilot.live_vector_memory_mount')
+            image=run(['docker','image','inspect',env['ARES_PILOT_VECTOR_IMAGE'],'--format','{{.Id}}'],env=env,collect=True).decode().strip()
+            need(inspect('{{json .Image}}')==image and inspect('{{json .Config.Cmd}}')==['--config','/etc/vector/pilot.toml','--require-healthy','true']
+                 and inspect('{{json .HostConfig.LogConfig.Type}}')=='none','pilot.live_vector_identity')
+            mappings=inspect('{{json .HostConfig.PortBindings}}')
+            expected={k:[{'HostIp':env['ARES_PILOT_LISTEN'],'HostPort':env['ARES_PILOT_PORT']}] for k in ('5514/tcp','5514/udp')}
+            need(mappings==expected,'pilot.live_vector_ports')
+        else:
+            expected=['--bind','0.0.0.0','--allow-nonloopback','--port','5515','--source',env['ARES_PILOT_SOURCE'],
+                 '--approve-local-processing','--batch-rows',env['ARES_PILOT_BATCH_ROWS'],'--idle-timeout-seconds',env['ARES_PILOT_IDLE_SECONDS'],
+                 '--delivery-v2','--live-origin-policy-digest',env['ARES_PILOT_LIVE_ORIGIN_DIGEST'],'--collector-config-sha256',env['ARES_PILOT_LIVE_CONFIG_SHA256']]
+            image=run(['docker','image','inspect',project+'-operator','--format','{{.Id}}'],env=env,collect=True).decode().strip()
+            need(inspect('{{json .Image}}')==image and inspect('{{json .Config.Cmd}}')==expected
+                 and inspect('{{json .HostConfig.PortBindings}}') in (None,{}),'pilot.live_ingress_identity')
+            state=[m for m in mounts if m.get('Destination')=='/var/lib/ares']
+            need(len(state)==1 and state[0].get('Type')=='volume' and state[0].get('Name')==project+'_runtime-state'
+                 and state[0].get('RW') is True,'pilot.live_runtime_mount')
+
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain'):
+    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain',*sorted(LIVE_ACTIONS)):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
         q.add_argument('--disk-buffer',action='store_true',help='select explicitly approved V2 persistent raw-bearing queue')
         q.add_argument('--control-profile',action='store_true',help='select opt-in persistent K01/Temporal control instead of standalone collector')
+        if name in {'approve-live-origin','approve-live-family'}:
+            q.add_argument('--policy',type=Path,required=True)
+            q.add_argument('--policy-sha256',required=True)
+            q.add_argument('--approve-local-live-origin' if name=='approve-live-origin' else '--approve-local-family-observation',required=True,action='store_true')
+        if name in {'revoke-live-origin','revoke-live-family'}:
+            q.add_argument('--approve',required=True,action='store_true')
+        if name=='live-family-tick':q.add_argument('--limit',type=int,required=True)
         if name=='drain':
             q.add_argument('--approve-sources-quiesced',action='store_true',required=True)
             q.add_argument('--wait-seconds',type=int,required=True)
@@ -389,6 +464,10 @@ def main(argv=None):
     root = a.installation
     try:
         project, password = installation(root)
+        live=live_receipt(root,project)
+        need((live is None and a.action not in LIVE_ACTIONS) or (a.delivery_v2 and not a.disk_buffer and not a.control_profile),
+             'pilot.live_origin_v2_memory_only')
+        need(live is None or a.action!='activate-horizon','pilot.live_origin_horizon_already_bound')
         need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain'}),'pilot.control_profile_requires_v2_disk_lifecycle')
         conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
                     else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
@@ -405,6 +484,8 @@ def main(argv=None):
                            'local_processing_authorized': a.approve_local_processing})
             disk=disk_policy(root,project,a)
             rendered=render(c,v2=a.delivery_v2,disk=disk)
+            if live is not None:
+                need(c['source']==live['source'] and hashlib.sha256(rendered).hexdigest()==live['collector_config_sha256'],'pilot.live_origin_configuration_changed')
             if disk is not None:write_once(root/DISK_POLICY,json_bytes(disk))
             write_once(conf, json_bytes(c))
             write_once(vf, rendered, mode=0o444)
@@ -413,7 +494,10 @@ def main(argv=None):
         disk=disk_policy(root,project,a)
         c = validated(strict_json(read_file(conf)))
         need(disk is None or c['source']==disk['source'],'pilot.disk_policy')
-        need(read_file(vf, private=False) == render(c,v2=a.delivery_v2,disk=disk), 'pilot.vector_configuration_changed')
+        rendered=read_file(vf,private=False)
+        need(rendered == render(c,v2=a.delivery_v2,disk=disk), 'pilot.vector_configuration_changed')
+        config_sha=hashlib.sha256(rendered).hexdigest()
+        if live is not None:need(c['source']==live['source'] and config_sha==live['collector_config_sha256'],'pilot.live_origin_configuration_changed')
         # Host-only Docker invocation, no provider credentials or ambient Compose overrides.
         allow = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'}
         env = {k: v for k, v in os.environ.items() if k in allow}
@@ -444,6 +528,9 @@ def main(argv=None):
                 '--profile', 'worker', '--profile', 'pilot']
         if a.delivery_v2:
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-v2.yaml')]
+        if live is not None:
+            env.update(ARES_PILOT_LIVE_ORIGIN_DIGEST=live['policy_digest'],ARES_PILOT_LIVE_CONFIG_SHA256=live['collector_config_sha256'])
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-live-origin.yaml')]
         if disk is not None:
             env.update(ARES_PILOT_DISK_BINDING=disk['binding'],ARES_PILOT_DISK_VOLUME=project+'_vector-buffer',
                        ARES_PILOT_VECTOR_DISK_BYTES=str(disk['max_bytes']),ARES_PILOT_DISK_HEADROOM_BYTES=str(disk['headroom_bytes']),
@@ -451,10 +538,10 @@ def main(argv=None):
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-disk.yaml')]
             base+=['--profile','disk-tools']
         def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
-                    combine_stderr=False, ci_diagnostic=False):
+                    combine_stderr=False, ci_diagnostic=False,input_bytes=None):
             return run(base + list(args), env=env, collect=collect, reason=reason,
                        timeout=timeout, combine_stderr=combine_stderr,
-                       ci_failure_password=password if ci_diagnostic else None)
+                       ci_failure_password=password if ci_diagnostic else None,input_bytes=input_bytes)
         def operator(cmd):
             return compose('run', '--rm', '--no-deps', '--pull', 'never', '-T', 'operator',
                            cmd, collect=True, reason='pilot.stand_unavailable')
@@ -464,6 +551,79 @@ def main(argv=None):
                 value=run(['docker','volume','inspect',volume,'--format','{{ index .Labels "'+label+'" }}'],env=env,collect=True).decode().strip()
                 need(value==wanted,'pilot.runtime_volume')
 
+        def live_admin(module,*args):
+            cmd=base+['run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator',
+                      '-m',module,'--root','/var/lib/ares',*args]
+            try:result=subprocess.run(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=False)
+            except subprocess.TimeoutExpired:raise PilotError('pilot.live_admin_unavailable') from None
+            if result.returncode:
+                # A closed exact lock-busy response is safe to distinguish;
+                # no arbitrary container error or stdout is printed.
+                try:body=strict_json(result.stdout)
+                except (ValueError,TypeError):body=None
+                raise PilotError('pilot.live_admin_busy' if body=={'error':'stand.busy'} else 'pilot.live_admin_unavailable')
+            return strict_json(result.stdout)
+        def origin_status():
+            status=live_admin('ares_core.stand_live_origin','status')
+            need(status.get('source')==c['source'] and status.get('external_model_authorized') is False
+                 and type(status.get('configured')) is bool,'pilot.live_origin_status')
+            if live is not None:
+                need(status['configured'] and status.get('policy_digest')==live['policy_digest']
+                     and status.get('generation_id')==live['generation_id']
+                     and status.get('collector_config_sha256')==config_sha,'pilot.live_origin_policy_mismatch')
+            return status
+        if a.action in LIVE_ACTIONS:
+            existing_volume()
+            if a.action=='live-origin-info':
+                status=origin_status()
+                need(not status['configured'] or status.get('collector_config_sha256')==config_sha,'pilot.live_origin_policy_mismatch')
+                print(json.dumps({**status,'collector_config_sha256':config_sha},sort_keys=True));return 0
+            elif a.action=='approve-live-origin':
+                need(not compose('ps','-a','-q','vector','ingress',collect=True).strip(),'pilot.live_origin_fresh_receiver_required')
+                for name in ('pilot.json','pilot-vector.toml','pilot-v2-disk.json','pilot-vector-v2-disk.toml'):
+                    f=root/name;need(not f.exists() and not f.is_symlink(),'pilot.live_origin_fresh_receiver_required')
+                st=strict_json(operator('status'))
+                need(st.get('source')==c['source'] and st.get('active') is not None
+                     and st.get('format')=='ares.local.stand/3.0.0'
+                     and st['runtime'].get('delivery_horizon',{}).get('configured') is True
+                     and st['runtime'].get('retirement',{}).get('accepted_lifetime')==0,'pilot.live_origin_fresh_v2_required')
+                raw,doc=live_policy_document(a.policy,a.policy_sha256,{'source':c['source'],'collector_config_sha256':config_sha})
+                need(a.approve_local_live_origin and UUID.fullmatch(doc['generation_id']) is not None,'pilot.live_origin_approval')
+                result=strict_json(compose(*live_policy_stdin('ares_core.stand_live_origin','--approve-local-live-origin',a.policy_sha256),
+                    input_bytes=raw,collect=True,timeout=180,reason='pilot.live_origin_approval_failed'))
+                need(result.get('configured') is True and result.get('active') is True and result.get('source')==c['source']
+                     and result.get('external_model_authorized') is False and result.get('collector_config_sha256')==config_sha
+                     and result.get('generation_id')==doc['generation_id'] and SHA256.fullmatch(result['policy_digest']),
+                     'pilot.live_origin_approval_receipt')
+                # Verify exact returned digest against locally canonical policy content.
+                expected=hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+                need(result['policy_digest']==expected,'pilot.live_origin_approval_receipt')
+                write_once(root/'pilot-live-origin.json',json_bytes({'project':project,'source':c['source'],
+                    'policy_digest':result['policy_digest'],'collector_config_sha256':config_sha,'generation_id':doc['generation_id']}))
+                fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+                print(json.dumps(result,sort_keys=True));return 0
+            need(live is not None,'pilot.live_origin_approval_required')
+            if a.action=='revoke-live-origin':
+                origin_status();result=live_admin('ares_core.stand_live_origin','revoke','--approve')
+                need(result.get('revoked') is True and result.get('policy_digest')==live['policy_digest'],'pilot.live_origin_revoke_receipt')
+            elif a.action=='approve-live-family':
+                need(origin_status().get('active') is True,'pilot.live_origin_policy_inactive')
+                raw,doc=live_policy_document(a.policy,a.policy_sha256,{'source':c['source'],'origin_policy_digest':live['policy_digest']})
+                need(a.approve_local_family_observation,'pilot.live_family_approval')
+                result=strict_json(compose(*live_policy_stdin('ares_core.stand_live_family','--approve-local-family-observation',a.policy_sha256),
+                    input_bytes=raw,collect=True,timeout=180,reason='pilot.live_family_approval_failed'))
+                need(result.get('source')==c['source'] and result.get('enabled') is True,'pilot.live_family_approval_receipt')
+            elif a.action=='live-family-status':
+                result=live_admin('ares_core.stand_live_family','status')
+            elif a.action=='live-family-tick':
+                need(type(a.limit) is int and 1<=a.limit<=128,'pilot.live_family_batch')
+                result=live_admin('ares_core.stand_live_family','tick','--limit',str(a.limit))
+            else:
+                result=live_admin('ares_core.stand_live_family','revoke','--approve')
+                need(result.get('revoked') is True,'pilot.live_family_revoke_receipt')
+            print(json.dumps(result,sort_keys=True));return 0
         def wait_command(*args):
             deadline = time.monotonic() + 180
             while True:
@@ -522,9 +682,13 @@ def main(argv=None):
             cap = st['capacity']
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')
+            if live is not None:
+                need(origin_status().get('active') is True,'pilot.live_origin_policy_inactive')
+                live_container(project,env,compose)
             diagnostics = a.ci_synthetic_startup_diagnostics
             need(not a.control_profile or not diagnostics,'pilot.control_profile_no_ci_diagnostics')
             need(disk is None or not diagnostics,'pilot.disk_no_diagnostic_logging')
+            need(live is None or not diagnostics,'pilot.live_origin_no_diagnostic_logging')
             if diagnostics:
                 # The actual CI creates a fresh synthetic stand and sends no
                 # input before successful startup. Never alter logging of an
@@ -541,7 +705,8 @@ def main(argv=None):
             # Keep a pre-existing NATS process running (no implicit recreate).
             if a.control_profile:control_script('stand-k01.py','start',root,env)
             compose(*up, '--no-recreate', 'nats')
-            compose(*up, *(['--no-recreate'] if a.control_profile else []), 'dashboard', 'ingress')
+            compose(*up, *(['--no-recreate'] if a.control_profile or live is not None else []), 'dashboard', 'ingress')
+            if live is not None:live_container(project,env,compose)
             wait_command(*dashboard('--check'))
             wait_command('exec', '-T', 'ingress', 'python', '-c',
                          'import http.client; c=http.client.HTTPConnection("127.0.0.1",5515,timeout=4); '
@@ -552,7 +717,8 @@ def main(argv=None):
                     base[base.index('--profile'):base.index('--profile')] = [
                         '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
                     compose('config','--quiet',reason='pilot.ci_overlay_invalid',ci_diagnostic=True)
-                compose(*up, *(['--no-recreate'] if disk is not None else []), *(['vector'] if a.control_profile else ['worker','vector']), ci_diagnostic=diagnostics)
+                compose(*up, *(['--no-recreate'] if disk is not None or live is not None else []), *(['vector'] if a.control_profile else ['worker','vector']), ci_diagnostic=diagnostics)
+                if live is not None:live_container(project,env,compose,require=True)
                 if disk is not None:disk_container(project,env,compose,require=True)
                 vector_ready(compose, env, c)
             except PilotError:

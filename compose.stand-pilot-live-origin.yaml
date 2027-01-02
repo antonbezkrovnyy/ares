@@ -1,0 +1,4 @@
+# Explicit fresh V2 memory-only collector origin, no sender-label or egress authority.
+services:
+  ingress:
+    command: [--bind, '0.0.0.0', --allow-nonloopback, --port, '5515', --source, '${ARES_PILOT_SOURCE:?}', --approve-local-processing, --batch-rows, '${ARES_PILOT_BATCH_ROWS:?}', --idle-timeout-seconds, '${ARES_PILOT_IDLE_SECONDS:?}', --delivery-v2, --live-origin-policy-digest, '${ARES_PILOT_LIVE_ORIGIN_DIGEST:?}', --collector-config-sha256, '${ARES_PILOT_LIVE_CONFIG_SHA256:?}']

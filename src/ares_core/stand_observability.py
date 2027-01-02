@@ -298,6 +298,12 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
                 try:result["dashboard_details"]["learning"]=projection(state,key,source,operator)
                 except (sqlite3.Error,ValueError,KeyError,TypeError):
                     result["dashboard_details"]["learning"]={"available":False,"reason":"learning_metadata_unavailable","liveness":"not_probed"}
+                from .stand_live_family_observer import projection as live_family_projection
+                try:
+                    live=live_family_projection(runtime,state,scope,source,operator,at)
+                    if live is not None:result["dashboard_details"]["live_family"]=live
+                except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                    result["dashboard_details"]["live_family"]={"available":False,"reason":"live_family_metadata_unavailable"}
             canonical_json(result);return result
     except (StandError,ObservationError):raise
     except Exception:raise ObservationError("observe.unavailable") from None

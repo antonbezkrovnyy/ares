@@ -4,7 +4,7 @@ import argparse,hashlib,hmac,json,os,re
 from pathlib import Path
 from .contracts import canonical_json,content_digest,load_json,digest_bytes,MAX_INT
 from .domains.rules import token,MAX_FIELDS,MAX_INPUT_BYTES
-from .runtime_stand import RuntimeStand,_owned_file
+from .runtime_stand import RuntimeStand,_owned_file,StandError
 from .runtime_flow import FlowError
 from . import runtime_live_origin as origin
 from .stand_learning import js,now
@@ -233,5 +233,7 @@ def main(argv=None):
             else:result=j.status()
         print(js(result));return 0
     except LiveFamilyError as e:print(js({'error':str(e)}));return 1
+    except StandError as e:
+        print(js({'error':'stand.busy' if str(e)=='stand.busy' else 'live_family.failed_closed'}));return 1
     except Exception:print('{"error":"live_family.failed_closed"}');return 1
 if __name__=='__main__':raise SystemExit(main())
