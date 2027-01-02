@@ -24,6 +24,20 @@ class Tests(unittest.TestCase):
         prep,after=wf.split('      - name: Actual owner-authorized NeuralDeep synthetic live campaign',1)
         self.assertNotIn('secrets.',prep);self.assertEqual(after.count('secrets.'),3)
         self.assertIn('/aggregate.json',after);self.assertNotIn('state.db',after);self.assertNotIn('runtime.db',after)
+    def test_fake_native_stdout_is_exact_single_aggregate(self):
+        import contextlib,io
+        sentinel='PRIVATE_E2E_TEST_NOISE'
+        class LoudTest(unittest.TestCase):
+            def runTest(self):
+                print(json.dumps({'event':'heartbeat','noise':sentinel}))
+                print(sentinel,file=sys.stderr)
+        out=io.StringIO();err=io.StringIO()
+        with patch.object(unittest.defaultTestLoader,'loadTestsFromNames',return_value=unittest.TestSuite([LoudTest()])),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+            exec(compile(C.FAKE_NATIVE_PREFLIGHT,'<fake-native-preflight>','exec'),{})
+        self.assertEqual(json.loads(out.getvalue()),{'fake_native_tests_passed':1});self.assertEqual(err.getvalue(),'');self.assertNotIn(sentinel,out.getvalue())
+    def test_prepare_steps_closed_names(self):
+        self.assertIn('fake_native_preflight',C.PREPARE_STEPS)
+        self.assertTrue(all(__import__('re').fullmatch(r'[a-z0-9_]+',x) for x in C.PREPARE_STEPS))
     def test_actual_burst_pacing_duplicate_bytes_not_grouped(self):
         stamp=[0.0];sent=[]
         class Conn:

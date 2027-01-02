@@ -12,6 +12,17 @@ REPEAT=(b'{"kind":"ares-e2e-json","sensor":"PRIVATE_E2E_ALPHA_REPEAT","reading":
 KNOWN=(b'2026-03-10T13:15:00+03:00 user=PRIVATE_E2E_KNOWN op=read object=doc-12 bytes=2048',b'2026-03-10T13:15:00+03:00 user=PRIVATE_E2E_KNOWN_REPEAT op=read object=doc-12 bytes=4096')
 SERVICES={'vector','ingress','dashboard','snapshot-anchor','live-parser','stand-control','nats','k01-db','temporal-db','temporal'}
 EXTRA={'operator','k01-setup','k01-research','temporal-bootstrap','temporal-schema','temporal-namespace','vector-buffer-metrics','vector-buffer-check','vector-buffer-init'}
+# The test runner's stream is not the whole process stdout: service tests emit
+# operational heartbeat/ready JSON during successful tests. Suppress those
+# closed (but irrelevant) records too, so the sole wire reply is the aggregate.
+FAKE_NATIVE_PREFLIGHT="""import contextlib,io,json,unittest
+names=['test_stand_live_service','test_stand_live_detached','test_live_raw_category','test_provider_egress_gate','test_provider_https_transport','test_runtime_parser_overlay']
+with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+    r=unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+assert r.wasSuccessful() and not r.skipped and r.testsRun>0
+print(json.dumps({'fake_native_tests_passed':r.testsRun}))
+"""
+PREPARE_STEPS=frozenset(('workspace','listeners','stand_init','project_identity','k01_init','control_init','pilot_config','image_install','fake_native_preflight','stand_start','operator_init','k01_provision','control_provision','sample_prepare','baseline_admit','baseline_activate','horizon_activate','origin_info','origin_approve','namespace_receipt','prepared_receipt'))
 class CIError(ValueError):pass
 def need(ok,code):
     if not ok:raise CIError(code)
@@ -125,7 +136,7 @@ def repeat_ready(v,before):
 class Harness:
     def __init__(self,workspace,commit):
         self.workspace=workspace;self.root=workspace/'stand';self.commit=commit;self.env={k:v for k,v in os.environ.items() if k in {'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}}
-        self.project=None;self.port=None;self.token=None;self.last=None;self.peak_sampled_dispatched=0;self.peak_claimed=0
+        self.step=None;self.project=None;self.port=None;self.token=None;self.last=None;self.peak_sampled_dispatched=0;self.peak_claimed=0
     def call(self,*args,data=None,timeout=1800,check=True):
         try:p=subprocess.run(args,cwd=REPO,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=False,**({'input':data} if data is not None else {'stdin':subprocess.DEVNULL}))
         except (OSError,subprocess.TimeoutExpired):raise CIError('command_unavailable') from None
@@ -182,34 +193,36 @@ class Harness:
         raise CIError('control_readback_unconfirmed')
 
 def prepare(h):
+    h.step='workspace'
     h.workspace.mkdir(mode=0o700);private(h.workspace)
     need(not os.environ.get('PARSER_AI_API_KEY') and not os.environ.get('ARES_MODEL_API_KEY'),'prepare_secret_present')
     # Local loopback sockets only, refuse any existing dashboard/collector listener.
+    h.step='listeners'
     with socket.socket() as s:s.bind(('127.0.0.1',8765))
     with socket.socket() as s:
         s.bind(('127.0.0.1',0));h.port=s.getsockname()[1]
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:u.bind(('127.0.0.1',h.port))
-    h.stand('init');spec=importlib.util.spec_from_file_location('ci_pilot',REPO/'scripts/stand-pilot.py');P=importlib.util.module_from_spec(spec);spec.loader.exec_module(P);h.project,_=P.installation(h.root);P.engine(h.env)
+    h.step='stand_init';h.stand('init');h.step='project_identity';spec=importlib.util.spec_from_file_location('ci_pilot',REPO/'scripts/stand-pilot.py');P=importlib.util.module_from_spec(spec);spec.loader.exec_module(P);h.project,_=P.installation(h.root);P.engine(h.env)
     for what in ('ps','volume','network'):
         command=('ps','-a') if what=='ps' else (what,'ls')
         need(not h.docker(*command,'--filter','label=com.docker.compose.project='+h.project,'-q').strip(),'project_collision')
     save(h.workspace/'owned.json',{'project':h.project,'commit':h.commit,'port':h.port})
-    h.pg('init')
+    h.step='k01_init';h.pg('init')
     broker={'max_messages':100000,'max_bytes':134217728,'max_message_bytes':524288,'max_age':604800,'duplicate_window':120,'replicas':1,'max_deliver':5,'max_ack_pending':32,'max_consumers':32,'max_waiting':32,'ack_wait':30,'retry_delay':1,'max_retry_delay':60,'io_timeout':5,'fetch_timeout':1};bp=h.root/'broker-policy.json';save(bp,broker)
-    h.ctl('init','--collect-poll-seconds','1','--collect-limit','32','--temporal-poll-seconds','3','--max-ticks','64','--activity-timeout-seconds','780','--docker-stop-seconds','900','--retention-seconds','86400','--publish-limit','8','--broker-policy',str(bp),'--broker-policy-sha256',sha(bp.read_bytes()))
-    h.pilot('configure','--source',SOURCE,'--listen','127.0.0.1','--port',str(h.port),'--batch-rows','1','--frame-bytes','4096','--idle-seconds','1','--http-timeout-seconds','60','--retry-attempts','20','--approve-local-processing','--approve-persistent-raw-buffer','--vector-disk-bytes','268435488','--disk-headroom-bytes','268435456','--vector-shutdown-seconds','10','--docker-stop-seconds','15')
-    h.pilot('install',timeout=3600)
-    fake_tests="import io,json,unittest; names=['test_stand_live_service','test_stand_live_detached','test_live_raw_category','test_provider_egress_gate','test_provider_https_transport','test_runtime_parser_overlay']; r=unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromNames(names)); assert r.wasSuccessful() and not r.skipped and r.testsRun>0; print(json.dumps({'fake_native_tests_passed':r.testsRun}))"
-    verified=json.loads(h.docker('run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true','--user','65532:65532','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777','--env','PYTHONPATH=/opt/ares/tests','--entrypoint','python',h.project+'-operator','-c',fake_tests,timeout=900));need(type(verified['fake_native_tests_passed']) is int and verified['fake_native_tests_passed']>0,'fake_native_preflight')
-    h.stand('start');h.stand('operator','init','--demo-policy','--source',SOURCE,'--ttl-seconds',str(TASK['deadline_seconds']))
-    h.pg('provision','--approve-fresh-k01');h.ctl('provision','--approve-fresh-temporal')
-    h.stand('sample-prepare');sample='/var/lib/ares/synthetic-sample';bundle=json.loads(h.stand('operator','admit-native','--rules',sample+'/rules-kv.json','--examples',sample+'/controls-kv.json'))['bundle_id'];h.stand('operator','activate-native','--bundle-id',bundle,'--expected-bundle-id','none','--operation-id',str(uuid4()))
-    h.pilot('activate-horizon','--delivery-horizon-seconds','7200','--clock-skew-seconds','5','--min-completed-age-seconds','7200','--max-tombstones','128','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
-    info=json.loads(h.pilot('live-origin-info'));expiry=int(time.time())+TASK['deadline_seconds']+1800
+    h.step='control_init';h.ctl('init','--collect-poll-seconds','1','--collect-limit','32','--temporal-poll-seconds','3','--max-ticks','64','--activity-timeout-seconds','780','--docker-stop-seconds','900','--retention-seconds','86400','--publish-limit','8','--broker-policy',str(bp),'--broker-policy-sha256',sha(bp.read_bytes()))
+    h.step='pilot_config';h.pilot('configure','--source',SOURCE,'--listen','127.0.0.1','--port',str(h.port),'--batch-rows','1','--frame-bytes','4096','--idle-seconds','1','--http-timeout-seconds','60','--retry-attempts','20','--approve-local-processing','--approve-persistent-raw-buffer','--vector-disk-bytes','268435488','--disk-headroom-bytes','268435456','--vector-shutdown-seconds','10','--docker-stop-seconds','15')
+    h.step='image_install';h.pilot('install',timeout=3600)
+    h.step='fake_native_preflight'
+    verified=json.loads(h.docker('run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true','--user','65532:65532','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777','--env','PYTHONPATH=/opt/ares/tests','--entrypoint','python',h.project+'-operator','-c',FAKE_NATIVE_PREFLIGHT,timeout=900));need(type(verified['fake_native_tests_passed']) is int and verified['fake_native_tests_passed']>0,'fake_native_preflight')
+    h.step='stand_start';h.stand('start');h.step='operator_init';h.stand('operator','init','--demo-policy','--source',SOURCE,'--ttl-seconds',str(TASK['deadline_seconds']))
+    h.step='k01_provision';h.pg('provision','--approve-fresh-k01');h.step='control_provision';h.ctl('provision','--approve-fresh-temporal')
+    h.step='sample_prepare';h.stand('sample-prepare');h.step='baseline_admit';sample='/var/lib/ares/synthetic-sample';bundle=json.loads(h.stand('operator','admit-native','--rules',sample+'/rules-kv.json','--examples',sample+'/controls-kv.json'))['bundle_id'];h.step='baseline_activate';h.stand('operator','activate-native','--bundle-id',bundle,'--expected-bundle-id','none','--operation-id',str(uuid4()))
+    h.step='horizon_activate';h.pilot('activate-horizon','--delivery-horizon-seconds','7200','--clock-skew-seconds','5','--min-completed-age-seconds','7200','--max-tombstones','128','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+    h.step='origin_info';info=json.loads(h.pilot('live-origin-info'));expiry=int(time.time())+TASK['deadline_seconds']+1800
     origin={'format':'ares.runtime.live-origin.policy/1.0.0',**{k:info[k] for k in ('scope','source','operator_id','runtime_stream_id','collector_config_sha256')},'generation_id':str(uuid4()),'classification':'synthetic_live_test','expires_at_epoch':expiry,'max_raw_ttl_seconds':TASK['deadline_seconds'],'local_capture_authorized':True};path=h.workspace/'origin.json';save(path,origin)
-    approved=json.loads(h.pilot('approve-live-origin','--policy',str(path),'--policy-sha256',sha(path.read_bytes()),'--approve-local-live-origin','--approve-per-occurrence-research'));need(approved['active'] is True and approved['research_identity_mode']=='per_occurrence_v1','origin_approval')
-    ns=read(h.root/'control-provisioned.json')['namespace'];need(ns['grpc_health']=='verified','namespace_unverified')
-    save(h.workspace/'prepared.json',{'project':h.project,'commit':h.commit,'port':h.port,'expiry':expiry,'origin_policy_digest':approved['policy_digest'],'namespace':ns,'plan_digest':sha(wire(public_plan()))});print('{"prepared":true,"provider_calls":0}',flush=True)
+    h.step='origin_approve';approved=json.loads(h.pilot('approve-live-origin','--policy',str(path),'--policy-sha256',sha(path.read_bytes()),'--approve-local-live-origin','--approve-per-occurrence-research'));need(approved['active'] is True and approved['research_identity_mode']=='per_occurrence_v1','origin_approval')
+    h.step='namespace_receipt';ns=read(h.root/'control-provisioned.json')['namespace'];need(ns['grpc_health']=='verified','namespace_unverified')
+    h.step='prepared_receipt';save(h.workspace/'prepared.json',{'project':h.project,'commit':h.commit,'port':h.port,'expiry':expiry,'origin_policy_digest':approved['policy_digest'],'namespace':ns,'plan_digest':sha(wire(public_plan()))});print('{"prepared":true,"provider_calls":0}',flush=True)
 
 def load_owned(h):
     private(h.workspace);d=read(h.workspace/'owned.json');need(d['commit']==h.commit and re.fullmatch(r'ares-stand-[a-f0-9]{16}',d['project']) and type(d['port']) is int and 0<d['port']<65536,'owned_project')
@@ -288,6 +301,7 @@ def main(argv=None):
         # closed reason and numeric counters from our exact readback projection.
         code=str(exc) if isinstance(exc,CIError) and re.fullmatch(r'[a-z_]+',str(exc)) else 'failed_closed'
         report={'result':'failed_closed','phase':a.action,'reason':code,'retry_authorized':False}
+        if a.action=='prepare' and h is not None and h.step in PREPARE_STEPS:report['prepare_step']=h.step
         if h is not None and h.last is not None:
             report.update({n:h.last[n] for n in ('observations','distinct_parser_tasks','model_calls','possible_handoffs','staged','distinct_published_parsers') if type(h.last.get(n)) is int})
         print(json.dumps(report,sort_keys=True),flush=True);return 1
