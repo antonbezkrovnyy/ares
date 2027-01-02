@@ -52,6 +52,8 @@ class LiveRawJournal:
         need(src is not None and src[1]==p['origin_policy_digest'] and src[0]['runtime_stream_id']==self.stream and all(src[0][k]==v for k,v in self.identity.items()) and p['expires_at_epoch']<=src[0]['expires_at_epoch'],'origin_binding')
         need(not cfg[3] and not src[3] and now()<min(p['expires_at_epoch'],src[0]['expires_at_epoch']),'inactive')
         a=src[0]
+        mode=s.reconciler.occurrence_mode(s.source)
+        need(mode is not None and mode['identity_mode']=='per_occurrence_v1' and mode['origin_policy_digest']==src[1] and mode['generation_id']==a['generation_id'],'occurrence_mode_required')
         return check_source({**{k:a[k] for k in ('scope','source','operator_id','runtime_stream_id','generation_id','classification','collector_config_sha256','expires_at_epoch','max_raw_ttl_seconds')},'origin_policy_digest':src[1]})
     def install(self,body,sha,*,authorize):
         need(authorize is True,'approval_required');self.session.authorize('family.live.raw.approve')
@@ -80,6 +82,9 @@ class LiveRawJournal:
             if now()>=expires:return None
             f=s.feedback(oid,1);fd=content_digest(f['feedback_ref'])
             need(f['owner_domain']=='parser' and f['outcome']=='unknown_format','feedback_integrity')
+            with self.session.atomic() as db:
+                _,exact=s.reconciler._signal(db,f['feedback_ref']['entity']['id'])
+                need(exact.get('identity_mode')=='per_occurrence_v1' and exact['observation_id']==oid and exact['attempt']==attempt,'feedback_occurrence')
             raw=s.read_failed_input(oid,1,authorize_material=lambda x:content_digest(x['feedback_ref'])==fd)
         except FlowError as e:
             if str(e) in ('research_input_unavailable','observation_retired','observation_not_found'):return None

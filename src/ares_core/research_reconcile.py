@@ -10,10 +10,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Callable
 from uuid import uuid4
+import sqlite3
 
 from .contracts import canonical_json, content_digest, load_json, validate_contract, validate_id
 from .domains.rules import RuleSet, ref, token
 from .temporal_adapter import workflow_id
+from . import runtime_live_origin as live_origin
 
 
 class ReconcileError(ValueError):
@@ -45,6 +47,21 @@ def _task_ref(scope, tid):
 _DOMAINS = {"parser": "parsers", "normalization": "normalizers", "taxonomy": "taxonomies"}
 _ROUTE = {"unknown_format": "parser", "ambiguous_parser": "parser", "parser_error": "parser",
           "normalization_error": "normalization", "taxonomy_error": "taxonomy"}
+
+_OCCURRENCE_MODE='per_occurrence_v1'
+_OCCURRENCE_FORMAT='ares.k06.live-occurrence-mode/1'
+_MODE_FIELDS={'format','scope','stream_id','source','operator_id','origin_policy_digest','generation_id','collector_config_sha256','classification','identity_mode'}
+# Current live stand F02 is SQLite. The prior PostgreSQL dialect/migrations
+# remain unchanged and explicitly refuse this opt-in until its own fence exists.
+_MODE_SCHEMA=(
+    """CREATE TABLE IF NOT EXISTS k06_source_mode(scope TEXT NOT NULL,stream TEXT NOT NULL,source TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,stream,source))""",
+    """CREATE TRIGGER IF NOT EXISTS k06_occurrence_mode_fence BEFORE INSERT ON k06_feedback WHEN EXISTS(
+      SELECT 1 FROM k06_source_mode m WHERE m.scope=NEW.scope AND m.stream=json_extract(NEW.origin,'$.stream_id') AND m.source=json_extract(NEW.origin,'$.source')
+       AND (json_extract(NEW.origin,'$.identity_mode') IS NOT 'per_occurrence_v1' OR json_extract(NEW.origin,'$.mode_digest') IS NOT m.digest))
+      BEGIN SELECT RAISE(ABORT,'feedback.occurrence_mode_required'); END""",
+    """CREATE TRIGGER IF NOT EXISTS k06_occurrence_mode_no_update BEFORE UPDATE ON k06_source_mode BEGIN SELECT RAISE(ABORT,'feedback.occurrence_mode_immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS k06_occurrence_mode_no_delete BEFORE DELETE ON k06_source_mode BEGIN SELECT RAISE(ABORT,'feedback.occurrence_mode_immutable'); END""",)
+_MODE_TRIGGERS={'k06_occurrence_mode_fence','k06_occurrence_mode_no_update','k06_occurrence_mode_no_delete'}
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS k06_cursors(scope TEXT, stream TEXT, source TEXT, seq INTEGER NOT NULL,
@@ -93,19 +110,65 @@ class ResearchReconciler:
         with session.atomic() as db:
             for stmt in _SCHEMA:
                 db.execute(stmt)
+            if isinstance(db,sqlite3.Connection):
+                for stmt in _MODE_SCHEMA:db.execute(stmt)
 
     def _authorize(self, action, uid=None, kind="runtime_feedback"):
         self.session.require_role("control", "operator", "scheduler")
         self.session.authorize(action, subject={"kind": kind, "id": validate_id(uid),
                                                "scope": self.scope} if uid else None)
 
+    def _live_mode(self,source,operator_id,origin_policy_digest,*,require_active):
+        _check(token(source) and live_origin.digest(origin_policy_digest),'feedback.occurrence_mode_binding')
+        with self.flow._tx():cfg=live_origin.policy_for(self.flow.db,canonical_json(self.scope),source)
+        _check(cfg is not None and cfg[1]==origin_policy_digest and cfg[0]['runtime_stream_id']==self.stream and cfg[0]['operator_id']==operator_id,'feedback.occurrence_mode_origin')
+        p=cfg[0]
+        if require_active:_check(not cfg[3] and self.flow._now()<p['expires_at_epoch'],'feedback.occurrence_mode_inactive')
+        return {'format':_OCCURRENCE_FORMAT,'scope':self.scope,'stream_id':self.stream,'source':source,'operator_id':operator_id,'origin_policy_digest':origin_policy_digest,'generation_id':p['generation_id'],'collector_config_sha256':p['collector_config_sha256'],'classification':p['classification'],'identity_mode':_OCCURRENCE_MODE}
+
+    def _mode(self,db,source):
+        if not isinstance(db,sqlite3.Connection):return None
+        row=db.execute('SELECT body,digest FROM k06_source_mode WHERE scope=? AND stream=? AND source=?',(self.key,self.stream,source)).fetchone()
+        if row is None:return None
+        p=load_json(row[0]);_check(type(p) is dict and set(p)==_MODE_FIELDS and content_digest(p)==row[1],'feedback.occurrence_mode_integrity')
+        _check(p==self._live_mode(source,p['operator_id'],p['origin_policy_digest'],require_active=False),'feedback.occurrence_mode_integrity')
+        names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")};_check(_MODE_TRIGGERS<=names,'feedback.occurrence_mode_fence')
+        return p,row[1]
+
+    def configure_live_occurrence_mode(self,source,operator_id,origin_policy_digest,*,authorize):
+        """Explicit fresh live stream: one feedback and owner task per occurrence.
+
+        Irreversible within that runtime stream. Never rewrite a grouped cursor or
+        existing feedback/task. This is local identity only, not provider consent.
+        """
+        _check(authorize is True and operator_id==self.session.principal_id,'feedback.occurrence_mode_approval')
+        self.session.require_role('owner');self._authorize('feedback.consume')
+        candidate=self._live_mode(source,operator_id,origin_policy_digest,require_active=True);d=content_digest(candidate)
+        with self.session.atomic() as db:
+            _check(isinstance(db,sqlite3.Connection),'feedback.occurrence_mode_backend')
+            old=self._mode(db,source)
+            if old:_check(old==(candidate,d),'feedback.occurrence_mode_conflict');return candidate
+            _check(db.execute('SELECT 1 FROM k06_cursors WHERE scope=? AND stream=? AND source=?',(self.key,self.stream,source)).fetchone() is None,'feedback.occurrence_mode_fresh_required')
+            # Defend against incomplete/externally imported cursor state too.
+            _check(db.execute("SELECT 1 FROM k06_feedback WHERE scope=? AND json_extract(origin,'$.stream_id')=? AND json_extract(origin,'$.source')=? LIMIT 1",(self.key,self.stream,source)).fetchone() is None,'feedback.occurrence_mode_fresh_required')
+            db.execute('INSERT INTO k06_source_mode VALUES(?,?,?,?,?)',(self.key,self.stream,source,_json(candidate),d))
+        return candidate
+
+    def occurrence_mode(self,source):
+        self._authorize('feedback.consume');_check(token(source),'feedback.source')
+        with self.session.atomic() as db:cfg=self._mode(db,source)
+        return cfg[0] if cfg else None
+
     def _signal(self, db, feedback_id):
         self._authorize("feedback.read", feedback_id)
-        row = db.execute("SELECT origin FROM k06_feedback WHERE scope=? AND id=?",
+        row = db.execute("SELECT origin,fingerprint FROM k06_feedback WHERE scope=? AND id=?",
                          (self.key, feedback_id)).fetchone()
         _check(row is not None, "feedback.not_found")
         origin = load_json(row[0])
         _check(origin["scope"] == self.scope and origin["stream_id"] == self.stream, "feedback.scope")
+        cfg=self._mode(db,origin["source"])
+        if cfg:_check(origin.get("identity_mode")==_OCCURRENCE_MODE and origin.get("mode_digest")==cfg[1] and content_digest(origin)==row[1],"feedback.occurrence_mode_integrity")
+        else:_check("identity_mode" not in origin,"feedback.occurrence_mode_integrity")
         return _version(self.scope, "runtime_feedback", feedback_id, content_digest(origin)), origin
 
     def _enqueue(self, db, feedback_id, domain, plan):
@@ -129,7 +192,7 @@ class ResearchReconciler:
         return task
 
     def collect(self, source, *, limit=32, task_plan: Callable | None = None):
-        """Consume one bounded page. Per delivery != per case: exact repeats share work.
+        """Consume one bounded page. Legacy repeats share work; explicitly marked live streams do not.
 
         Without an approved family classifier two unlike unknown rows must not
         be called the same grammar. Coalesce only equal source/content, exact
@@ -141,6 +204,7 @@ class ResearchReconciler:
         self._authorize("feedback.consume")
         receipts = []
         with self.session.atomic() as db:
+            mode=self._mode(db,source)
             cursor = db.execute("SELECT seq FROM k06_cursors WHERE scope=? AND stream=? AND source=?",
                                 (self.key, self.stream, source)).fetchone()
             failures = self.flow.research_failures(self.scope, source, after=cursor[0] if cursor else 0, limit=limit)
@@ -151,6 +215,13 @@ class ResearchReconciler:
                 key = {"scope": self.scope, "stream_id": self.stream, "source": source, "pin": pin,
                        "outcome": f["outcome"], "input_digest": f["input_digest"],
                        "diagnostics_digest": f["diagnostics_digest"], "matches_digest": f["matches_digest"]}
+                if mode:
+                    att=live_origin.read(self.flow,self.scope,source,f['observation_id'])
+                    # If hot input was retired before K06 scan, origin metadata is
+                    # unavailable. Keep exact per-occurrence local feedback identity,
+                    # not a grant; later materialization will independently deny it.
+                    if att is not None:_check(att['policy_digest']==mode[0]['origin_policy_digest'] and att['input_digest']==f['input_digest'] and att['runtime_stream_id']==self.stream,'feedback.occurrence_mode_origin')
+                    key.update(identity_mode=_OCCURRENCE_MODE,mode_digest=mode[1],observation_id=f['observation_id'],attempt=f['attempt'])
                 fingerprint = content_digest(key)
                 hit = db.execute("SELECT id FROM k06_feedback WHERE scope=? AND fingerprint=?",
                                  (self.key, fingerprint)).fetchone()
@@ -187,6 +258,7 @@ class ResearchReconciler:
                              (self.key, self.stream, observation_id, attempt)).fetchone()
             _check(row is not None, "feedback.not_found")
             signal, origin = self._signal(db, row[0])
+            if origin.get("identity_mode")==_OCCURRENCE_MODE:_check(origin["observation_id"]==observation_id and origin["attempt"]==attempt,"feedback.occurrence_mode_integrity")
             domain = _ROUTE.get(origin["outcome"])
             work = db.execute("SELECT task FROM k06_work WHERE scope=? AND feedback=? AND domain=?",
                               (self.key, row[0], domain)).fetchone()

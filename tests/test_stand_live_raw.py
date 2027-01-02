@@ -14,6 +14,7 @@ from test_stand_delivery_horizon import event,now
 class LiveRawJournalTests(unittest.TestCase):
     def setUp(self):
         f=LiveOriginTests('test_native_http_origin_duplicate_revocation_never_fixture_relabel');f.setUp();self.addCleanup(f.doCleanups);f.approve();self.f=f
+        with RuntimeStand.open(f.root) as s:s.reconciler.configure_live_occurrence_mode(s.source,s.operator_id,f.pd,authorize=True)
     def load_events(self):
         f=self.f;self.raw='unrecognized fixture: distinctive dummy value 814729';a=event(now(),self.raw.encode());b=event(now(),self.raw.encode());c=event(now(),b'unknown third event')
         with RuntimeIngressStand.open(f.root,runtime_binary=runtime_binary(),busy_timeout_seconds=1) as ingress:
@@ -34,6 +35,7 @@ class LiveRawJournalTests(unittest.TestCase):
             a,b=(j.binding(x['manifest_digest']) for x in m[:2])
             self.assertEqual(a['manifest']['input_digest'],b['manifest']['input_digest'])
             self.assertNotEqual(a['manifest']['observation_id'],b['manifest']['observation_id'])
+            self.assertNotEqual(a['manifest']['feedback_digest'],b['manifest']['feedback_digest'])
             self.assertNotIn(self.raw,str(a))
             with self.assertRaises(LiveRawError):j.training(m[0]['manifest_digest'],provider_policy_digest='c'*64,authorize=True)
             with self.assertRaises(LiveRawError):j.training(m[0]['manifest_digest'],provider_policy_digest='b'*64,authorize=False)
