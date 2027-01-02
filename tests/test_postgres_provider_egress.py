@@ -2,6 +2,7 @@
 import os,unittest,io,ssl
 from uuid import uuid4
 from unittest import mock
+from private_pg_dns import private_pg_dns
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from ares_core.postgres import PostgreSQLStateStore,migrate_postgres
@@ -69,7 +70,7 @@ class PostgreSQLProviderTests(unittest.TestCase):
         def post(method,path,body,headers):
             self.assertEqual((method,path),('POST','/v1/chat/completions'));self.assertEqual(f.gate.status()['possible_handoffs'],1);self.assertIn(raw.encode(),body);self.assertFalse(load_json(body)['store'])
         c.request.side_effect=post
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',return_value=c),mock.patch('socket.socket',side_effect=AssertionError('no network')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',return_value=c),mock.patch('socket.socket',side_effect=AssertionError('no network')),private_pg_dns(DSN):
             result=f.gw.invoke(r,admission_id=a['admission_id']);self.assertEqual(result['state'],'settled');self.assertEqual(f.gw.invoke(r,admission_id=a['admission_id']),result)
         c.request.assert_called_once();self.assertEqual(f.gate.status()['possible_handoffs'],1)
         from psycopg import sql

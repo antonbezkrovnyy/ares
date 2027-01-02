@@ -60,14 +60,17 @@ def request_after_review(db,q,review):
     db.execute('INSERT INTO p5_norm_draft_request VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',(*q.key,proposer,tid,d['expires_at_epoch'],js(d),content_digest(d)));return d
 
 def _catalog(cat):
-    require(type(cat) is dict and set(cat)=={'fields'} and type(cat['fields']) is list and 0<len(cat['fields'])<=32,'norm_draft_catalog')
+    require(type(cat) is dict and set(cat) in ({'fields'},{'fields','allow_observed_action_enum_proposal'}) and ('allow_observed_action_enum_proposal' not in cat or cat['allow_observed_action_enum_proposal'] is True) and type(cat['fields']) is list and 0<len(cat['fields'])<=32,'norm_draft_catalog')
     names=[]
     for spec in cat['fields']:
         require(type(spec) is dict and set(spec)=={'name','required','allowed'} and token(spec['name']) and type(spec['required']) is bool and type(spec['allowed']) is list and 0<len(spec['allowed'])<=7,'norm_draft_catalog');names.append(spec['name'])
         for f in spec['allowed']:
             require(type(f) is dict and set(f)=={'operation','unit','mapping'},'norm_draft_catalog');normalization_field_shape({**f,'name':spec['name'],'capture':'catalog_placeholder','required':spec['required']})
         require(len({content_digest(x) for x in spec['allowed']})==len(spec['allowed']),'norm_draft_catalog')
-    require(len(names)==len(set(names)),'norm_draft_catalog');return deepcopy(cat)
+    require(len(names)==len(set(names)),'norm_draft_catalog')
+    if cat.get('allow_observed_action_enum_proposal'):
+        actions=[x for x in cat['fields'] if x['name']=='action'];require(len(actions)==1 and {'operation':'nonempty-string','unit':None,'mapping':{}} in actions[0]['allowed'] and all(x['operation']!='enum' for x in actions[0]['allowed']),'norm_draft_action_policy')
+    return deepcopy(cat)
 
 def _route(db,q):
     row=db.execute('SELECT body,digest,file_sha,revoked FROM p5_norm_draft_route WHERE '+_KEYS,q.key).fetchone()
@@ -97,16 +100,25 @@ def pending_drafts(root,store,*,limit):
         require(cfg[0]['parent_policy_digest']==content_digest(ep),'norm_draft_route_changed');_,_,settings=_load_domain(gate,'normalization',cfg[0]['parent_derived_approval_digest']);keys=' AND '.join('r.'+x for x in _KEYS.split(' AND '));rows=db.execute('SELECT r.proposer_task FROM p5_norm_draft_request r WHERE '+keys+' AND r.expires>%s AND NOT EXISTS(SELECT 1 FROM p5_norm_draft_execution e WHERE (e.scope,e.stream,e.source,e.operator_id,e.proposer_task)=(r.scope,r.stream,r.source,r.operator_id,r.proposer_task)) ORDER BY r.expires,r.proposer_task LIMIT %s',(*q.key,now()+settings['timeout_seconds']+25,limit)).fetchall()
         return cfg[1],[r[0] for r in rows]
 
-def _candidate(rule,parser,cat):
+def _candidate(rule,parser,cat,stage=None):
     normalization_shape(rule);native_candidate('normalization',rule,rule['id'],rule['version'],parser,parser)
     specs={x['name']:x for x in cat['fields']};names={x['name'] for x in rule['fields']};available={x['name'] for x in parser['captures']}
     require(bool(names) and names<=set(specs) and {x['name'] for x in specs.values() if x['required']}<=names,'norm_draft_catalog_fields')
     for f in rule['fields']:
-        spec=specs[f['name']];require(f['capture'] in available and f['required']==spec['required'] and {k:f[k] for k in ('operation','unit','mapping')} in spec['allowed'],'norm_draft_catalog_binding')
+        spec=specs[f['name']];require(f['capture'] in available and f['required']==spec['required'],'norm_draft_catalog_binding')
+        allowed={k:f[k] for k in ('operation','unit','mapping')} in spec['allowed']
+        if not allowed and cat.get('allow_observed_action_enum_proposal') is True and f['name']=='action' and f['operation']=='enum' and f['unit'] is None:
+            # This exception is deliberately draft-only and source-bound: the
+            # entire enum domain is one exact present string from this task's
+            # observed capture, never guessed keys or future action values.
+            cap=(stage or {}).get('captures',{}).get(f['capture'],{});value=cap.get('value')
+            allowed=cap.get('state')=='present' and type(value) is str and len(f['mapping'])==1 and value in f['mapping'] and token(f['mapping'][value])
+        require(allowed,'norm_draft_catalog_binding')
     return rule
 
 class ProvisionalDomain(DownstreamResearchDomain):
     task_type=KIND
+    candidate_kind="normalization_draft"
     def __init__(self,q,request,parser,stage,cat,binary,upref,observation):
         self.owner='normalization';self.scope=q.scope;self.rule_id='norm.draft.'+content_digest(request);self.version='1.0.0';self._parser=deepcopy(parser);self._cat=_catalog(cat);self._training=[{'scope':self.scope,'upstream_ref':deepcopy(upref),'observation_id':observation,'stage':deepcopy(stage)}];check_envelope(self.owner,self._training[0],upref,parser,parser)
         self._upref=deepcopy(upref);self._runtime=RustRuntime(binary,isolated_environment=True);self._inputs=deepcopy(request['input_refs']);self._multi=False;self._material=True;self._latest_task=None;self._typed_requirements=False;self._gap_sink=None;self._parser_components=None
@@ -122,7 +134,7 @@ class ProvisionalDomain(DownstreamResearchDomain):
         with self._vault.txn():self._vault.put(tid,'bound',True)
         return None # never search/stage a K01 release
     def _preview(self,rule):
-        _candidate(rule,self._parser,self._cat);rows,artifact=native_normalization_stage(self._runtime,self.scope,self._parser,rule,self._upref,self._training);out=rows[0];proof={'native_parity':True,'native_output_digest':content_digest(out),'artifact_digest':artifact,'input_capture_map_digest':content_digest(self._training[0]['stage']),'observed_outcome':out['outcome'],'draft_applicable':out['outcome']=='normalized','semantic_ground_truth_verified':False,'independent_controls_verified':False,'publication_authority':False,'activation_authority':False};return proof,out
+        _candidate(rule,self._parser,self._cat,self._training[0]['stage']);rows,artifact=native_normalization_stage(self._runtime,self.scope,self._parser,rule,self._upref,self._training);out=rows[0];proof={'native_parity':True,'native_output_digest':content_digest(out),'artifact_digest':artifact,'input_capture_map_digest':content_digest(self._training[0]['stage']),'observed_outcome':out['outcome'],'draft_applicable':out['outcome']=='normalized','semantic_ground_truth_verified':False,'independent_controls_verified':False,'publication_authority':False,'activation_authority':False};return proof,out
     def execute(self,call):
         d=self._valid_call(call);tid=call.task_id;a=call.typed_args['data'];tool=call.tool_id.split('.')[-1]
         with self._vault.txn():
@@ -151,7 +163,7 @@ class ProvisionalDomain(DownstreamResearchDomain):
     def candidate_for_slot(self,task_id,slot):
         self._task(task_id);record=self._vault.get(task_id,f'preview.{slot}')
         if record is None or record['draft_applicable'] is not True:return None
-        rule=self._draft(task_id,slot);r=_fref(self.scope,'normalization_draft',{'rule_digest':content_digest(rule),'proof_digest':content_digest(record),'inputs':self.task_inputs});self._vault.put(task_id,'candidate.'+r['content_digest'],{'ref':r,'rule':rule,'proof':record});return r
+        rule=self._draft(task_id,slot);r=_fref(self.scope,self.candidate_kind,{'rule_digest':content_digest(rule),'proof_digest':content_digest(record),'inputs':self.task_inputs});self._vault.put(task_id,'candidate.'+r['content_digest'],{'ref':r,'rule':rule,'proof':record});return r
     def draft_for(self,task_id,candidate):
         x=self._vault.get(task_id,'candidate.'+candidate['content_digest']);require(x is not None and x['ref']==candidate,'norm_draft_candidate');return x
     def validate(self,task,candidate):
@@ -164,7 +176,7 @@ class ProvisionalDomain(DownstreamResearchDomain):
 class DraftProvider(DerivedHTTPSProvider):
     category=CATEGORY
     def _payload(self,context,max_output):
-        p=super()._payload(context,max_output);p['messages'][0]['content']+='\nPROVISIONAL NORMALIZATION DRAFT ONLY. Input capture map is observed and independently model-agreed, not semantic ground truth. Propose a mapping under the approved catalog, preview actual typed execution, finish only a structurally applicable draft. No test/stage/publication/activation tool exists; never invent expected labels.';return p
+        p=super()._payload(context,max_output);p['messages'][0]['content']+='\nPROVISIONAL NORMALIZATION DRAFT ONLY. Input capture map is observed and independently model-agreed, not semantic ground truth. Propose a mapping under the approved catalog, preview actual typed execution, finish only a structurally applicable draft. No test/stage/publication/activation tool exists; never invent expected labels. Only when catalog explicitly has allow_observed_action_enum_proposal=true, you may propose an action enum with exactly one dictionary key equal to the exact present string value from the selected observed action capture, mapped to one proposed canonical token. Do not invent additional keys, timezone, or semantic truth. Otherwise obey exact allowed mappings.';return p
 class DraftHost(DerivedHTTPSHost):
     category=CATEGORY;provider_class=DraftProvider
 
@@ -178,6 +190,9 @@ def _save(q,v,rule=None,**changes):
     x={**v,**changes}
     with q.session._native_occurrence_atomic() as db:
         n=db.execute('UPDATE p5_norm_draft_execution SET state=%s,body=%s,digest=%s,rule=%s WHERE '+_KEYS+' AND proposer_task=%s AND digest=%s',(x['state'],js(x),content_digest(x),js(rule) if rule else None,*q.key,v['proposer_task_id'],content_digest(v))).rowcount;require(n==1,'norm_draft_execution_conflict')
+        if x['state']=='drafted':
+            from .postgres_provisional_taxonomy import request_after_normalization
+            request_after_normalization(db,q,x)
     return x
 
 def _material(root,store,proposer,policy_digest,runtime):

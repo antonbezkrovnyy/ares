@@ -65,6 +65,8 @@ def bind(db,sb,source,observation,pin,retained):
     pp=selected['pin'];state='pending' if retained and pp['baseline_pin']==pin else 'baseline_mismatch' if pp['baseline_pin']!=pin else 'not_retained'
     doc={'overlay_id':pp['overlay_id'],'artifact_digest':pp['artifact_digest'],'baseline_pin':pin,'state':state,'present_captures':None,'missing_captures':None,'matched_parser':None}
     db.execute('INSERT INTO parser_preview_attempt VALUES(?,?,?,?)',(observation,canonical_json(doc),content_digest(doc),state))
+    from .runtime_pg_chain_cache import bind as bind_chain
+    bind_chain(db,sb,source,observation,pin,retained,pp['overlay_id'])
 def _attempt(db,observation):
     if not _table(db,'parser_preview_attempt'):return None
     r=db.execute('SELECT body,digest,state FROM parser_preview_attempt WHERE observation=?',(observation,)).fetchone()
@@ -85,6 +87,7 @@ def observe(db,row,pin,binary):
     need(binary is not None and doc['baseline_pin']==pin)
     selected=_record(db,row['scope'],row['source'],doc['overlay_id'])
     need(selected['pin']['artifact_digest']==doc['artifact_digest'] and selected['pin']['baseline_pin']==pin)
+    v=None
     try:
         got=RustRuntime(binary,isolated_environment=True)._call('parse-preview',selected['artifact'],[{'scope':load_json(row['scope']),'source':row['source'],'observation_id':row['id'],'raw':row['raw'].decode('utf-8')}])
         need(type(got) is list and len(got)==1 and type(got[0]) is dict)
@@ -96,7 +99,9 @@ def observe(db,row,pin,binary):
             reference_shape(v['parser'])
             doc.update(present_captures=sum(c['state']=='present' for c in caps),missing_captures=sum(c['state']=='missing' for c in caps),matched_parser=v['parser'])
         else:need(set(v)=={'outcome','matched_parsers','diagnostics','captures'} and v['captures'] is None)
-    except Exception:state='preview_failed'
+    except Exception:state='preview_failed';v=None
+    from .runtime_pg_chain_cache import observe as observe_chain
+    observe_chain(db,row,pin,binary,doc['overlay_id'],v)
     doc['state']=state
     need(db.execute("UPDATE parser_preview_attempt SET body=?,digest=?,state=? WHERE observation=? AND state='pending'",(canonical_json(doc),content_digest(doc),state,row['id'])).rowcount==1)
 def projection(db,sb,source):

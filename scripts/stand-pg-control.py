@@ -34,8 +34,9 @@ def k01_observer(root,create=False):
     return d
 
 def checked(doc,project):
-    need(type(doc) is dict and set(doc)=={'project','binding_id',*NUM} and doc['project']==project and P.UUID.fullmatch(doc['binding_id']),'configuration')
+    need(type(doc) is dict and set(doc) in ({'project','binding_id',*NUM},{'project','binding_id','max_provider_handoffs',*NUM}) and doc['project']==project and P.UUID.fullmatch(doc['binding_id']),'configuration')
     need(all(type(doc[k]) is int and 0<doc[k]<=MAX_INT for k in NUM),'capacity')
+    need(type(doc.get('max_provider_handoffs',MAX_INT)) is int and 0<doc.get('max_provider_handoffs',MAX_INT)<=MAX_INT,'provider_handoff_budget')
     need(doc['parallel']<=min(12,doc['max_jobs']) and doc['expires_at_epoch']<=MAX_INT//1000 and doc['deadline']<=86400 and doc['timeout']+25<doc['deadline'] and doc['model_calls']<=120 and doc['tool_calls']<=240,'capacity')
     return doc
 
@@ -46,6 +47,7 @@ def config(root,project,args):
     f=root/CONFIG
     if args.action=='init':
         requested={k:getattr(args,k) for k in NUM}
+        if args.max_provider_handoffs is not None:requested['max_provider_handoffs']=args.max_provider_handoffs
         old=P.strict_json(P.read_file(f)) if os.path.lexists(f) else None
         d=checked({'project':project,'binding_id':old['binding_id'] if old else str(uuid4()),**requested},project)
         need(old is None or old==d,'configuration_changed')
@@ -69,6 +71,7 @@ def parse(argv=None):
         q=sub.add_parser(action,allow_abbrev=False);q.add_argument('installation',type=Path)
         if action=='init':
             for k in NUM:q.add_argument('--'+k.replace('_','-'),type=int,required=True)
+            q.add_argument('--max-provider-handoffs',type=int)
             q.add_argument('--approve-fresh-postgres-control',action='store_true',required=True)
         if action in ('provision','start'):q.add_argument('--approve-live-neuraldeep',action='store_true',required=True)
         if action=='provision-embedding':q.add_argument('--approve-live-embedding',action='store_true',required=True)
@@ -136,7 +139,7 @@ def main(argv=None):
             base[base.index('--profile'):base.index('--profile')]=additions;base+=['--profile','pg-export']
         active_override=root/'pg-live-worker-active.yaml'
         command=worker_command(d)+(['--enable-live-embedding'] if embedding is not None else [])+(['--enable-public-search'] if search is not None else [])
-        command+=['--approve-independent-review','--approve-provisional-normalization-draft']
+        command+=['--approve-independent-review','--approve-provisional-normalization-draft','--approve-provisional-taxonomy-draft','--approve-provisional-chain-preview']
         active_doc={'services':{'pg-live-parser':{'command':command}}}
         if a.action=='start':P.write_once(active_override,P.json_bytes(active_doc))
         if os.path.lexists(active_override):
@@ -199,11 +202,12 @@ def main(argv=None):
             start_db()
             output(one('pg-control-setup'))
             output(one('pg-control-bind','--binding-id',d['binding_id'],'--max-jobs',str(d['max_jobs']),'--max-parallel',str(d['parallel']),'--expires',str(d['expires_at_epoch']),'--approve-fresh-postgres-control'))
-            output(one('pg-live-admin','provision','--approve-live-neuraldeep','--timeout',str(d['timeout']),'--expires-at-epoch',str(d['expires_at_epoch']),'--max-provider-handoffs',str(MAX_INT),input_bytes=key));key=None
+            output(one('pg-live-admin','provision','--approve-live-neuraldeep','--timeout',str(d['timeout']),'--expires-at-epoch',str(d['expires_at_epoch']),'--max-provider-handoffs',str(d.get('max_provider_handoffs',MAX_INT)),input_bytes=key));key=None
             output(one('pg-live-admin','approve-independent-review-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-independent-raw-review'))
             for domain in ('normalization','taxonomy'):
                 output(one('pg-live-admin','approve-derived','--domain',domain,'--expires-at-epoch',str(d['expires_at_epoch']),'--approve-derived-egress'))
             output(one('pg-live-admin','approve-neutral-provisional-normalization-draft-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-provisional-derived-draft'))
+            output(one('pg-live-admin','approve-neutral-provisional-taxonomy-draft-route','--expires-at-epoch',str(d['expires_at_epoch']),'--approve-provisional-derived-draft'))
             output(read_ready());return 0
         if a.action=='provision-embedding':
             need(not state('pg-live-parser')['running'] and (not os.path.lexists(active_override) or embedding is not None),'fresh_worker_required')

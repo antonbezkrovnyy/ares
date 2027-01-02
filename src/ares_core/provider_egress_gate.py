@@ -16,14 +16,14 @@ from .gateway import ModelRequest,_wire
 from ._f04 import check_time
 from .state import StateError
 from .live_raw_contract import CATEGORY as LIVE_RAW,check_source
-from .live_derived_contract import CATEGORY as LIVE_DERIVED,PROVISIONAL_CATEGORY as LIVE_DRAFT,category as derived_category,check_source as check_derived_source
+from .live_derived_contract import CATEGORY as LIVE_DERIVED,PROVISIONAL_CATEGORY as LIVE_DRAFT,PROVISIONAL_TAXONOMY_CATEGORY as LIVE_TAX_DRAFT,category as derived_category,check_source as check_derived_source
 FORMAT='ares.provider.egress.policy/1'
 BINDING='ares.provider.egress.binding/1'
 RECEIPT='ares.provider.egress.possible-handoff/1'
 RATE_SCOPE='one_installation_account_ledger'
 LIVE_PROJECTED='live_projected_synthetic_teaching'
 EGRESS_CLASSES=('synthetic_fixture',LIVE_PROJECTED,LIVE_RAW)
-DERIVED_CLASSES=(LIVE_DERIVED,LIVE_DRAFT)
+DERIVED_CLASSES=(LIVE_DERIVED,LIVE_DRAFT,LIVE_TAX_DRAFT)
 def _category(p):return p['classification'] if p['classification'] in (LIVE_RAW,*DERIVED_CLASSES) else 'synthetic'
 
 def _matches_policy(p,b,d):
@@ -91,7 +91,7 @@ def _policy(p,identity):
     return plan
 
 def _binding(b,identity,digest):
-    need(type(b) is dict and set(b)==(BFIELDS|{'raw_source','raw_manifest_digest','raw_material_expires_at_epoch'} if b.get('classification')==LIVE_RAW else BFIELDS|{'derived_source'} if b.get('classification') in DERIVED_CLASSES else BFIELDS) and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification'] in (*EGRESS_CLASSES,*DERIVED_CLASSES) and (b['classification']=='synthetic_fixture' or (b['domain']=='normalization' if b['classification']==LIVE_DRAFT else b['domain'] in ('normalization','taxonomy') if b['classification']==LIVE_DERIVED else b['domain']=='parser')),'binding')
+    need(type(b) is dict and set(b)==(BFIELDS|{'raw_source','raw_manifest_digest','raw_material_expires_at_epoch'} if b.get('classification')==LIVE_RAW else BFIELDS|{'derived_source'} if b.get('classification') in DERIVED_CLASSES else BFIELDS) and b['format']==BINDING and all(b[k]==v for k,v in identity.items()) and b['policy_digest']==digest and b['classification'] in (*EGRESS_CLASSES,*DERIVED_CLASSES) and (b['classification']=='synthetic_fixture' or (b['domain']=='normalization' if b['classification']==LIVE_DRAFT else b['domain']=='taxonomy' if b['classification']==LIVE_TAX_DRAFT else b['domain'] in ('normalization','taxonomy') if b['classification']==LIVE_DERIVED else b['domain']=='parser')),'binding')
     if b['classification'] in DERIVED_CLASSES:need(derived_category(check_derived_source(b['derived_source']))==b['classification'],'derived_category')
     if b['classification']==LIVE_RAW:
         raw=check_source(b['raw_source']);need(all(raw[k]==v for k,v in identity.items()) and is_digest(b['raw_manifest_digest']) and type(b['raw_material_expires_at_epoch']) is int and 0<b['expires_at_ms']<=b['raw_material_expires_at_epoch']*1000<=raw['expires_at_epoch']*1000,'raw_source_binding')
@@ -188,7 +188,7 @@ class ProviderEgressGate:
             else:db.execute('INSERT INTO provider_egress_binding VALUES(?,?,?,?,?,?)',(*self.key,b['task_ref']['id'],scope_key(b),h))
         return {'binding_digest':h,'policy_digest':d,'classification':b['classification']}
     def _request(self,db,r):
-        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories in (('synthetic',),(LIVE_RAW,),(LIVE_DERIVED,),(LIVE_DRAFT,)) and type(r.context_ref) is dict and r.context_ref.get('category')==r.data_categories[0],'request_binding')
+        need(isinstance(r,ModelRequest) and r.scope==self.scope and r.data_categories in (('synthetic',),(LIVE_RAW,),(LIVE_DERIVED,),(LIVE_DRAFT,),(LIVE_TAX_DRAFT,)) and type(r.context_ref) is dict and r.context_ref.get('category')==r.data_categories[0],'request_binding')
         try:
             for v in (r.call_id,r.operation_id,r.attempt_id,r.step_id):validate_id(v)
             tr=validate_contract('EntityRef',r.task_ref);rr=validate_contract('PolicyRef',r.route_policy_ref)

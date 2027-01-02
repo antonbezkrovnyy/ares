@@ -47,6 +47,10 @@ pub(crate) fn validate_presence(r:&Map<String,V>)->Res<()> {
 pub(crate) fn scope(n:&Norm)->Option<&V> {
     n.fields.first()?.steps.as_ref()?.first().map(|s|&s.transform.scope)
 }
+// A typed downstream diagnostic stage must preserve the same terminal bound.
+pub(crate) fn output_byte_limit(n:&Norm)->usize {
+    n.chain_policy.as_ref().map_or(MAX_INPUT,|p|p.max_intermediate_utf8_bytes)
+}
 fn mapping(op:&Op,m:&BTreeMap<String,String>)->Res<()> {
     let p=op.metadata()?;
     check(match p.parameters.as_str(){

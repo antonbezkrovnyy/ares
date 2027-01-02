@@ -1,6 +1,7 @@
 """Actual PG + Rust + fake HTTPS lexical candidate, PG publication and F07 cache."""
 import os,io,ssl,json,time,unittest
 from unittest import mock
+from private_pg_dns import private_pg_dns
 from ares_core.contracts import canonical_json,load_json
 from ares_core.f07_pilot import runtime_binary
 from ares_core.postgres_control_binding import configure,verify_binding
@@ -24,14 +25,18 @@ class PublicationPostgres(unittest.TestCase):
         self._actual_review(disagree=False)
     def test_actual_independent_reviewer_disagreement_is_not_promotion(self):
         self._actual_review(disagree=True)
-    def _actual_review(self,disagree):
+    def test_actual_unapproved_taxonomy_proposal_without_complete_upstream(self):
+        self._actual_review(disagree=False,incomplete=True)
+    def test_actual_neutral_catalog_observed_action_enum_native_taxonomy(self):
+        self._actual_review(disagree=False,neutral=True)
+    def _actual_review(self,disagree,incomplete=False,neutral=False):
         f=fixture.P2Postgres('test_actual_lexical_material_prepares_real_domain_and_pg_admission');self.addCleanup(f.doCleanups);f.setUp()
         configure(f.root,f.store,**f.kw)
-        self.raw=canonical_json({'kind':'pg-live-wire','sensor':'isolated-private-sample','reading':17}).decode();raw=self.raw;model='qwen4-unlim-xl';src=f.f.policy['source'];posts=[]
+        self.raw=canonical_json({'kind':'pg-live-wire','sensor':'isolated-private-sample','reading':17,'time':'2031-04-15T11:22:33Z','verb':'READ' if neutral else 'read','actor':'fixture-original-actor','target':'fixture-original-target'}).decode();raw=self.raw;model='qwen4-unlim-xl';src=f.f.policy['source'];posts=[]
         f.send(raw.encode());self.assertEqual(scan_once(f.root,f.store)['processed'],1)
         with self.assertRaises((StateError,ValueError)):current_route(f.root,f.store)
-        expiry=f.f.policy['expires_at_epoch'];p=provision(f.root,f.store,b'pg-fixture-key',timeout=5,expires_at_epoch=expiry,max_provider_handoffs=16,authorize=True)
-        self.assertEqual(p,provision(f.root,f.store,b'pg-fixture-key',timeout=5,expires_at_epoch=expiry,max_provider_handoffs=16,authorize=True))
+        expiry=f.f.policy['expires_at_epoch'];p=provision(f.root,f.store,b'pg-fixture-key',timeout=5,expires_at_epoch=expiry,max_provider_handoffs=24,authorize=True)
+        self.assertEqual(p,provision(f.root,f.store,b'pg-fixture-key',timeout=5,expires_at_epoch=expiry,max_provider_handoffs=24,authorize=True))
         _,_,q=verify_binding(f.root,f.store);claim=q.claim(fixture.uid(),lease_seconds=55,authorize=True)
         budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':55}
         def factory(host,port,**kw):
@@ -42,12 +47,12 @@ class PublicationPostgres(unittest.TestCase):
                 elif h[-1]['tool_id']=='parser.probe':
                     sample=h[-1]['observation']['material']['sample'];self.assertEqual(sample,raw);decision={'action':'report_feedback','tool_id':'parser.report_feedback','args':{'slot':0,'category':'evidence','problem':'insufficient_evidence','remedy':'supply_examples','blocking':False,'evidence':'observation'},'feedback':{'problem':'Only one occurrence is available.','requested':'Independent structural generalization remains unverified.'}}
                 elif h[-1]['tool_id']=='parser.report_feedback':
-                    observed=json.loads(next(a['observation']['material']['sample'] for a in h if a['tool_id']=='parser.probe'));native={'format':'ares.parser/1.0.0','id':'ignored','source':src,'version':'1.0.0','capture_schema':'1.0.0','codec':'json-object','max_bytes':4096,'discriminators':{'kind':observed['kind']},'captures':[{'name':k,'key':k,'required':True} for k in ('sensor','reading')]};decision={'action':'propose','tool_id':'parser.draft','args':{'slot':0},'rule':_script_rule(native,{'view':{'domain':'parser'}})}
+                    observed=json.loads(next(a['observation']['material']['sample'] for a in h if a['tool_id']=='parser.probe'));native={'format':'ares.parser/1.0.0','id':'ignored','source':src,'version':'1.0.0','capture_schema':'1.0.0','codec':'json-object','max_bytes':4096,'discriminators':{'kind':observed['kind']},'captures':[{'name':k,'key':k,'required':True} for k in ('sensor','reading','time','verb','actor','target')]};decision={'action':'propose','tool_id':'parser.draft','args':{'slot':0},'rule':_script_rule(native,{'view':{'domain':'parser'}})}
                 elif h[-1]['tool_id']=='parser.draft':decision={'action':'tool','tool_id':'parser.run','args':{'target':'draft','slot':0,'sample':0}}
                 else:self.assertEqual(h[-1]['tool_id'],'parser.run');self.assertEqual(h[-1]['observation']['data']['outcome'],'unique_match');decision={'action':'finish','slot':0}
                 response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
             c.request.side_effect=send;return c
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=factory),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=factory),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
             receipt=run_claim(f.root,f.store,claim,budget,authorize=True)
         self.assertEqual(len(posts),5);self.assertEqual(receipt['proof']['passed'],True);self.assertEqual(receipt['proof']['capture_semantics_verified'],False);self.assertEqual(q.status()['counts'],{'staged':1})
         self.assertEqual(PostgreSQLLexicalCandidates(q).get(claim['observation'])['receipt'],receipt)
@@ -85,7 +90,7 @@ class PublicationPostgres(unittest.TestCase):
         # Distinct later observations are actual native matches, but the parser
         # does not get to manufacture their semantic expectations. Repeated
         # content remains two occurrences yet only one distinct evidence value.
-        changed=canonical_json({'kind':'pg-live-wire','sensor':'independent-later-value','reading':99})
+        changed=canonical_json({'kind':'pg-live-wire','sensor':'independent-later-value','reading':99,'time':'2031-04-16T11:22:33Z','verb':'READ' if neutral else 'read','actor':'fixture-later-actor','target':'fixture-later-target'})
         f.send(changed,changed);self.assertEqual(scan_once(f.root,f.store)['processed'],2)
         stats=independent.status();self.assertEqual(stats['observed_unique_previews'],3);self.assertEqual(stats['observations_distinct_from_teaching_content'],2);self.assertEqual(stats['distinct_observed_content_within_deadline'],1);self.assertEqual(stats['independently_verified_semantics'],0);self.assertEqual(stats['reviewer_tasks_requested'],1);self.assertEqual(stats['reviewer_tasks_started'],0);self.assertFalse(stats['normalization_authority']);self.assertFalse(stats['taxonomy_authority'])
         self.assertEqual(q.status()['counts'],{'staged':1})
@@ -106,7 +111,7 @@ class PublicationPostgres(unittest.TestCase):
                 self.assertEqual(headers['Authorization'],'Bearer pg-fixture-key');self.assertNotIn(b'isolated-private-sample',body);self.assertNotIn(receipt['task_id'].encode(),body);self.assertNotIn(receipt['candidate_digest'].encode(),body);payload=load_json(body);self.assertIn('INDEPENDENT REVIEW',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];review_posts.append(v['task_id'])
                 if not h:self.assertNotIn(b'independent-later-value',body);decision={'action':'tool','tool_id':'parser.probe','args':{'sample':0}}
                 elif h[-1]['tool_id']=='parser.probe':
-                    sample=h[-1]['observation']['material']['sample'];self.assertEqual(sample.encode(),changed);observed=json.loads(sample);native={'format':'ares.parser/1.0.0','id':'ignored','source':src,'version':'1.0.0','capture_schema':'1.0.0','codec':'json-object','max_bytes':4096,'discriminators':{'kind':observed['kind']},'captures':[{'name':('device' if disagree and k=='sensor' else k),'key':k,'required':True} for k in ('sensor','reading')]};decision={'action':'propose','tool_id':'parser.draft','args':{'slot':0},'rule':_script_rule(native,{'view':{'domain':'parser'}})}
+                    sample=h[-1]['observation']['material']['sample'];self.assertEqual(sample.encode(),changed);observed=json.loads(sample);native={'format':'ares.parser/1.0.0','id':'ignored','source':src,'version':'1.0.0','capture_schema':'1.0.0','codec':'json-object','max_bytes':4096,'discriminators':{'kind':observed['kind']},'captures':[{'name':('device' if disagree and k=='sensor' else k),'key':k,'required':True} for k in ('sensor','reading','time','verb','actor','target')]};decision={'action':'propose','tool_id':'parser.draft','args':{'slot':0},'rule':_script_rule(native,{'view':{'domain':'parser'}})}
                 elif h[-1]['tool_id']=='parser.draft':decision={'action':'tool','tool_id':'parser.run','args':{'target':'draft','slot':0,'sample':0}}
                 else:self.assertEqual(h[-1]['tool_id'],'parser.run');decision={'action':'finish','slot':0}
                 response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
@@ -114,7 +119,7 @@ class PublicationPostgres(unittest.TestCase):
         from ares_core.stand_pg_live_compose import run as live_run
         from threading import Event
         def store_factory():return PostgreSQLStateStore(DSN,schema=f.schema)
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=reviewer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=reviewer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
             service=live_run(f.root,store_factory,budget,parallel=1,poll_seconds=1,stop=Event(),runtime=runtime_binary(),authorize=True,authorize_review=True,once=True)
         self.assertEqual(service['independent_reviews_this_run'],1,service);self.assertEqual(service['independent_review_uncertain_this_run'],0)
         review_result=run_review(f.root,f.store,receipt['task_id'],budget,review_policy_digest=apr['review_policy_digest'],authorize=True)
@@ -132,6 +137,11 @@ class PublicationPostgres(unittest.TestCase):
             _,_,gate,ep,ha,approval=current_route(f.root,f.store)
             dp={'format':DERIVED,**gate.identity,'domain':'normalization','parent_policy_digest':content_digest(ep),'parent_https_digest':approval,'expires_at_ms':expiry*1000,'supported_rule_formats':['ares.normalization/1.0.0']};body=canonical_json(dp);da=approve_domain(gate,body,digest_bytes(body),authorize=True)
             catalog={'fields':[{'name':'sensor_name','required':True,'allowed':[{'operation':'nonempty-string','unit':None,'mapping':{}}]}]}
+            if not incomplete:
+                for name,operation,mapping in [('event_time','utc-timestamp',{}),('action','enum',{'read':'read'}),('subject','nonempty-string',{}),('object','nonempty-string',{})]:catalog['fields'].append({'name':name,'required':True,'allowed':[{'operation':operation,'unit':None,'mapping':mapping}]})
+            if neutral:
+                from ares_core.provisional_catalog import neutral_normalization_catalog
+                catalog=neutral_normalization_catalog(allow_observed_action_enum_proposal=True)
             p={'format':DRAFT_POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,'parent_policy_digest':content_digest(ep),'parent_derived_approval_digest':da['approval_digest'],'expires_at_epoch':expiry,'catalog':catalog,'provisional_derived_draft_authorized':True};body=canonical_json(p);self.assertEqual(pending_drafts(f.root,f.store,limit=1),(None,[]));draft_approval=approve_draft(f.root,f.store,body,digest_bytes(body),authorize=True);self.assertEqual(pending_drafts(f.root,f.store,limit=1),(draft_approval['draft_policy_digest'],[receipt['task_id']]));norm_posts=[]
             def normalizer_peer(host,port,**kw):
                 c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
@@ -143,12 +153,19 @@ class PublicationPostgres(unittest.TestCase):
                     elif h[-1]['tool_id']=='normalization.inspect':
                         stage=h[-1]['observation']['material']['training'][0];self.assertEqual(stage['captures']['sensor']['value'],'independent-later-value');decision=tool('catalog')
                     elif h[-1]['tool_id']=='normalization.catalog':
-                        spec=h[-1]['observation']['material']['contracts']['fields'][0];choice=spec['allowed'][0];decision={'action':'propose','tool_id':'normalization.draft','args':{'slot':0},'rule':{'fields':[{'name':spec['name'],'capture':'sensor','operation':choice['operation'],'unit':choice['unit'],'required':spec['required'],'mapping':[]}]}}
+                        contracts=h[-1]['observation']['material']['contracts'];specs=contracts['fields'];mapping={'sensor_name':'sensor','event_time':'time','action':'verb','subject':'actor','object':'target'};fields=[]
+                        for spec in specs:
+                            if spec['name'] not in mapping:continue # no supported observation for optional fields
+                            choice=spec['allowed'][0]
+                            if neutral and spec['name']=='action':
+                                self.assertTrue(contracts['allow_observed_action_enum_proposal']);observed=next(x for x in h if x['tool_id']=='normalization.inspect')['observation']['material']['training'][0]['captures']['verb']['value'];self.assertEqual(observed,'READ');choice={'operation':'enum','unit':None,'mapping':{observed:'read'}}
+                            fields.append({'name':spec['name'],'capture':mapping[spec['name']],'operation':choice['operation'],'unit':choice['unit'],'required':spec['required'],'mapping':[{'key':k,'value':v} for k,v in choice['mapping'].items()]})
+                        decision={'action':'propose','tool_id':'normalization.draft','args':{'slot':0},'rule':{'fields':fields}}
                     elif h[-1]['tool_id']=='normalization.draft':decision=tool('preview',slot=0)
                     else:self.assertEqual(h[-1]['tool_id'],'normalization.preview');self.assertTrue(h[-1]['observation']['data']['training_fit']);decision={'action':'finish','slot':0}
                     response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
                 c.request.side_effect=send;return c
-            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=normalizer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=normalizer_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
                 service=live_run(f.root,store_factory,budget,parallel=1,poll_seconds=1,stop=Event(),runtime=runtime_binary(),authorize=True,authorize_norm_draft=True,once=True)
             self.assertEqual(service['normalization_drafts_this_run'],1,service);self.assertEqual(service['normalization_draft_uncertain_this_run'],0)
             draft=run_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=draft_approval['draft_policy_digest'],authorize=True)
@@ -156,6 +173,120 @@ class PublicationPostgres(unittest.TestCase):
             with q.session._native_occurrence_atomic() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],14);self.assertNotIn('independent-later-value',str(db.execute('SELECT * FROM p5_norm_draft_execution').fetchall()))
             self.assertEqual(run_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=draft_approval['draft_policy_digest'],authorize=True),draft)
+            if neutral:
+                from copy import deepcopy
+                from ares_core.postgres_provisional_normalization import _candidate,_execution
+                from ares_core.stand_live_lexical import _rows
+                from ares_core.f07_pilot import RustRuntime
+                from ares_core.provisional_catalog import neutral_normalization_catalog
+                with q.session._native_occurrence_atomic() as db:_,rule=_execution(db,q,receipt['task_id'])
+                self.assertEqual(next(x for x in rule['fields'] if x['name']=='action')['mapping'],{'READ':'read'});parser=PostgreSQLLexicalCandidates(q).get(claim['observation'])['rule'];stage=_rows(RustRuntime(runtime_binary(),isolated_environment=True),[parser],q.scope,q.source,[changed.decode()])[0]
+                self.assertEqual(_candidate(rule,parser,catalog,stage),rule)
+                with self.assertRaises((ValueError,StateError)):_candidate(rule,parser,neutral_normalization_catalog(),stage)
+                with self.assertRaises((ValueError,StateError)):_candidate(rule,parser,catalog,None)
+                for invalid in ({'UNOBSERVED':'read'},{'READ':'read','UNOBSERVED':'list'}):
+                    bad=deepcopy(rule);next(x for x in bad['fields'] if x['name']=='action')['mapping']=invalid
+                    with self.assertRaises((ValueError,StateError)):_candidate(bad,parser,catalog,stage)
+                bad=deepcopy(rule);next(x for x in bad['fields'] if x['name']=='subject').update(operation='enum',mapping={'fixture-later-actor':'read'})
+                with self.assertRaises((ValueError,StateError)):_candidate(bad,parser,catalog,stage)
+            # P7 is explicit owner preview, derived from actual PG draft receipts.
+            from ares_core.postgres_provisional_chain_cache import export_chain
+            from ares_core.runtime_pg_chain_cache import projection as chain_projection,CACHE as CHAIN_CACHE
+            from ares_core.postgres_control_binding import local_read
+            norm_cache=export_chain(f.root,f.store,authorize=True)
+            self.assertEqual(norm_cache['generation'],1)
+            self.assertEqual(norm_cache['chain_count'],1)
+            norm_only_bytes=(f.root/CHAIN_CACHE).read_bytes()
+            with mock.patch('ares_core.postgres_provisional_chain_cache.compile_normalization_preview',side_effect=AssertionError('unchanged cache recompiled')):
+                self.assertEqual(export_chain(f.root,f.store,authorize=True),norm_cache)
+            later=json.loads(changed);later['sensor']='p7-later-private-sensor';later['target']='p7-later-private-target'
+            f.send(canonical_json(later))
+            self.assertEqual(scan_once(f.root,f.store)['processed'],1)
+            with local_read(f.root,'runtime.db') as native_db:
+                pv=chain_projection(native_db,canonical_json(q.scope),q.source)
+                self.assertEqual(pv['hot_attempts_by_state'],{'provisional_normalized':1})
+                self.assertFalse(pv['normalization_authority'])
+            self.assertEqual(q.status()['counts'],{'staged':1})
+            from ares_core.postgres_provisional_taxonomy import _request as tax_request,approve_route as approve_tax_draft,run_draft as run_tax_draft,pending_drafts as pending_tax,POLICY as TAX_DRAFT_POLICY
+            with q.session._native_occurrence_atomic() as db:tax=tax_request(db,q,receipt['task_id'])
+            tx,tt=tax;self.assertEqual(tt['state'],'REQUESTED');self.assertEqual(tt['kind'],'taxonomy.provisional-draft');self.assertFalse(tx['semantic_ground_truth_verified'])
+            _,_,gate,ep,ha,approval=current_route(f.root,f.store);dp={'format':DERIVED,**gate.identity,'domain':'taxonomy','parent_policy_digest':content_digest(ep),'parent_https_digest':approval,'expires_at_ms':expiry*1000,'supported_rule_formats':['ares.taxonomy/1.0.0']};body=canonical_json(dp);ta=approve_domain(gate,body,digest_bytes(body),authorize=True)
+            # This is an independently authored synthetic class/module reference
+            # when complete, or explicit unapproved proposal authority otherwise.
+            spec={'class_id':'draft.document.activity' if (incomplete or neutral) else 'document.read','class_version':'1.0.0','condition':{'field':'action','equals':'read'},'core':{'event_time':'event_time','action':'action','subject':'subject','object':'object'},'module':{'id':'document','version':'1.0.0','fields':[{'name':'object_id' if neutral else 'sensor','field':'object' if neutral else 'sensor_name','type':'string','unit':None,'required':True}]}}
+            cat={'classes':[] if (incomplete or neutral) else [spec],'allow_unapproved_proposals':incomplete or neutral};p={'format':TAX_DRAFT_POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,'parent_policy_digest':content_digest(ep),'parent_derived_approval_digest':ta['approval_digest'],'expires_at_epoch':expiry,'catalog':cat,'provisional_derived_draft_authorized':True};body=canonical_json(p);tax_approval=approve_tax_draft(f.root,f.store,body,digest_bytes(body),authorize=True);self.assertEqual(pending_tax(f.root,f.store,limit=1),(tax_approval['draft_policy_digest'],[receipt['task_id']]));tax_posts=[]
+            def taxonomy_peer(host,port,**kw):
+                c=mock.Mock();c.sock=mock.Mock();c.sock.fileno.return_value=1;response=mock.Mock();response.status=200;response.length=0;response.getheader.side_effect=lambda n,default=None:{'content-type':'text/event-stream; charset=utf-8'}.get(n.lower(),default);c.getresponse.return_value=response
+                def send(method,path,body,headers):
+                    self.assertEqual(headers['Authorization'],'Bearer pg-fixture-key');self.assertNotIn(raw.encode(),body);self.assertNotIn(changed,body);self.assertNotIn(b'isolated-private-sample',body);payload=load_json(body);self.assertIn('PROVISIONAL TAXONOMY DRAFT ONLY',payload['messages'][0]['content']);v=load_json(payload['messages'][1]['content']);h=v['history'];tax_posts.append(v['task_id']);self.assertNotIn('taxonomy.stage',{t['name'] for t in v['tools']});self.assertNotIn('taxonomy.test',{t['name'] for t in v['tools']})
+                    def tool(n,**args):return {'action':'tool','tool_id':'taxonomy.'+n,'args':args}
+                    if not h:decision=tool('inspect')
+                    elif h[-1]['tool_id']=='taxonomy.inspect':
+                        stage=h[-1]['observation']['material']['training'][0];self.assertEqual(stage['values']['object' if neutral else 'sensor_name']['value'],'fixture-later-target' if neutral else 'independent-later-value');decision=tool('catalog')
+                    elif h[-1]['tool_id']=='taxonomy.catalog':
+                        owner=h[-1]['observation']['material']['contracts'];rule=spec if owner['allow_unapproved_proposals'] else owner['classes'][0];decision={'action':'propose','tool_id':'taxonomy.draft','args':{'slot':0},'rule':rule}
+                    elif h[-1]['tool_id']=='taxonomy.draft':decision=tool('preview',slot=0)
+                    else:self.assertEqual(h[-1]['tool_id'],'taxonomy.preview');self.assertEqual(h[-1]['observation']['data']['training_fit'],not incomplete);self.assertEqual(h[-1]['observation']['material']['native_preview_executed'],not incomplete);decision={'action':'finish','slot':0}
+                    response.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
+                c.request.side_effect=send;return c
+            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=taxonomy_peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
+                service=live_run(f.root,store_factory,budget,parallel=1,poll_seconds=1,stop=Event(),runtime=runtime_binary(),authorize=True,authorize_tax_draft=True,authorize_chain_preview=True,once=True)
+            self.assertEqual(service['taxonomy_drafts_this_run'],0 if incomplete else 1);self.assertEqual(service['taxonomy_proposed_unverified_this_run'],1 if incomplete else 0);self.assertEqual(service['taxonomy_draft_uncertain_this_run'],0);self.assertEqual(service['chain_export_failures_this_run'],0)
+            td=run_tax_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=tax_approval['draft_policy_digest'],authorize=True)
+            self.assertEqual(td['state'],'proposed_unverified' if incomplete else 'drafted',td);self.assertEqual(td['proof']['native_parity'],not incomplete);self.assertFalse(td['proof']['class_module_semantics_approved']);self.assertEqual(td['proof']['matches_owner_catalog'],not (incomplete or neutral));self.assertFalse(td['semantic_ground_truth_verified']);self.assertFalse(td['publication_authority']);self.assertEqual(tax_posts,[tt['task_id']]*5);self.assertEqual(td['trace']['possible_handoffs'],5);self.assertEqual(pending_tax(f.root,f.store,limit=1),(tax_approval['draft_policy_digest'],[]));self.assertEqual(q.session.get_task(tt['task_id'])['state'],'SUCCEEDED');self.assertEqual(run_tax_draft(f.root,f.store,receipt['task_id'],budget,draft_policy_digest=tax_approval['draft_policy_digest'],authorize=True),td)
+            with q.session._native_occurrence_atomic() as db:self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],19);self.assertNotIn('independent-later-value',str(db.execute('SELECT * FROM p6_tax_draft_execution').fetchall()))
+            cache=export_chain(f.root,f.store,authorize=True)
+            self.assertEqual(cache['generation'],1 if incomplete else 2)
+            self.assertEqual(cache['chain_count'],1)
+            # Same generation after a new PG session, no compiler or model.
+            with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:
+                with mock.patch('ares_core.postgres_provisional_chain_cache.compile_normalization_preview',side_effect=AssertionError('unchanged cache recompiled')),mock.patch('ares_core.postgres_provisional_chain_cache.compile_taxonomy_preview',side_effect=AssertionError('unchanged taxonomy recompiled')):
+                    self.assertEqual(export_chain(f.root,reopened,authorize=True),cache)
+            wire=load_json((f.root/CHAIN_CACHE).read_bytes())
+            self.assertEqual(wire['body']['entries'][0]['taxonomy'] is None,incomplete)
+            self.assertNotIn('p7-later-private-target',str(wire))
+            # Each send re-attaches actual native F07, including after PG session reopen.
+            later['sensor']='p7-final-private-sensor';later['target']='p7-final-private-target'
+            f.send(canonical_json(later));f.send(canonical_json(later))
+            self.assertEqual(scan_once(f.root,f.store)['processed'],2)
+            with local_read(f.root,'runtime.db') as native_db:
+                pv=chain_projection(native_db,canonical_json(q.scope),q.source)
+                self.assertEqual(pv['hot_attempts_by_state'],{'provisional_normalized':3} if incomplete else {'provisional_normalized':1,'provisional_classified':2})
+                self.assertFalse(pv['taxonomy_authority']);self.assertFalse(pv['semantic_ground_truth_verified'])
+                rows=native_db.execute('SELECT p.body,o.outcome FROM pg_chain_preview_attempt p JOIN obs o ON o.id=p.observation').fetchall()
+                self.assertEqual(len(rows),3)
+                self.assertEqual(native_db.execute('SELECT count(*) FROM pg_chain_cache_artifact').fetchone()[0],1)
+                for row in rows:
+                    self.assertEqual(row['outcome'],'unknown_format') # official bundle never promoted
+                    self.assertNotIn('p7-',str(row['body']))
+                    attempt=load_json(row['body']);self.assertIsNotNone(attempt['normalization_stage_digest'])
+                    if attempt['state']=='provisional_classified':self.assertIsNotNone(attempt['taxonomy_stage_digest'])
+            if neutral:
+                # A new observed lexical value outside the singleton enum
+                # is never guessed or classified, despite parser recognition.
+                later['verb']='UNOBSERVED';f.send(canonical_json(later))
+                self.assertEqual(scan_once(f.root,f.store)['processed'],1)
+                with local_read(f.root,'runtime.db') as native_db:
+                    pv=chain_projection(native_db,canonical_json(q.scope),q.source)
+                    self.assertEqual(pv['hot_attempts_by_state']['provisional_taxonomy_error'],1)
+                # Replayed older cache is disabled for new inputs; official
+                # baseline/lexical intake keeps working. PG exact re-export
+                # restores the current immutable artifact without compiling.
+                (f.root/CHAIN_CACHE).write_bytes(norm_only_bytes)
+                later['verb']='READ';f.send(canonical_json(later))
+                self.assertEqual(scan_once(f.root,f.store)['processed'],1)
+                with local_read(f.root,'runtime.db') as native_db:
+                    self.assertIsNone(chain_projection(native_db,canonical_json(q.scope),q.source))
+                    self.assertEqual(native_db.execute('SELECT count(*) FROM pg_chain_preview_attempt').fetchone()[0],4)
+                with mock.patch('ares_core.postgres_provisional_chain_cache.compile_normalization_preview',side_effect=AssertionError('recovery recompiled')):
+                    self.assertEqual(export_chain(f.root,f.store,authorize=True),cache)
+                f.send(canonical_json(later));self.assertEqual(scan_once(f.root,f.store)['processed'],1)
+                with local_read(f.root,'runtime.db') as native_db:
+                    self.assertEqual(chain_projection(native_db,canonical_json(q.scope),q.source)['hot_attempts_by_state']['provisional_classified'],3)
+            self.assertEqual(q.status()['counts'],{'staged':1})
+            with q.session._native_occurrence_atomic() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],19)
+                self.assertNotIn('p7-final-private-target',str(db.execute('SELECT body FROM p7_chain_cache').fetchall()))
         stats=independent.status();self.assertEqual(stats['reviewer_tasks_started'],1);self.assertEqual(stats['reviewer_model_verdicts'],{'disagree' if disagree else 'agree':1});self.assertEqual(stats['independently_verified_semantics'],0)
         with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:
             _,_,q2=verify_binding(f.root,reopened)

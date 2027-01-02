@@ -5,6 +5,7 @@ mod evaluate_stream;
 mod normalization_primitives;
 mod normalization_chain;
 mod normalization_preview;
+mod taxonomy_preview;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
 use regex::Regex;
 use serde::{
@@ -1394,6 +1395,11 @@ fn run() -> Res<V> {
     validate_normalization_catalog()?;
     let args: Vec<_> = std::env::args().collect();
     check((3..=4).contains(&args.len()), "cli.usage")?;
+    if args[1]=="taxonomy-preview" {
+        let artifact=file(&args[2])?;
+        let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};
+        return taxonomy_preview::evaluate(artifact,rows);
+    }
     if args[1]=="normalize-preview" {
         let artifact=file(&args[2])?;
         let rows=if args.len()==4 {file(&args[3])?} else {read(io::stdin().lock())?};

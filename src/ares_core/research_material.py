@@ -20,7 +20,7 @@ from .contracts import canonical_json, content_digest, load_json, validate_contr
 from .engine_types import EngineError, checked_ref, require
 from .control_capacity import MAX_TASK_MODEL_CALLS
 from .live_raw_contract import CATEGORY as LIVE_RAW_CATEGORY,check_source
-from .live_derived_contract import CATEGORY as LIVE_DERIVED_CATEGORY,PROVISIONAL_CATEGORY,category as derived_category,check_source as check_derived_source
+from .live_derived_contract import CATEGORY as LIVE_DERIVED_CATEGORY,PROVISIONAL_CATEGORY,PROVISIONAL_TAXONOMY_CATEGORY,category as derived_category,check_source as check_derived_source
 
 CATEGORY = "synthetic"
 OWNERS = frozenset({"parser", "normalization", "taxonomy"})
@@ -126,7 +126,7 @@ class ResearchMaterial:
         return self._authorize(task_ref,route_policy_ref,domain,None,available_until)
 
     def authorize_derived_task(self,task_ref,route_policy_ref,domain,*,derived_source,authorize,available_until):
-        require(authorize is True and self.category in (LIVE_DERIVED_CATEGORY,PROVISIONAL_CATEGORY) and check_derived_source(derived_source)==self.derived_source and domain==self.derived_source["domain"] and type(available_until) is str,"policy.denied")
+        require(authorize is True and self.category in (LIVE_DERIVED_CATEGORY,PROVISIONAL_CATEGORY,PROVISIONAL_TAXONOMY_CATEGORY) and check_derived_source(derived_source)==self.derived_source and domain==self.derived_source["domain"] and type(available_until) is str,"policy.denied")
         until=timestamp(datetime.fromtimestamp(self.derived_source["expires_at_ms"]/1000,timezone.utc))
         require(available_until<=until,"policy.denied")
         return self._authorize(task_ref,route_policy_ref,domain,None,available_until)

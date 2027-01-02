@@ -113,7 +113,12 @@ def main():
             argv+=['-f',str(root/'pg-live-worker.yaml'),'--profile','operator','--profile','pg-control','--profile','pg-live',
                    'run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','pg-live-admin',
                    '/opt/ares/tests/stand_pg_installed_fixture.py',action,'--deadline','300']
-            raw=execute(argv,env=local,timeout=240)
+            try:raw=execute(argv,env=local,timeout=240)
+            except (RuntimeError,subprocess.TimeoutExpired) as exc:
+                # `execute` already emits only bounded safe reason tokens.
+                # Keep the fixed helper action when no child diagnostic exists.
+                reason=str(exc) if isinstance(exc,RuntimeError) and str(exc).startswith('pg_installed_ci.command_failed:') else 'pg_installed_ci.command_timeout'
+                raise RuntimeError('pg_installed_ci.helper_'+action+':'+reason) from None
             need(MARKER.encode() not in raw and FAKE_KEY not in raw,'fixture_output_exposure')
             return last_json(raw)
         def wait(predicate,reason,timeout=150,max_accepted=None):

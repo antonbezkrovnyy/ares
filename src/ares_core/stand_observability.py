@@ -263,6 +263,30 @@ def _bundle(db,key,source,binary):
         "frozen_suite_record_present":suite},"readiness":"frozen_suite_record_missing" if not suite else
         "local_metadata_consistent" if binary=="matches_config" else binary}
 
+_PARSER_PREVIEW_STATES=("pending","baseline_mismatch","not_retained","unique_match","unknown_format","ambiguous_parser","parser_error","preview_failed","not_evaluated")
+_CHAIN_PREVIEW_STATES=("pending","baseline_mismatch","not_retained","parser_nonmatch","no_chain_for_parser","provisional_normalization_error","provisional_normalized","provisional_taxonomy_error","provisional_classified","preview_failed","not_evaluated")
+
+def _closed_runtime_preview(p,*,chain=False):
+    """Project only fixed metadata even if a future cache returns extra data."""
+    if p is None or p.get("configured") is not True:
+        return {"configured":False,"reason":"not_provisioned"}
+    def need(ok):
+        if not ok:raise ObservationError("observe.preview_metadata_invalid")
+    def count(n):return type(n) is int and 0<=n<=2**53-1
+    def digest(v):return type(v) is str and _HEX.fullmatch(v) is not None
+    states=p["hot_attempts_by_state"];allowed=_CHAIN_PREVIEW_STATES if chain else _PARSER_PREVIEW_STATES
+    need(type(states) is dict and all(k in allowed and count(v) for k,v in states.items()))
+    if chain:
+        need(p["provisional"] is True and p["normalization_authority"] is False and p["taxonomy_authority"] is False and
+             p["semantic_ground_truth_verified"] is False and digest(p["cache_digest"]) and digest(p["parser_overlay_id"]) and
+             count(p["generation"]) and count(p["chain_count"]))
+        keys=("configured","provisional","normalization_authority","taxonomy_authority","semantic_ground_truth_verified",
+              "cache_digest","generation","parser_overlay_id","chain_count","hot_attempts_by_state")
+    else:
+        need(p["parser_only"] is True and p["normalization_authority"] is False and type(p["provisional"]) is bool and digest(p["overlay_id"]))
+        keys=("configured","parser_only","normalization_authority","provisional","overlay_id","hot_attempts_by_state")
+    return {k:p[k] for k in keys}
+
 def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_identity=None):
     from .runtime_stand import _private_dir,_lock,_read_json,_decode_config,_binary_digest,CONFIG,discover_runtime,StandError
     root=_private_dir(Path(root));fd=_lock(root,writable=False)
@@ -299,6 +323,21 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
                     result["dashboard_details"]={"recent_observations":_runtime_rows(runtime,sb,source,at,details_limit),
                         "recent_noncomplete":_runtime_rows(runtime,sb,source,at,details_limit,failures=True),
                         "active_versions":_versions(bundles,key,source,b,details_limit)}
+                    # Local Rust preview receipts are distinct from PG rule
+                    # publication and from complete runtime event authority.
+                    d=result["dashboard_details"]
+                    try:
+                        from .runtime_parser_overlay import projection as parser_projection
+                        preview=parser_projection(runtime,sb,source)
+                        d["parser_preview"]=_closed_runtime_preview(preview)
+                    except (ImportError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                        d["parser_preview"]={"configured":False,"reason":"parser_preview_metadata_unavailable"}
+                    try:
+                        from .runtime_pg_chain_cache import projection as chain_projection
+                        preview=chain_projection(runtime,sb,source)
+                        d["pg_chain_preview"]=_closed_runtime_preview(preview,chain=True)
+                    except (ImportError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                        d["pg_chain_preview"]={"configured":False,"reason":"provisional_chain_preview_metadata_unavailable"}
                 canonical_json(result);return result
         with ExitStack() as stack:
             runtime=stack.enter_context(_readonly(root,"runtime.db"));state=stack.enter_context(_readonly(root,"state.db"))

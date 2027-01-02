@@ -271,6 +271,18 @@ class DashboardTests(unittest.TestCase):
         finally:lock.chmod(0o600)
         self.assertEqual(hashes(self.root),self.before)
 
+    def test_provisional_chain_preview_metadata_never_reflects_values(self):
+        from ares_core.stand_observability import _closed_runtime_preview,ObservationError
+        data={"configured":True,"provisional":True,"normalization_authority":False,"taxonomy_authority":False,
+              "semantic_ground_truth_verified":False,"cache_digest":"a"*64,"generation":1,"parser_overlay_id":"b"*64,
+              "chain_count":1,"hot_attempts_by_state":{"provisional_normalized":2,"provisional_classified":1},
+              "private_values":"PRIVATE_CAPTURE_MUST_NOT_LEAK"}
+        out=_closed_runtime_preview(data,chain=True)
+        self.assertEqual(out["hot_attempts_by_state"],data["hot_attempts_by_state"])
+        self.assertNotIn("PRIVATE_CAPTURE",json.dumps(out))
+        with self.assertRaises(ObservationError):_closed_runtime_preview({**data,"semantic_ground_truth_verified":True},chain=True)
+        with self.assertRaises(ObservationError):_closed_runtime_preview({**data,"hot_attempts_by_state":{"complete":1}},chain=True)
+
     def test_owner_results_actual_http_k01_and_transport_safe_and_busy(self):
         from ares_core.stand_research import StandResearch
         from ares_core.knowledge_pilot import _parser_controls,_parser_suite,_publish_parser
@@ -315,7 +327,7 @@ class DashboardTests(unittest.TestCase):
             marker=self.root/"postgres-control.json";marker.write_text("{}");marker.chmod(0o600)
             try:
                 st,_,raw=request(port,"/api/results",token);self.assertEqual(st,503)
-                self.assertEqual(json.loads(raw)["reason"],"pg_results_identity_changed")
+                self.assertEqual(json.loads(raw)["reason"],"pg_results_binding_unavailable")
                 st,_,raw=request(port,"/api/snapshot",token);self.assertEqual(st,200)
                 only=json.loads(raw)["snapshot"]
                 self.assertEqual(only["runtime"]["accepted_observations"],2)

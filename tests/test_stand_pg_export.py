@@ -3,6 +3,7 @@ import io,os,stat,unittest,contextlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
+from private_pg_dns import private_pg_dns
 from uuid import uuid4
 from ares_core.contracts import canonical_json,content_digest,digest_bytes,load_json
 from ares_core.f07_pilot import runtime_binary
@@ -30,7 +31,7 @@ class PGExportTests(unittest.TestCase):
         provision(f.root,f.store,b'pg-fixture-key',timeout=5,expires_at_epoch=f.f.policy['expires_at_epoch'],max_provider_handoffs=16,authorize=True)
         _,_,q=verify_binding(f.root,f.store);claim=q.claim(uid(),lease_seconds=55,authorize=True);posts=[];helper=peer_fixture.PGLiveHTTPSTests('test_actual_parser_stages_without_sqlite_control_or_raw_persistence')
         budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':55}
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=helper.peer(raw,'qwen4-unlim-xl',q.source,posts,max_output=2048)),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=helper.peer(raw,'qwen4-unlim-xl',q.source,posts,max_output=2048)),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
             candidate=run_claim(f.root,f.store,claim,budget,authorize=True)
         self.assertEqual(len(posts),5);publisher=PostgreSQLProvisionalPublisher(q);published=publisher.publish(f.root,f.store,claim['observation'],uid(),runtime=runtime_binary(),authorize=True);self.assertEqual(published['state'],'provisional_published');publisher.export(f.root,authorize=True)
         # Independent synthetic K01 release fixture. Generic body/evidence can

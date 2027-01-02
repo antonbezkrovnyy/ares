@@ -56,7 +56,20 @@ def _approve_neutral_norm(root,store,expires,*,authorize):
     require(row is not None,'norm_draft_derived_approval')
     doc={'format':POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,
          'parent_policy_digest':content_digest(p),'parent_derived_approval_digest':row[0],
-         'expires_at_epoch':expires,'catalog':neutral_normalization_catalog(),'provisional_derived_draft_authorized':True}
+         'expires_at_epoch':expires,'catalog':neutral_normalization_catalog(allow_observed_action_enum_proposal=True),'provisional_derived_draft_authorized':True}
+    body=canonical_json(doc);return approve_route(root,store,body,digest_bytes(body),authorize=authorize)
+
+def _approve_neutral_tax(root,store,expires,*,authorize):
+    from .postgres_provisional_taxonomy import approve_route,POLICY
+    from .provisional_catalog import neutral_taxonomy_catalog
+    from .contracts import digest_bytes
+    _,q,gate,p,_,_=current_route(root,store)
+    with q.session._native_occurrence_atomic() as db:
+        row=db.execute('SELECT digest FROM provider_downstream_https_approval WHERE scope=%s AND source=%s AND operator_id=%s AND domain=%s',(*gate.key,'taxonomy')).fetchone()
+    require(row is not None,'tax_draft_derived_approval')
+    doc={'format':POLICY,'scope':q.scope,'stream':q.stream,'source':q.source,'operator_id':q.operator,
+         'parent_policy_digest':content_digest(p),'parent_derived_approval_digest':row[0],
+         'expires_at_epoch':expires,'catalog':neutral_taxonomy_catalog(),'provisional_derived_draft_authorized':True}
     body=canonical_json(doc);return approve_route(root,store,body,digest_bytes(body),authorize=authorize)
 
 def _close_claim(root,store,claim):
@@ -86,8 +99,8 @@ def _publish(root,store,q,runtime):
             continue
     return count
 
-def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,authorize,authorize_publication=False,once=False,semantic_factory=None,search_factory=None,index_tick=None,authorize_review=False,authorize_norm_draft=False):
-    require(authorize is True and type(authorize_publication) is bool and type(authorize_review) is bool and type(authorize_norm_draft) is bool and type(once) is bool and type(parallel) is int and 1<=parallel<=CONFIRMED_CHAT_PLAN.max_concurrent and type(poll_seconds) is int and 1<=poll_seconds<=60,'provider_approval')
+def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,authorize,authorize_publication=False,once=False,semantic_factory=None,search_factory=None,index_tick=None,authorize_review=False,authorize_norm_draft=False,authorize_tax_draft=False,authorize_chain_preview=False):
+    require(authorize is True and type(authorize_publication) is bool and type(authorize_review) is bool and type(authorize_norm_draft) is bool and type(authorize_tax_draft) is bool and type(authorize_chain_preview) is bool and type(once) is bool and type(parallel) is int and 1<=parallel<=CONFIRMED_CHAT_PLAN.max_concurrent and type(poll_seconds) is int and 1<=poll_seconds<=60,'provider_approval')
     b=budget_check(budget,scripted=False);root=Path(root);fd=_lock(root)
     try:
         with store_factory() as store,ThreadPoolExecutor(max_workers=parallel) as pool,ThreadPoolExecutor(max_workers=1) as index_pool:
@@ -112,7 +125,7 @@ def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,auth
                         _close_claim(root,private,claim);return None
                     except Exception:
                         _close_claim(root,private,claim);return None
-            staged=review=published=blocked=reused=index_failures=reviewed=review_uncertain=norm_drafted=norm_uncertain=0
+            staged=review=published=blocked=reused=index_failures=reviewed=review_uncertain=norm_drafted=norm_uncertain=tax_drafted=tax_proposed=tax_uncertain=chain_export_failures=0
             def reviewer(proposer,digest):
                 from .postgres_independent_review import run_review
                 with store_factory() as private:
@@ -123,10 +136,15 @@ def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,auth
                 with store_factory() as private:
                     try:return run_draft(root,private,proposer,b,draft_policy_digest=digest,runtime=runtime,authorize=True)
                     except Exception:return None
+            def draft_taxonomy(proposer,digest):
+                from .postgres_provisional_taxonomy import run_draft
+                with store_factory() as private:
+                    try:return run_draft(root,private,proposer,b,draft_policy_digest=digest,runtime=runtime,authorize=True)
+                    except Exception:return None
             index_future=None;index_cursor=None
             def background_index(cursor):
                 with store_factory() as private:return index_tick(root,private,stop,completed_through=cursor)
-            print(canonical_json({'event':'ready','provider_authority':'postgresql','parallel':parallel,'publication_authorized':authorize_publication,'independent_review_authorized':authorize_review,'provisional_normalization_draft_authorized':authorize_norm_draft,'semantic_tool_requested':semantic_factory is not None,'public_search_requested':search_factory is not None}).decode(),flush=True)
+            print(canonical_json({'event':'ready','provider_authority':'postgresql','parallel':parallel,'publication_authorized':authorize_publication,'independent_review_authorized':authorize_review,'provisional_normalization_draft_authorized':authorize_norm_draft,'provisional_taxonomy_draft_authorized':authorize_tax_draft,'provisional_chain_preview_authorized':authorize_chain_preview,'semantic_tool_requested':semantic_factory is not None,'public_search_requested':search_factory is not None}).decode(),flush=True)
             last=time.monotonic()
             while not stop.is_set():
                 # Explicit same-route revalidation before every batch. No claim
@@ -172,14 +190,26 @@ def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,auth
                         result=future.result()
                         if result is not None and result['state']=='drafted':norm_drafted+=1
                         else:norm_uncertain+=1
+                if authorize_tax_draft and not stop.is_set():
+                    from .postgres_provisional_taxonomy import pending_drafts
+                    digest,items=pending_drafts(root,store,limit=parallel)
+                    for future in [pool.submit(draft_taxonomy,proposer,digest) for proposer in items if not stop.is_set()]:
+                        result=future.result()
+                        if result is not None and result['state']=='drafted':tax_drafted+=1
+                        elif result is not None and result['state']=='proposed_unverified':tax_proposed+=1
+                        else:tax_uncertain+=1
+                if authorize_chain_preview:
+                    from .postgres_provisional_chain_cache import export_chain
+                    try:export_chain(root,store,authorize=True)
+                    except Exception:chain_export_failures+=1
                 if time.monotonic()-last>=30:
-                    print(canonical_json({'event':'heartbeat','staged':staged,'reused_lexical':reused,'needs_review':review,'blocked':blocked,'publication_receipts':published,'independent_reviews':reviewed,'independent_review_uncertain':review_uncertain,'normalization_drafts':norm_drafted,'normalization_draft_uncertain':norm_uncertain,'index_failures':index_failures}).decode(),flush=True);last=time.monotonic()
+                    print(canonical_json({'event':'heartbeat','staged':staged,'reused_lexical':reused,'needs_review':review,'blocked':blocked,'publication_receipts':published,'independent_reviews':reviewed,'independent_review_uncertain':review_uncertain,'normalization_drafts':norm_drafted,'normalization_draft_uncertain':norm_uncertain,'taxonomy_drafts':tax_drafted,'taxonomy_proposed_unverified':tax_proposed,'taxonomy_draft_uncertain':tax_uncertain,'chain_export_failures':chain_export_failures,'index_failures':index_failures}).decode(),flush=True);last=time.monotonic()
                 if once:break
                 stop.wait(poll_seconds)
             if index_future is not None:
                 try:index_future.result()
                 except Exception:index_failures+=1
-            return {'staged_this_run':staged,'reused_lexical_this_run':reused,'needs_review_this_run':review,'blocked_before_attempt_this_run':blocked,'publication_receipts_this_run':published,'independent_reviews_this_run':reviewed,'independent_review_uncertain_this_run':review_uncertain,'normalization_drafts_this_run':norm_drafted,'normalization_draft_uncertain_this_run':norm_uncertain,'provider_authority':'postgresql','index_failures_this_run':index_failures,'runtime_applied':None}
+            return {'staged_this_run':staged,'reused_lexical_this_run':reused,'needs_review_this_run':review,'blocked_before_attempt_this_run':blocked,'publication_receipts_this_run':published,'independent_reviews_this_run':reviewed,'independent_review_uncertain_this_run':review_uncertain,'normalization_drafts_this_run':norm_drafted,'normalization_draft_uncertain_this_run':norm_uncertain,'taxonomy_drafts_this_run':tax_drafted,'taxonomy_proposed_unverified_this_run':tax_proposed,'taxonomy_draft_uncertain_this_run':tax_uncertain,'chain_export_failures_this_run':chain_export_failures,'provider_authority':'postgresql','index_failures_this_run':index_failures,'runtime_applied':None}
     finally:os.close(fd)
 
 def main(argv=None):
@@ -190,7 +220,10 @@ def main(argv=None):
     p=sub.add_parser('approve-derived');p.add_argument('--domain',choices=('normalization','taxonomy'),required=True);p.add_argument('--expires-at-epoch',type=int,required=True);p.add_argument('--approve-derived-egress',action='store_true',required=True)
     p=sub.add_parser('run');p.add_argument('--approve-live-neuraldeep',action='store_true',required=True);p.add_argument('--approve-provisional-publication',action='store_true');p.add_argument('--once',action='store_true')
     for k in ('deadline','model-calls','tool-calls','parallel','poll-seconds'):p.add_argument('--'+k,type=int,required=True)
-    p.add_argument('--enable-live-embedding',action='store_true');p.add_argument('--enable-public-search',action='store_true');p.add_argument('--approve-independent-review',action='store_true');p.add_argument('--approve-provisional-normalization-draft',action='store_true')
+    p.add_argument('--enable-live-embedding',action='store_true');p.add_argument('--enable-public-search',action='store_true');p.add_argument('--approve-independent-review',action='store_true');p.add_argument('--approve-provisional-normalization-draft',action='store_true');p.add_argument('--approve-provisional-taxonomy-draft',action='store_true');p.add_argument('--approve-provisional-chain-preview',action='store_true')
+    p=sub.add_parser('approve-neutral-provisional-taxonomy-draft-route');p.add_argument('--expires-at-epoch',type=int,required=True);p.add_argument('--approve-provisional-derived-draft',action='store_true',required=True)
+    p=sub.add_parser('approve-provisional-taxonomy-draft-route');p.add_argument('--sha256',required=True);p.add_argument('--approve-provisional-derived-draft',action='store_true',required=True)
+    p=sub.add_parser('revoke-provisional-taxonomy-draft-route');p.add_argument('--approve',action='store_true',required=True)
     p=sub.add_parser('approve-neutral-provisional-normalization-draft-route');p.add_argument('--expires-at-epoch',type=int,required=True);p.add_argument('--approve-provisional-derived-draft',action='store_true',required=True)
     p=sub.add_parser('approve-provisional-normalization-draft-route');p.add_argument('--sha256',required=True);p.add_argument('--approve-provisional-derived-draft',action='store_true',required=True)
     p=sub.add_parser('revoke-provisional-normalization-draft-route');p.add_argument('--approve',action='store_true',required=True)
@@ -219,11 +252,18 @@ def main(argv=None):
             if a.enable_public_search:
                 from .postgres_live_search import for_claim as search_factory,status as search_status
                 with factory() as store:require(search_status(a.root,store)['enabled'],'search_policy_inactive')
-            result=run(a.root,factory,b,semantic_factory=semantic_factory,search_factory=search_factory,index_tick=index_tick,parallel=a.parallel,poll_seconds=a.poll_seconds,stop=stop,runtime=a.runtime,authorize=a.approve_live_neuraldeep,authorize_publication=a.approve_provisional_publication,once=a.once,authorize_review=a.approve_independent_review,authorize_norm_draft=a.approve_provisional_normalization_draft)
+            result=run(a.root,factory,b,semantic_factory=semantic_factory,search_factory=search_factory,index_tick=index_tick,parallel=a.parallel,poll_seconds=a.poll_seconds,stop=stop,runtime=a.runtime,authorize=a.approve_live_neuraldeep,authorize_publication=a.approve_provisional_publication,once=a.once,authorize_review=a.approve_independent_review,authorize_norm_draft=a.approve_provisional_normalization_draft,authorize_tax_draft=a.approve_provisional_taxonomy_draft,authorize_chain_preview=a.approve_provisional_chain_preview)
         else:
             with factory() as store:
                 if a.command=='provision':result=provision(a.root,store,sys.stdin.buffer.read(4097),timeout=a.timeout,expires_at_epoch=a.expires_at_epoch,max_provider_handoffs=a.max_provider_handoffs,authorize=a.approve_live_neuraldeep)
                 elif a.command=='approve-derived':result=_approve_derived(a.root,store,a.domain,a.expires_at_epoch,authorize=a.approve_derived_egress)
+                elif a.command=='approve-neutral-provisional-taxonomy-draft-route':result=_approve_neutral_tax(a.root,store,a.expires_at_epoch,authorize=a.approve_provisional_derived_draft)
+                elif a.command=='approve-provisional-taxonomy-draft-route':
+                    from .postgres_provisional_taxonomy import approve_route
+                    result=approve_route(a.root,store,sys.stdin.buffer.read(65537),a.sha256,authorize=a.approve_provisional_derived_draft)
+                elif a.command=='revoke-provisional-taxonomy-draft-route':
+                    from .postgres_provisional_taxonomy import revoke_route
+                    result=revoke_route(a.root,store,authorize=a.approve)
                 elif a.command=='approve-neutral-provisional-normalization-draft-route':result=_approve_neutral_norm(a.root,store,a.expires_at_epoch,authorize=a.approve_provisional_derived_draft)
                 elif a.command=='approve-provisional-normalization-draft-route':
                     from .postgres_provisional_normalization import approve_route

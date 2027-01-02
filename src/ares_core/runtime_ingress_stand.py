@@ -72,6 +72,8 @@ class RuntimeIngressStand:
             if os.path.lexists(self.root/'postgres-control.json'):
                 from .runtime_pg_overlay_cache import sync
                 sync(self)
+                from .runtime_pg_chain_cache import sync as sync_chain
+                sync_chain(self)
             self.ingress_identity=(canonical_json(self.scope),self.source,self.operator_id,self.policy,self.runtime_sha256,self.stream_id,self.config_digest,self.file_tokens)
         except BaseException as e:
             self.close()

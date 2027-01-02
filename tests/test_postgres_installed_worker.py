@@ -1,6 +1,7 @@
 """Local actual PG+Rust helper validation, no Docker/Vector claim."""
 import json,unittest,threading
 from unittest import mock
+from private_pg_dns import private_pg_dns
 from ares_core.contracts import canonical_json,content_digest
 from ares_core.postgres import PostgreSQLStateStore
 from ares_core.postgres_control_binding import configure,verify_binding
@@ -22,15 +23,15 @@ class LocalHarness(unittest.TestCase):
             f.send(sample(h.ALPHA,1),sample(h.BETA,2))
             self.assertEqual(scan_once(f.root,f.store)['processed'],2)
 
-            try:result=h.work('work',45)
+            try:result=h.work('work',45,database_dsn=fixture.DSN)
             except Exception:
                 print('WORK_DIAG',h.snapshot(),flush=True)
                 raise
             self.assertEqual(result['fake_handoffs_this_run'],10)
             f.send(sample(h.GAMMA,3));self.assertEqual(scan_once(f.root,f.store)['processed'],1)
-            fault=h.work('fault',45);self.assertEqual(fault['fake_handoffs_this_run'],1)
+            fault=h.work('fault',45,database_dsn=fixture.DSN);self.assertEqual(fault['fake_handoffs_this_run'],1)
             f.send(sample(h.ALPHA,4),sample(h.BETA,5));self.assertEqual(scan_once(f.root,f.store)['processed'],2)
-            final=h.work('quiet',45);self.assertEqual(final['fake_handoffs_this_run'],0)
+            final=h.work('quiet',45,database_dsn=fixture.DSN);self.assertEqual(final['fake_handoffs_this_run'],0)
             self.assertEqual(final['snapshot']['queue'],{'staged':2,'needs_reconcile':1})
             self.assertEqual(final['snapshot']['runtime_preview']['unique_match'],2)
             self.assertEqual(final['snapshot']['legacy_sqlite_business_rows'],0)
@@ -45,7 +46,7 @@ class LocalHarness(unittest.TestCase):
         budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,
                 'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':45}
         def work(provider):
-            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(fixture.DSN):
                 return h.run(f.root,app_factory,budget,parallel=2,poll_seconds=1,stop=threading.Event(),authorize=True,authorize_publication=True,once=True)
         a=sample(h.ALPHA,1);b=sample(h.BETA,2)
         f.send(a,b,a,sample(h.BETA,3))
@@ -112,7 +113,7 @@ class LocalHarness(unittest.TestCase):
         budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,
                 'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':45}
         def work(provider):
-            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+            with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(fixture.DSN):
                 return h.run(f.root,app_factory,budget,parallel=2,poll_seconds=1,stop=threading.Event(),authorize=True,authorize_publication=True,once=True)
         # Each candidate independently admits its own real occurrence; their
         # selectors overlap only on a third already queued occurrence.

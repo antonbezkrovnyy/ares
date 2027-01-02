@@ -11,6 +11,7 @@ from pathlib import Path
 import ssl
 import threading
 from unittest import mock
+from private_pg_dns import private_pg_dns
 
 from ares_core.contracts import canonical_json,load_json
 from ares_core.postgres import PostgreSQLStateStore
@@ -31,14 +32,20 @@ ALPHA='pg-ci-alpha'
 BETA='pg-ci-beta'
 GAMMA='pg-ci-fault'
 MODEL='qwen4-unlim-xl'
+FIXTURE_REASONS=frozenset(('concurrent_handoffs', 'fake_key_required', 'fake_request', 'fake_source', 'fault_unexpected_retry', 'fixture_source', 'legacy_sqlite_business_write', 'lexical_prompt', 'native_candidate', 'outcome', 'postgres_raw_exposed', 'publication', 'queue_counts', 'quiet_retried', 'source', 'tls_identity', 'uncertain_effect', 'unexpected_handoff', 'unexpected_initial_material', 'wrong_queued'))
 
 
 def factory():
     return PostgreSQLStateStore(dsn('app'),schema=SCHEMA)
 
 
+class FixtureError(RuntimeError):
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__('pg_installed_ci.'+reason)
+
 def _assert(ok,reason):
-    if not ok:raise RuntimeError('pg_installed_ci.'+reason)
+    if not ok:raise FixtureError(reason)
 
 
 def snapshot():
@@ -147,7 +154,7 @@ class TLSFixture:
         return c
 
 
-def work(mode,deadline):
+def work(mode,deadline,*,database_dsn=None):
     verify_app()
     before=snapshot()
     with factory() as store:
@@ -159,7 +166,7 @@ def work(mode,deadline):
     provider=TLSFixture(mode)
     budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,
             'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':deadline}
-    with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),         mock.patch('socket.socket',side_effect=AssertionError('no external socket')),         mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+    with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=provider.connect),         mock.patch('socket.socket',side_effect=AssertionError('no external socket')),         private_pg_dns(database_dsn if database_dsn is not None else dsn('app')):
         result=run(ROOT,factory,budget,parallel=2,poll_seconds=1,stop=threading.Event(),
                    authorize=True,authorize_publication=True,once=True)
     after=snapshot()
@@ -183,7 +190,18 @@ def main():
     cli=argparse.ArgumentParser(allow_abbrev=False);cli.add_argument('action',choices=('snapshot','work','fault','quiet'))
     cli.add_argument('--deadline',type=int,default=300)
     a=cli.parse_args()
-    result=snapshot() if a.action=='snapshot' else work(a.action,a.deadline)
-    print(canonical_json(result).decode(),flush=True)
+    try:
+        result=snapshot() if a.action=='snapshot' else work(a.action,a.deadline)
+        print(canonical_json(result).decode(),flush=True);return 0
+    except Exception as exc:
+        # Only closed fixture reason/type, never traceback, DSN, raw, API key,
+        # provider body or arbitrary exception text in Docker diagnostics.
+        from ares_core.state import StateError
+        reason='failed_closed'
+        if isinstance(exc,FixtureError) and exc.reason in FIXTURE_REASONS:reason=exc.reason
+        elif isinstance(exc,AssertionError):reason='network_or_fixture_guard'
+        elif isinstance(exc,StateError):reason='state_error'
+        elif isinstance(exc,TimeoutError):reason='deadline'
+        print('pg_installed_ci.fixture_'+a.action+'_'+reason,flush=True);return 1
 
-if __name__=='__main__':main()
+if __name__=='__main__':raise SystemExit(main())

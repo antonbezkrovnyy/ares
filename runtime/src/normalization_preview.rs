@@ -9,10 +9,10 @@ fn scope(v:&V)->Res<()> {
     check([&s.installation_id,&s.tenant_id,&s.environment_id].iter().all(|x|UUID.is_match(x)),"preview.scope")
 }
 
-struct NormalizationPreview { parser:Parser, normalizer:Norm, scope:V }
+pub(super) struct NormalizationPreview { pub(super) parser:Parser, pub(super) normalizer:Norm, pub(super) scope:V }
 
 impl NormalizationPreview {
-    fn load(v:V)->Res<Self> {
+    pub(super) fn load(v:V)->Res<Self> {
         check(shape(&v,&["format","scope","parser_preview","normalizer","artifact_digest"]),"preview.shape")?;
         check(v["format"]==FORMAT && serde_json_canonicalizer::to_vec(&v).map_err(|_|"preview.shape")?.len()<=256*1024,"preview.version_or_resource")?;
         scope(&v["scope"])?;

@@ -86,13 +86,16 @@ def knowledge_rule(r,domain):
     shape(r,"domain","kind","id","version","digest","native_digest","published_ordinal","gate_passed","gate_checks","dependency_count")
     need(r["domain"]==domain and r["kind"]=="rule" and token(r["id"]) and version(r["version"]) and r["gate_passed"] is True)
     dg(r["digest"]);dg(r["native_digest"]);n(r["published_ordinal"]);n(r["gate_checks"]);n(r["dependency_count"])
-def draft(r):
-    shape(r,"case_id","task_id","state","reason","candidate_digest","native_parity","draft_applicable","observed_outcome",
+def draft(r,owner):
+    shape(r,"case_id","task_id","state","reason","candidate_digest","native_parity","draft_applicable","native_preview_executed","matches_owner_catalog","class_module_semantics_approved","observed_outcome",
           "release","validation_passed","blind_passed","replay_completed","semantic_ground_truth_verified","publication_authority","activation_authority","tool_trace")
-    ident(r["case_id"]);ident(r["task_id"]);enum(r["state"],("requested","started","drafted","insufficient","needs_reconcile"))
-    enum(r["reason"],("insufficient_evidence","native_parity_failed","task_unconfirmed","draft_not_applicable","owner_research_unconfirmed","other"),True)
+    ident(r["case_id"]);ident(r["task_id"]);enum(r["state"],("requested","started","drafted","insufficient","needs_reconcile","proposed_unverified") if owner=="taxonomy" else ("requested","started","drafted","insufficient","needs_reconcile"))
+    enum(r["reason"],("insufficient_evidence","native_parity_failed","task_unconfirmed","draft_not_applicable","owner_research_unconfirmed","upstream_interface_incomplete","other"),True)
     dg(r["candidate_digest"]);need(r["native_parity"] is None or type(r["native_parity"]) is bool)
-    need(r["draft_applicable"] is None or type(r["draft_applicable"]) is bool);enum(r["observed_outcome"],("normalized","normalization_error","other"),True)
+    need(r["draft_applicable"] is None or type(r["draft_applicable"]) is bool);enum(r["observed_outcome"],("classified","taxonomy_error","other") if owner=="taxonomy" else ("normalized","normalization_error","other"),True)
+    for k in ("native_preview_executed","matches_owner_catalog","class_module_semantics_approved"):need(r[k] is None or type(r[k]) is bool)
+    need(r["class_module_semantics_approved"] is not True)
+    if owner=="normalization":need(r["matches_owner_catalog"] is None and r["class_module_semantics_approved"] is None)
     need(r["release"] is None and r["tool_trace"]==[] and all(r[k] is False for k in ("validation_passed","blind_passed","replay_completed","semantic_ground_truth_verified","publication_authority","activation_authority")))
 def validate(p):
     shape(p,"available","backend","queue","overlay","calls","tasks","feedback","trace_events","review","semantic","knowledge")
@@ -125,8 +128,12 @@ def validate(p):
     semantic=p["semantic"]
     if semantic.get("available") is True:
         shape(semantic,"available","authority","groups");enum(semantic["authority"],("derived_draft_only_not_semantic_release",))
-        shape(semantic["groups"],"normalization","taxonomy","chain");page(semantic["groups"]["normalization"],draft)
-        for k in ("taxonomy","chain"):unavailable(semantic["groups"][k],("not_provisioned",))
+        shape(semantic["groups"],"normalization","taxonomy","chain")
+        for owner in ("normalization","taxonomy"):
+            g=semantic["groups"][owner]
+            if g.get("available") is True:page(g,lambda row:draft(row,owner))
+            else:unavailable(g,("not_provisioned",))
+        unavailable(semantic["groups"]["chain"],("not_provisioned",))
     else:unavailable(semantic,("postgres_semantic_release_lane_not_yet_provisioned",))
     k=p["knowledge"];shape(k,"available","backend","authority","groups")
     need(k["available"] is True and k["backend"]=="postgres" and k["authority"]=="current_published_k01_heads_not_runtime_activation")

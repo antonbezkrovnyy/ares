@@ -29,7 +29,7 @@ HOSTS={"control":("pg-control-db","ares_control","ares_control","ares_f02","ares
        "knowledge":("k01-db","ares_k01","ares_k01","ares_knowledge","ares_observer_k01","/run/k01")}
 ROLES=("admin","migrate","observer")
 PHASES=("binding","control_projection","knowledge_projection","snapshot","stale","initializing","identity_changed")
-CONTROL_VIEWS={"f02_migrations","p2_control_binding","p1_queue","p1_job","p2_claim_task","f02_history","f04_call","provider_egress_handoff","k06_feedback","k06_occurrences","k06_work","candidate_results","publication_results","overlay_results","overlay_head","review_evidence","trace_events","trace_meta","recheck_results","recheck_meta","normalization_drafts","draft_meta"}
+CONTROL_VIEWS={"f02_migrations","p2_control_binding","p1_queue","p1_job","p2_claim_task","f02_history","f04_call","provider_egress_handoff","k06_feedback","k06_occurrences","k06_work","candidate_results","publication_results","overlay_results","overlay_head","review_evidence","trace_events","trace_meta","recheck_results","recheck_meta","normalization_drafts","taxonomy_drafts","draft_meta"}
 K01_VIEWS={"k01_stand_binding","current_heads","candidate_counts"}
 
 def _secret(which,role):
@@ -73,8 +73,10 @@ def control_views(c,marker,base):
     scoped=lambda a="":f"{a}scope={key}"
     feedback_ids=f"SELECT id FROM {b}.k06_feedback WHERE {scoped()} AND origin::jsonb->>'stream_id'={stream} AND origin::jsonb->>'source'={source}"
     has_norm=c.execute("SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL",(base+".p5_norm_draft_request",base+".p5_norm_draft_execution")).fetchone()[0]
+    has_tax=c.execute("SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL",(base+".p6_tax_draft_request",base+".p6_tax_draft_execution")).fetchone()[0]
     has_review_request=c.execute("SELECT to_regclass(%s) IS NOT NULL",(base+".p4_review_request",)).fetchone()[0]
     extra_tasks=(f" UNION SELECT draft_task FROM {b}.p5_norm_draft_request WHERE {where()}" if has_norm else "")
+    extra_tasks+=(f" UNION SELECT draft_task FROM {b}.p6_tax_draft_request WHERE {where()}" if has_tax else "")
     extra_tasks+=(f" UNION SELECT reviewer_task FROM {b}.p4_review_request WHERE {where()}" if has_review_request else "")
     task_ids=f"""SELECT task FROM {b}.p2_claim_task WHERE {where()}
         UNION SELECT task FROM {b}.k06_work WHERE {scoped()} AND feedback IN ({feedback_ids})
@@ -167,7 +169,7 @@ def control_views(c,marker,base):
             FROM {b}.p5_occurrence_recheck WHERE {where()}"""
     else:
         views["recheck_results"]="SELECT NULL::text observation,NULL::bigint attempt,NULL::text state,NULL::text reason,NULL::text overlay_id,NULL::text rule_id,NULL::text rule_version,NULL::text native_digest,NULL::boolean integrity WHERE false"
-    views["draft_meta"]="SELECT "+("true" if has_norm else "false")+" normalization_available"
+    views["draft_meta"]="SELECT "+("true" if has_norm else "false")+" normalization_available,"+("true" if has_tax else "false")+" taxonomy_available"
     if has_norm:
         views["normalization_drafts"]=f"""SELECT r.proposer_task,r.draft_task,r.expires,COALESCE(e.state,'requested') state,
           e.body::jsonb->>'reason' reason,e.body::jsonb->>'candidate_digest' candidate_digest,
@@ -185,6 +187,28 @@ def control_views(c,marker,base):
           AND e.proposer_task=r.proposer_task AND e.draft_task=r.draft_task WHERE {where("r.")}"""
     else:
         views["normalization_drafts"]="SELECT NULL::text proposer_task,NULL::text draft_task,NULL::bigint expires,NULL::text state,NULL::text reason,NULL::text candidate_digest,NULL::jsonb native_parity,NULL::jsonb draft_applicable,NULL::text observed_outcome,NULL::boolean integrity WHERE false"
+    if has_tax:
+        views["taxonomy_drafts"]=f"""SELECT r.proposer_task,r.draft_task,r.expires,COALESCE(e.state,'requested') state,
+          e.body::jsonb->>'reason' reason,e.body::jsonb->>'candidate_digest' candidate_digest,
+          e.body::jsonb#>'{{proof,native_parity}}' native_parity,e.body::jsonb#>'{{proof,draft_applicable}}' draft_applicable,
+          e.body::jsonb#>>'{{proof,observed_outcome}}' observed_outcome,
+          e.body::jsonb#>'{{proof,native_preview_executed}}' native_preview_executed,
+          e.body::jsonb#>'{{proof,matches_owner_catalog}}' matches_owner_catalog,
+          e.body::jsonb#>'{{proof,class_module_semantics_approved}}' class_module_semantics_approved,
+          e.body::jsonb#>>'{{proof,reason}}' proof_reason,
+          ({_sha("r.body")}=r.digest AND r.body::jsonb->>'semantic_ground_truth_verified'='false'
+           AND (e.body IS NULL OR ({_sha("e.body")}=e.digest AND e.body::jsonb->>'state'=e.state
+             AND (e.state NOT IN ('drafted','proposed_unverified') OR ({_sha("e.rule")}=e.body::jsonb->>'candidate_digest'
+               AND e.body::jsonb#>>'{{proof,semantic_ground_truth_verified}}'='false'
+               AND e.body::jsonb#>>'{{proof,independent_controls_verified}}'='false'
+               AND e.body::jsonb#>>'{{proof,class_module_semantics_approved}}'='false'
+               AND e.body::jsonb#>>'{{proof,publication_authority}}'='false'
+               AND e.body::jsonb#>>'{{proof,activation_authority}}'='false'))))) integrity
+          FROM {b}.p6_tax_draft_request r LEFT JOIN {b}.p6_tax_draft_execution e
+          ON e.scope=r.scope AND e.stream=r.stream AND e.source=r.source AND e.operator_id=r.operator_id
+          AND e.proposer_task=r.proposer_task AND e.draft_task=r.draft_task WHERE {where("r.")}"""
+    else:
+        views["taxonomy_drafts"]="SELECT NULL::text proposer_task,NULL::text draft_task,NULL::bigint expires,NULL::text state,NULL::text reason,NULL::text candidate_digest,NULL::jsonb native_parity,NULL::jsonb draft_applicable,NULL::text observed_outcome,NULL::jsonb native_preview_executed,NULL::jsonb matches_owner_catalog,NULL::jsonb class_module_semantics_approved,NULL::text proof_reason,NULL::boolean integrity WHERE false"
     need(set(views)==CONTROL_VIEWS);return views
 
 def knowledge_views(c,identity,base):
@@ -395,7 +419,8 @@ def control_projection(root,dsn_string,identity,marker,*,limit=LIMIT):
                        "blocking":blocking if type(blocking) is bool else None})
             events=_page(event_rows,100)
         semantic=unavailable("postgres_semantic_release_lane_not_yet_provisioned")
-        has_norm=db.execute("SELECT normalization_available FROM draft_meta").fetchone()[0]
+        has_norm,has_tax=db.execute("SELECT normalization_available,taxonomy_available FROM draft_meta").fetchone()
+        groups={owner:unavailable("not_provisioned") for owner in ("normalization","taxonomy","chain")}
         if has_norm:
             need(db.execute("SELECT 1 FROM normalization_drafts WHERE integrity IS DISTINCT FROM TRUE LIMIT 1").fetchone() is None)
             rows=db.execute("""SELECT proposer_task,draft_task,expires,state,reason,candidate_digest,native_parity,draft_applicable,observed_outcome
@@ -406,11 +431,29 @@ def control_projection(root,dsn_string,identity,marker,*,limit=LIMIT):
                 drafts.append({"case_id":proposer,"task_id":task,"state":st,"reason":_enum(reason,("insufficient_evidence","native_parity_failed","task_unconfirmed","draft_not_applicable","owner_research_unconfirmed")) if reason else None,
                     "candidate_digest":_digest(cd),"native_parity":parity if type(parity) is bool else None,
                     "draft_applicable":applicable if type(applicable) is bool else None,
+                    "native_preview_executed":True if parity is True else None,"matches_owner_catalog":None,"class_module_semantics_approved":None,
                     "observed_outcome":_enum(outcome,("normalized","normalization_error")) if outcome else None,
                     "release":None,"validation_passed":False,"blind_passed":False,"replay_completed":False,
                     "semantic_ground_truth_verified":False,"publication_authority":False,"activation_authority":False,"tool_trace":[]})
-            semantic={"available":True,"authority":"derived_draft_only_not_semantic_release","groups":{
-                "normalization":_page(drafts,limit),"taxonomy":unavailable("not_provisioned"),"chain":unavailable("not_provisioned")}}
+            groups["normalization"]=_page(drafts,limit)
+        if has_tax:
+            need(db.execute("SELECT 1 FROM taxonomy_drafts WHERE integrity IS DISTINCT FROM TRUE LIMIT 1").fetchone() is None)
+            rows=db.execute("""SELECT proposer_task,draft_task,expires,state,reason,candidate_digest,native_parity,draft_applicable,observed_outcome,
+                native_preview_executed,matches_owner_catalog,class_module_semantics_approved,proof_reason
+                FROM taxonomy_drafts ORDER BY expires DESC,proposer_task LIMIT ?""",(limit+1,)).fetchall()
+            drafts=[]
+            for proposer,task,expires,st,reason,cd,parity,applicable,outcome,executed,match,approved,proof_reason in rows:
+                need(_identifier(proposer) and _identifier(task) and _integer(expires) is not None and st in ("requested","started","drafted","proposed_unverified","insufficient","needs_reconcile"))
+                if st in ("drafted","proposed_unverified"):need(approved is False and type(executed) is bool and type(match) is bool and type(parity) is bool)
+                drafts.append({"case_id":proposer,"task_id":task,"state":st,"reason":_enum(proof_reason or reason,("insufficient_evidence","native_parity_failed","task_unconfirmed","draft_not_applicable","owner_research_unconfirmed","upstream_interface_incomplete")) if proof_reason or reason else None,
+                    "candidate_digest":_digest(cd),"native_parity":parity if type(parity) is bool else None,
+                    "draft_applicable":applicable if type(applicable) is bool else None,"native_preview_executed":executed if type(executed) is bool else None,
+                    "matches_owner_catalog":match if type(match) is bool else None,"class_module_semantics_approved":approved if type(approved) is bool else None,
+                    "observed_outcome":_enum(outcome,("classified","taxonomy_error")) if outcome else None,
+                    "release":None,"validation_passed":False,"blind_passed":False,"replay_completed":False,
+                    "semantic_ground_truth_verified":False,"publication_authority":False,"activation_authority":False,"tool_trace":[]})
+            groups["taxonomy"]=_page(drafts,limit)
+        if has_norm or has_tax:semantic={"available":True,"authority":"derived_draft_only_not_semantic_release","groups":groups}
     # Report PG publication and local runtime activation separately. A queued
     # observation, provisional parser or reviewer request is not a semantic rule.
     return {"available":True,"backend":"postgres_control","queue":{"available":True,"configured":True,
@@ -470,9 +513,10 @@ def publish_once(root,control_dsn,knowledge_dsn,*,clock=lambda:int(time.time()),
 def read_snapshot(root,expected_identity,*,clock=lambda:int(time.time())):
     """HTTP reader has no DSN/credentials; exact file, freshness and authority."""
     def fail(reason):return {"available":False,"reason":"pg_results_"+reason}
+    try:identity,marker,k=bindings(root)
+    except Exception:return fail("binding_unavailable")
+    if identity!=expected_identity:return fail("identity_changed")
     try:
-        identity,marker,k=bindings(root)
-        if identity!=expected_identity:return fail("identity_changed")
         path=Path(root)/SNAPSHOT
         if not os.path.lexists(path):return fail("initializing")
         value=_read_json(path,MAX_BYTES,private=True)
@@ -491,10 +535,10 @@ def read_snapshot(root,expected_identity,*,clock=lambda:int(time.time())):
         need(value["reason"] is None and type(value["results"]) is dict and value["results"].get("backend")=="postgres_control")
         from .stand_pg_snapshot_shape import validate
         validate(value["results"])
-        need(bindings(root)==(identity,marker,k))
+        if bindings(root)!=(identity,marker,k):return fail("identity_changed")
         return {**value["results"],"observed_at_epoch":observed,"identity":identity,
                 "consistency":"per_database_metadata_transactions_not_cross_database_atomic"}
-    except Exception:return fail("identity_changed")
+    except Exception:return fail("integrity_failed")
 
 def main(argv=None):
     p=argparse.ArgumentParser(allow_abbrev=False);p.add_argument("action",choices=("setup","run","check"))

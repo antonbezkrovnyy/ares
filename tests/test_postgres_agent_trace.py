@@ -1,6 +1,7 @@
 """Actual PostgreSQL, native F07, real F03/F04 with offline fake TLS only."""
 import io,os,ssl,unittest
 from unittest import mock
+from private_pg_dns import private_pg_dns
 from ares_core.contracts import canonical_json,load_json
 from ares_core.f07_pilot import runtime_binary
 from ares_core.postgres_control_binding import configure,verify_binding
@@ -31,7 +32,7 @@ class TraceTests(unittest.TestCase):
                     r.read1.side_effect=io.BytesIO(sse([chunk(model,delta={'role':'assistant','content':canonical_json({'decision':decision}).decode()}),chunk(model,finish='stop'),chunk(model,usage={'prompt_tokens':200,'completion_tokens':20,'total_tokens':220},empty=True)])).read
                 c.request.side_effect=send
             return c
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=factory),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=factory),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN):
             receipt=run_claim(f.root,f.store,claim,budget,authorize=True)
         tid=receipt['task_id'];v=read_trace(q,tid,limit=500);self.assertEqual(v,read_trace(q,tid,limit=500));self.assertFalse(v['raw_trace_persisted']);self.assertFalse(v['partial']);self.assertEqual(len(v['current_calls']),len(posts));self.assertEqual(len({e['sequence'] for e in v['events']}),len(v['events']))
         feedback=[e for e in v['events'] if 'feedback' in e];self.assertEqual(len(feedback),1);self.assertEqual(feedback[0]['feedback']['problem'],'insufficient_evidence');self.assertEqual(feedback[0]['feedback']['remedy'],'supply_examples');self.assertEqual(feedback[0]['status'],'success')
@@ -58,7 +59,7 @@ class TraceTests(unittest.TestCase):
         _,_,q=verify_binding(f.root,f.store);claim=q.claim(fixture.uid(),lease_seconds=55,authorize=True)
         budget={'model_calls':8,'tool_calls':16,'max_steps':16,'max_input_tokens':65536,'max_output_tokens':2048,'context_results':16,'context_evidence':32,'max_corrections':1,'lease_seconds':55}
         peer=live.PGLiveHTTPSTests().peer(raw,'qwen4-unlim-xl',f.f.policy['source'],posts,max_output=2048)
-        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),mock.patch('socket.getaddrinfo',side_effect=AssertionError('no DNS')),mock.patch('ares_core.postgres_live_https.capture_trace',side_effect=SystemExit('simulated process loss')):
+        with mock.patch('ares_core.provider_https_transport.http.client.HTTPSConnection',side_effect=peer),mock.patch('socket.socket',side_effect=AssertionError('no external socket')),private_pg_dns(DSN),mock.patch('ares_core.postgres_live_https.capture_trace',side_effect=SystemExit('simulated process loss')):
             with self.assertRaises(SystemExit):run_claim(f.root,f.store,claim,budget,authorize=True)
         self.assertEqual(len(posts),1)
         with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:

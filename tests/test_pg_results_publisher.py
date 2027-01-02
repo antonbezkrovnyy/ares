@@ -48,6 +48,12 @@ class PGWebResults(unittest.TestCase):
         return db,stem,conn,passwords["observer"]
 
     def test_exact_role_and_live_pg_native_results_http_staleness(self):
+        self._web_results(incomplete=False)
+
+    def test_unverified_taxonomy_upstream_gap_visible_without_semantic_claim(self):
+        self._web_results(incomplete=True)
+
+    def _web_results(self,incomplete):
         import psycopg
         from psycopg import sql
         cdb,cuser,control,csecret=self.database("control","control");kdb,kuser,knowledge,ksecret=self.database("knowledge","knowledge")
@@ -68,7 +74,8 @@ class PGWebResults(unittest.TestCase):
         # Actual P3 fixture: genuine F07 native ingress, bounded fake-provider
         # F03/F04 calls, provisional publication and Rust overlay re-use.
         with mock.patch.object(fixture,"DSN",control("migrate")),mock.patch.object(publication,"DSN",control("migrate")),mock.patch.object(fixture.P2Postgres,"setUp",prep):
-            publication.PublicationPostgres.test_actual_stage_publish_cache_and_known_preview(self)
+            if incomplete:publication.PublicationPostgres.test_actual_unapproved_taxonomy_proposal_without_complete_upstream(self)
+            else:publication.PublicationPostgres.test_actual_stage_publish_cache_and_known_preview(self)
         f=captured["fixture"];root=f.root
         # Match the actual isolated base schemas/database roles; production
         # constants are fixed by the Compose deployment.
@@ -102,6 +109,14 @@ class PGWebResults(unittest.TestCase):
                 self.assertTrue(drafted[0]["native_parity"])
                 self.assertFalse(drafted[0]["semantic_ground_truth_verified"])
                 self.assertIsNone(drafted[0]["release"])
+                tax=r["semantic"]["groups"]["taxonomy"]
+                self.assertTrue(tax["available"],tax)
+                td=[x for x in tax["rows"] if x["state"]==("proposed_unverified" if incomplete else "drafted")]
+                self.assertTrue(td,tax)
+                self.assertEqual(td[0]["native_parity"],not incomplete)
+                self.assertEqual(td[0]["native_preview_executed"],not incomplete)
+                self.assertFalse(td[0]["class_module_semantics_approved"])
+                self.assertIsNone(td[0]["release"])
             if r["review"]["reviewed"] is not None:self.assertGreaterEqual(r["review"]["reviewed"],1)
             if r["queue"]["rechecks"]["available"]:self.assertIn("reused_lexical",r["queue"]["rechecks"]["states"])
             if r["trace_events"]["available"]:self.assertTrue(r["trace_events"]["rows"])
@@ -118,6 +133,10 @@ class PGWebResults(unittest.TestCase):
                 self.assertFalse(runtime["control"]["available"])
                 self.assertNotIn("task_states",runtime["control"])
                 self.assertGreater(runtime["runtime"]["accepted_observations"],0)
+                parser_preview=runtime["dashboard_details"]["parser_preview"]
+                self.assertTrue(parser_preview["configured"],parser_preview)
+                self.assertTrue(parser_preview["provisional"])
+                self.assertGreater(sum(parser_preview["hot_attempts_by_state"].values()),0)
                 snap=json.loads((root/SNAPSHOT).read_bytes())
                 # A valid but expired snapshot cannot appear as zero or stale data.
                 old=snapshot_body(identity,marker,k,snap["observed_at_epoch"]-100,snap["results"])
