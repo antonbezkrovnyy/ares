@@ -56,7 +56,7 @@ repository digest and local image ID and validates the rendered config.
 Start checks the exact existing stand volume, source, active native
 pin and policy bounds, validates Vector again, preserves existing
 NATS, starts the private dashboard and HTTP receiver, probes both,
-then starts Vector and the worker. If the stand is briefly busy, retry
+then starts Vector and the worker. Success additionally requires the exact published TCP/UDP mapping and a bounded zero-payload TCP connect to the selected host listener. If the stand is briefly busy, retry
 start at a quiescent moment. A mismatched native binary or existing
 configuration is a hard failure; no implicit migration or overwrite.
 
@@ -109,7 +109,7 @@ It builds/validates the pinned Vector version and verifies real TCP and
 UDP forwarding, authenticated dashboard status, K06 receipt collection
 and persistence across pilot restart. Script-only tests cannot prove
 real Vector compatibility; a successful actual run is required before
-claiming end-to-end readiness.
+claiming end-to-end readiness. CI alone enables bounded pre-input startup logs for a fresh loopback synthetic Vector container, then restores normal no-log configuration at restart. Ordinary starts never enable this diagnostic overlay.
 
 Vector's source-level acknowledgement limitation is documented in its
 [acknowledgements architecture](https://vector.dev/docs/architecture/end-to-end-acknowledgements/);

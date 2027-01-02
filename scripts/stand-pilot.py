@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -120,9 +121,13 @@ def render(c):
     return template.encode('ascii')
 
 
-def run(args, *, env=None, collect=False, reason='pilot.docker_failed'):
-    p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect else subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
+def run(args, *, env=None, collect=False, reason='pilot.docker_failed', timeout=None, combine_stderr=False):
+    try:
+        p = subprocess.run(args, env=env, stdout=subprocess.PIPE if collect else subprocess.DEVNULL,
+                           stderr=subprocess.STDOUT if combine_stderr else subprocess.DEVNULL,
+                           check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise PilotError(reason) from None
     need(p.returncode == 0, reason)
     return p.stdout if collect else None
 
@@ -171,12 +176,56 @@ def pin_vector(root, env, *, install=False):
     return d['image']
 
 
+def vector_ready(compose, env, config, *, wait_seconds=180):
+    """Probe only the owner-selected local listener, with zero payload."""
+    deadline = time.monotonic() + wait_seconds
+    last = 'pilot.vector_container_unavailable'
+    expected = f"{config['listen']}:{config['port']}"
+    while time.monotonic() < deadline:
+        try:
+            def command(*args):
+                return compose(*args, collect=True, timeout=max(.1, min(5, deadline-time.monotonic())))
+            cid = command('ps', '-a', '-q', 'vector').decode().strip()
+            need(re.fullmatch(r'[a-f0-9]{64}', cid), 'pilot.vector_container_unavailable')
+            state = strict_json(run(['docker', 'inspect', '--format',
+                '{"status":{{json .State.Status}},"exit":{{.State.ExitCode}},"restarts":{{.RestartCount}}}',
+                cid], env=env, collect=True, timeout=max(.1, min(5,deadline-time.monotonic()))))
+            need(type(state) is dict and state.get('status') in {
+                'created','running','paused','restarting','removing','exited','dead'}
+                and type(state.get('exit')) is int and 0 <= state['exit'] <= 255
+                and type(state.get('restarts')) is int and state['restarts'] >= 0,
+                'pilot.vector_state_unavailable')
+            last = ('pilot.vector_state=' + state['status'] + ';exit=' + str(state['exit'])
+                    + ';restarts=' + str(state['restarts']))
+            if state['status'] == 'running':
+                for protocol in ('tcp','udp'):
+                    need(command('port','--protocol',protocol,'vector','5514').decode().strip()
+                         == expected, 'pilot.vector_port_mapping')
+                try:
+                    with socket.create_connection((config['listen'],config['port']),
+                                                  timeout=max(.1,min(2,deadline-time.monotonic()))):
+                        pass
+                except OSError:
+                    last = 'pilot.vector_tcp_unready;' + last
+                else:
+                    return
+        except (PilotError, OSError, ValueError, UnicodeError) as e:
+            last = str(e) if isinstance(e, PilotError) else 'pilot.vector_state_unavailable'
+        remaining = deadline-time.monotonic()
+        if remaining > 0:
+            time.sleep(min(1,remaining))
+    raise PilotError(last)
+
+
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
     for name in ('configure', 'install', 'start', 'status', 'url', 'logs', 'stop'):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
+        if name == 'start':
+            q.add_argument('--ci-synthetic-startup-diagnostics', action='store_true',
+                           help='fresh loopback synthetic CI only; show pre-input Vector startup logs on failure')
         if name == 'configure':
             q.add_argument('--source', required=True)
             q.add_argument('--listen', default='127.0.0.1')
@@ -222,8 +271,9 @@ def main(argv=None):
                 '-f', str(REPO / 'compose.stand.yaml'), '-f', str(REPO / 'compose.stand-worker.yaml'),
                 '-f', str(REPO / 'compose.stand-pilot.yaml'), '--profile', 'operator',
                 '--profile', 'worker', '--profile', 'pilot']
-        def compose(*args, collect=False, reason='pilot.compose_failed'):
-            return run(base + list(args), env=env, collect=collect, reason=reason)
+        def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None, combine_stderr=False):
+            return run(base + list(args), env=env, collect=collect, reason=reason,
+                       timeout=timeout, combine_stderr=combine_stderr)
         def operator(cmd):
             return compose('run', '--rm', '--no-deps', '--pull', 'never', '-T', 'operator',
                            cmd, collect=True, reason='pilot.stand_unavailable')
@@ -261,6 +311,17 @@ def main(argv=None):
             cap = st['capacity']
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')
+            diagnostics = a.ci_synthetic_startup_diagnostics
+            if diagnostics:
+                # The actual CI creates a fresh synthetic stand and sends no
+                # input before successful startup. Never alter logging of an
+                # existing production or even existing Vector container.
+                need(os.getenv('GITHUB_ACTIONS') == 'true' and c['source'] == 'synthetic.audit'
+                     and c['listen'] == '127.0.0.1' and st['runtime']['accepted'] == 0
+                     and not compose('ps','-a','-q','vector',collect=True).strip(),
+                     'pilot.ci_diagnostics_requires_fresh_synthetic_stand')
+                base[base.index('--profile'):base.index('--profile')] = [
+                    '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
             compose(*validate, reason='pilot.vector_validate')
             up = ('up', '--pull', 'never', '--no-build', '--detach', '--wait', '--wait-timeout', '180')
             # Keep a pre-existing NATS process running (no implicit recreate).
@@ -270,9 +331,22 @@ def main(argv=None):
             wait_command('exec', '-T', 'ingress', 'python', '-c',
                          'import http.client; c=http.client.HTTPConnection("127.0.0.1",5515,timeout=4); '
                          'c.request("GET","/health"); r=c.getresponse(); assert r.status==200; c.close()')
-            compose(*up, 'worker', 'vector')
-            print('Services started; dashboard and ingress listener probes verified. '
-                  'Use status and authorized synthetic inputs to verify the whole flow.')
+            try:
+                compose(*up, 'worker', 'vector')
+                vector_ready(compose, env, c)
+            except PilotError:
+                if diagnostics:
+                    try:
+                        # Only fresh synthetic Vector logs, pre-input, and only
+                        # exact project/service. No container env or credentials.
+                        output = compose('logs','--no-color','--tail','30','vector',
+                                         collect=True,timeout=10,combine_stderr=True)
+                        sys.stderr.buffer.write(output[-16384:])
+                    except PilotError:
+                        print('pilot.ci_startup_log_unavailable',file=sys.stderr)
+                raise
+            print('Services started; dashboard, ingress and published Vector TCP listener verified; '
+                  'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
             return 0
         if a.action == 'status':
             sys.stdout.buffer.write(compose('ps', '-a', '--format',

@@ -1,0 +1,7 @@
+# Fresh synthetic GitHub Actions startup diagnostics only, before any input.
+# Never loaded by normal pilot start. The next restart returns to logging:none.
+services:
+  vector:
+    logging:
+      driver: local
+      options: {max-size: '1m', max-file: '1'}

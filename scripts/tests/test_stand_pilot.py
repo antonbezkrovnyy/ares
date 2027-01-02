@@ -3,12 +3,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'stand-pilot.py'
 spec = importlib.util.spec_from_file_location('stand_pilot', SCRIPT)
@@ -18,6 +20,7 @@ PROJECT = 'ares-stand-' + 'a'*16
 PASSWORD = 'b'*48
 IMAGE = 'timberio/vector@sha256:' + 'c'*64
 IMAGE_ID = 'sha256:' + 'd'*64
+CID = 'e'*64
 
 
 class LauncherTests(unittest.TestCase):
@@ -32,6 +35,11 @@ class LauncherTests(unittest.TestCase):
         self.bin = Path(t.name)/'bin'; self.bin.mkdir()
         self.log = Path(t.name)/'calls'
         self.fake = self.bin/'docker'
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(self.listener.close)
+        self.listener.bind(('127.0.0.1',0))
+        self.listener.listen(4)
+        self.port = self.listener.getsockname()[1]
         self.fake.write_text('#!'+sys.executable+'\n'+f'''
 import json,os,sys
 a=sys.argv[1:]
@@ -46,6 +54,9 @@ elif a[:1]==['version']:print('28.2.0')
 elif a[:2]==['image','inspect']:
  print(json.dumps([image]) if a[-1]=='{{{{json .RepoDigests}}}}' else imageid)
 elif a[:1]==['pull']:pass
+elif a[:1]==['inspect']:
+ assert a[-1]=={CID!r}
+ print(json.dumps({{'status':'running','exit':0,'restarts':0}}))
 elif a[:2]==['volume','inspect']:
  print(p if 'com.docker.compose.project' in a[-1] else 'runtime-state')
 elif a[:1]==['compose']:
@@ -55,10 +66,12 @@ elif a[:1]==['compose']:
  assert a[a.index('--project-name')+1]==p
  assert 'wrong-project' not in a
  if 'operator' in a and a[-1]=='status' and 'run' in a:
-  print(json.dumps({{'source':'synthetic.audit','active':{{'bundle_id':'yes'}},'capacity':{{'max_batch':100,'max_input_bytes':4096}}}}))
+  print(json.dumps({{'source':'synthetic.audit','active':{{'bundle_id':'yes'}},'capacity':{{'max_batch':100,'max_input_bytes':4096}},'runtime':{{'accepted':0}}}}))
  elif a[-1]=='observe':print('{{"snapshot":"synthetic-command-fixture"}}')
  elif a[-1]=='--check':print('pilot.dashboard_listener_verified')
  elif a[-1]=='--print-url':print('http://127.0.0.1:8765/#'+'X'*43)
+ elif 'port' in a:print(os.environ['ARES_PILOT_LISTEN']+':'+os.environ['ARES_PILOT_PORT'])
+ elif 'ps' in a and '-q' in a:print({CID!r})
  elif 'ps' in a:print('fake state')
 elif a[:1]==['update']:raise AssertionError(a)
 else:raise AssertionError(a)
@@ -67,7 +80,7 @@ else:raise AssertionError(a)
         self.env = {**os.environ,'PATH':str(self.bin)+':'+os.environ['PATH'],
                     'COMPOSE_PROJECT_NAME':'wrong-project','MODEL_API_KEY':'private-test-model'}
         self.env.pop('DOCKER_HOST',None);self.env.pop('DOCKER_CONTEXT',None)
-        self.opts = ['--source','synthetic.audit','--port','5514','--batch-rows','8',
+        self.opts = ['--source','synthetic.audit','--port',str(self.port),'--batch-rows','8',
                      '--frame-bytes','4096','--vector-events','64','--idle-seconds','10',
                      '--http-timeout-seconds','300','--retry-attempts','20','--approve-local-processing']
 
@@ -120,19 +133,55 @@ else:raise AssertionError(a)
         self.assertIn(['pull',pilot.TAG],install)
         self.assertTrue(any('validate' in a and '--deny-warnings' in a for a in install))
         self.log.unlink()
-        self.cli('start')
+        result=self.cli('start')
+        self.assertIn(b'published Vector TCP listener verified',result.stdout)
+        conn,_=self.listener.accept()
+        with conn:self.assertEqual(conn.recv(1),b'')
         calls=self.calls();cmds=[a[a.index('--profile')+6:] for a in calls if a[:1]==['compose']]
         self.assertFalse(any('pull' in a and 'never' not in a for a in calls))
         self.assertFalse(any('build' in a for a in cmds))
         self.assertTrue(any('up' in a and '--no-recreate' in a and a[-1]=='nats' for a in calls))
         self.assertLess(next(i for i,a in enumerate(calls) if a[-1]=='--check'),
                         next(i for i,a in enumerate(calls) if a[-2:]==['worker','vector']))
+        self.assertTrue(any('port' in a and 'tcp' in a for a in calls))
+        self.assertTrue(any('port' in a and 'udp' in a for a in calls))
+        self.assertTrue(any(a[:1]==['inspect'] and a[-1]==CID for a in calls))
         self.cli('status')
         u=self.cli('url');self.assertIn(b'http://127.0.0.1:8765/#',u.stdout)
         self.cli('stop')
         calls=self.calls()
         self.assertFalse(any('down' in a or '--volumes' in a or ('stop' in a and 'nats' in a) for a in calls))
         self.assertEqual([a[-1] for a in calls if 'stop' in a],['vector','dashboard'])
+
+    def test_readiness_failure_closed_and_state_only(self):
+        config={'listen':'127.0.0.1','port':self.port}
+        def compose(*args,**kwargs):
+            if args[0]=='ps':return CID.encode()
+            if args[0]=='port':return ('127.0.0.1:'+str(self.port)).encode()
+            self.fail(args)
+        with patch.object(pilot,'run',return_value=b'{"status":"restarting","exit":78,"restarts":2}'):
+            with self.assertRaisesRegex(pilot.PilotError,'pilot.vector_state=restarting;exit=78;restarts=2'):
+                pilot.vector_ready(compose,{},config,wait_seconds=.05)
+        # Exact closed port, no traffic submitted.
+        self.listener.close()
+        with patch.object(pilot,'run',return_value=b'{"status":"running","exit":0,"restarts":0}'):
+            with self.assertRaisesRegex(pilot.PilotError,'pilot.vector_tcp_unready'):
+                pilot.vector_ready(compose,{},config,wait_seconds=.05)
+
+    def test_rejects_mismatched_port_and_production_diagnostics(self):
+        config={'listen':'127.0.0.1','port':self.port}
+        def compose(*args,**kwargs):
+            if args[0]=='ps':return CID.encode()
+            if args[0]=='port':return b'0.0.0.0:5514'
+            self.fail(args)
+        with patch.object(pilot,'run',return_value=b'{"status":"running","exit":0,"restarts":0}'):
+            with self.assertRaisesRegex(pilot.PilotError,'pilot.vector_port_mapping'):
+                pilot.vector_ready(compose,{},config,wait_seconds=.05)
+        self.cli('configure',*self.opts)
+        self.cli('install')
+        self.env.pop('GITHUB_ACTIONS',None)
+        r=self.cli('start','--ci-synthetic-startup-diagnostics',success=False)
+        self.assertIn(b'pilot.ci_diagnostics_requires_fresh_synthetic_stand',r.stderr)
 
     def test_tampered_config_fails_before_docker(self):
         self.cli('configure',*self.opts);f=self.root/'pilot-vector.toml'

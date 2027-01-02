@@ -10,6 +10,7 @@ on:
       - 'compose.stand.yaml'
       - 'compose.stand-worker.yaml'
       - 'compose.stand-pilot.yaml'
+      - 'compose.stand-pilot-ci.yaml'
       - 'deploy/vector-pilot.toml'
       - 'scripts/stand-pilot*.py'
       - 'scripts/tests/test_stand_pilot.py'

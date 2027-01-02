@@ -2,6 +2,7 @@
 """Actual Docker/Vector synthetic acceptance, isolated disposable CI project."""
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -91,7 +92,8 @@ def main():
                                       root+'/controls-kv.json',capture=True))['bundle_id']
             stand('operator', 'activate-native', '--bundle-id', bundle,
                   '--expected-bundle-id', 'none', '--operation-id', str(uuid4()))
-            pilot('start')
+            diagnostics = ['--ci-synthetic-startup-diagnostics'] if os.getenv('GITHUB_ACTIONS') == 'true' else []
+            pilot('start', *diagnostics)
             token = pilot('url', capture=True).decode().strip().split('#', 1)[1]
             if dashboard()[0] != 403:
                 raise RuntimeError('pilot.dashboard_unauthorized')
