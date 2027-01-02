@@ -763,10 +763,10 @@ class StandResearch:
         self.stand.activate_knowledge(self.reader,c["bundle"]["pin"],expected_bundle_id=expected_bundle_id,operation_id=operation_id)
         return self.status(cid)
 
-    def replay(self,cid,expected_bundle_id,operation_id):
+    def replay(self,cid,expected_bundle_id,operation_id,*,validate_complete=None):
         c=self._case(cid);feedback=c["feedback"]
         _need(c["bundle"] is not None and c["bundle"]["pin"]["bundle_id"]==expected_bundle_id,"assembly_required")
-        result=self.stand.replay(feedback["observation_id"],feedback["attempt"],pin=c["bundle"]["pin"],operation_id=operation_id)
+        result=self.stand.replay(feedback["observation_id"],feedback["attempt"],pin=c["bundle"]["pin"],operation_id=operation_id,validate_complete=validate_complete)
         # Explicit result metadata only, never the event/RAW payload.
         return {"case_id":cid,**{k:result[k] for k in ("observation_id","attempt","outcome","availability","pin")},
                 "feedback":self.stand.feedback(feedback["observation_id"],feedback["attempt"])}

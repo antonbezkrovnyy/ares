@@ -477,10 +477,10 @@ class RuntimeStand:
         return self.reconciler.activate(registry_session,self.bundles,pin,
                                          expected_bundle_id=expected_bundle_id,operation_id=operation_id)
 
-    def replay(self,observation_id,failed_attempt,*,pin,operation_id):
+    def replay(self,observation_id,failed_attempt,*,pin,operation_id,validate_complete=None):
         """K06 exact publication+assembly proof required to resolve feedback."""
         _need(pin["scope"]==self.scope and pin["source_id"]==self.source,"stand.scope")
-        return self.reconciler.replay(observation_id,failed_attempt,pin=pin,operation_id=operation_id)
+        return self.reconciler.replay(observation_id,failed_attempt,pin=pin,operation_id=operation_id,validate_complete=validate_complete)
 
     def replay_native(self,observation_id,operation_id,*,expected_pin):
         """Manual F07 replay on admitted native pin. Does NOT resolve K06 feedback."""

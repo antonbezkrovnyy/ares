@@ -464,7 +464,7 @@ class ResearchReconciler:
             _current(registry_session, r)
         return bundles.activate(self.scope, pin["source_id"], pin["bundle_id"], expected_bundle_id, operation_id)
 
-    def replay(self, observation_id, failed_attempt, *, pin, operation_id):
+    def replay(self, observation_id, failed_attempt, *, pin, operation_id, validate_complete=None):
         """Explicit, same-observation replay; only an actual complete attempt resolves this occurrence."""
         signal = self.lookup(observation_id, failed_attempt)
         self._authorize("feedback.replay", observation_id, "observation")
@@ -496,6 +496,15 @@ class ResearchReconciler:
             versions = self.flow.interpretation_versions(self.scope, observation_id, replayed["attempt"])
             _check(all(versions[b["registry_ref"]["domain"]] == b["native"] for b in bindings),
                    "feedback.replay_rule_mismatch")
+            if validate_complete is not None:
+                _check(callable(validate_complete), "feedback.replay_validation")
+                exact=[a for a in self.flow.history(self.scope,observation_id)
+                       if a["operation_id"]==operation_id and a["attempt"]==replayed["attempt"] and a["pin"]==pin]
+                _check(len(exact)==1, "feedback.replay_mismatch")
+                # A trusted local supervised replay may impose a stricter
+                # independently authored semantic check before K06 resolution.
+                if validate_complete(deepcopy(exact[0])) is not True:
+                    return replayed
             proof = {"operation_id": operation_id, "attempt": replayed["attempt"], "pin": pin}
             with self.session.atomic() as db:
                 self._authorize("feedback.replay", observation_id, "observation")

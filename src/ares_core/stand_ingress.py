@@ -1,8 +1,9 @@
-"""Private Vector HTTP-to-RuntimeStand delivery adapter; not a syslog receiver.
+"""Private Vector HTTP-to-F07 runtime delivery adapter; not a syslog receiver.
 
 Each Vector-assigned event UUID is a stable F07 upload ID (position zero).
 Only an all-committed batch gets HTTP 200; partial commits are retry-safe.
 Source/scope is the owner-local initialized stand, not supplied by the sender.
+Intake attaches only existing F07 journals; V2 retirement has a short owner lock.
 """
 from __future__ import annotations
 
@@ -24,7 +25,8 @@ from .contracts import MAX_WIRE_BYTES, canonical_json, load_json, validate_id
 from .domains.rules import token
 from .f07_pilot import runtime_binary
 from .runtime_flow import FlowError
-from .runtime_stand import RuntimeStand, StandError, HORIZON_FORMAT, _owned_file, _private_dir
+from .runtime_stand import StandError, HORIZON_FORMAT, _owned_file, _private_dir
+from .runtime_ingress_stand import RuntimeIngressStand
 from . import runtime_delivery_horizon as horizon
 
 
@@ -71,7 +73,7 @@ def decode_batch(body, batch_rows, *, v2=False):
 
 @contextmanager
 def exclusive_ingress(root):
-    """Daemon lifetime lease separate from the short RuntimeStand lock."""
+    """Daemon lifetime lease; owner delivery-format upgrades must also take it."""
     import fcntl
     root=_private_dir(Path(root))
     try:
@@ -89,8 +91,7 @@ def exclusive_ingress(root):
 
 
 def _identity(stand):
-    return (canonical_json(stand.scope),stand.source,stand.operator_id,stand.policy,
-            stand.runtime_sha256,stand.flow.research_stream_id)
+    return stand.ingress_identity
 
 
 class VectorIngress:
@@ -123,7 +124,7 @@ class VectorIngress:
     def preflight(self):
         while not self.stop.is_set():
             try:
-                with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+                with RuntimeIngressStand.open(self.root,runtime_binary=self.binary,busy_timeout_seconds=self.poll) as stand:
                     require(stand.source==self.source,'ingress.source_mismatch')
                     require(self.batch_rows<=stand.policy.max_batch,'ingress.batch_rows')
                     require(stand.active_pin() is not None,'ingress.source_not_bootstrapped')
@@ -152,19 +153,17 @@ class VectorIngress:
         n=new=duplicates=uncertain=stale=0;outcomes=Counter();code=200;reason='all_committed'
         self.counts['batches_received']+=1
         try:
-            with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:
+            with RuntimeIngressStand.open(self.root,runtime_binary=self.binary,busy_timeout_seconds=self.poll) as stand:
                 require(_identity(stand)==self.pinned,'ingress.stand_identity_changed')
                 require((stand.format==HORIZON_FORMAT)==self.v2,'ingress.delivery_version')
                 if self.v2:
                     require(self.horizon_policy==horizon.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source),'ingress.horizon_policy_changed')
                     if self._clock_ok():
-                        # A projection journal may be created after horizon activation;
-                        # never retire referenced history from another journal.
-                        if any(os.path.lexists(stand.root/('projections.db'+suffix)) for suffix in ('','-wal','-shm','-journal')):
-                            code=503;reason='retirement.projection_journal_present'
-                        else:
-                            maintenance=horizon.maintain(stand.flow,self.horizon_policy,limit=stand.policy.max_batch)
-                            if maintenance.get('blocked_reason') in ('delivery.clock_regression','delivery.clock_step'):code=503;reason=maintenance['blocked_reason']
+                        maintenance=stand.maintain_horizon(self.horizon_policy,limit=stand.policy.max_batch)
+                        if maintenance.get('maintenance_deferred_owner_busy'):
+                            self.counts['maintenance_deferred_owner_busy']+=1
+                        if maintenance.get('blocked_reason') in ('delivery.clock_regression','delivery.clock_step','retirement.projection_journal_present'):
+                            code=503;reason=maintenance['blocked_reason']
                     else:code=503;reason='delivery.clock_step'
                 for item in rows:
                     if code!=200:break

@@ -35,8 +35,8 @@ type = "remap"
 inputs = ["bounded_frames"]
 source = '''
 birth = to_unix_timestamp!(now(), unit: "milliseconds")
-hex = slice("000000000000" + format_int!(birth, 16), -12)
-id = slice(hex, 0, 8) + "-" + slice(hex, 8, 12) + slice(uuid_v4(), 13)
+hex = slice!("000000000000" + format_int!(birth, 16), -12)
+id = slice!(hex, 0, 8) + "-" + slice!(hex, 8, 12) + slice!(uuid_v4(), 13)
 . = {"id": id, "received_at_ms": birth, "raw_b64": encode_base64(string!(.message))}
 '''
 [sinks.local_ares]

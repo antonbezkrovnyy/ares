@@ -110,12 +110,11 @@ class NativeHTTPTests(unittest.TestCase):
             records=[row(baseline_record().encode()),row(secret),row(b'\xff')];payload=wire(records)
             with running(root) as (port,logs):
                 self.assertEqual(http(port,path='/health'),(200,{'status':'listening'}))
-                # Short operator lock isn't held waiting for a network request.
+                # Actual F07-only ingress works while an owner holds its lock.
                 with RuntimeStand.open(root,runtime_binary=runtime_binary()) as stand:
                     status,reply=http(port,payload)
-                    self.assertEqual((status,reply['reason']),(503,'stand.busy'))
-                    self.assertEqual(stand.status()['runtime']['accepted'],0)
-                status,reply=http(port,payload)
+                    self.assertEqual((status,reply['reason']),(200,'all_committed'))
+                    self.assertEqual(stand.status()['runtime']['accepted'],3)
                 self.assertEqual(status,200);self.assertTrue(reply['all_durable'])
                 self.assertEqual((reply['new'],reply['duplicates'],reply['durable_accepted']),(3,0,3))
                 self.assertEqual(reply['outcomes'],{'complete':1,'unknown_format':1,'invalid':1})

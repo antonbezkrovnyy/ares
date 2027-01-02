@@ -32,16 +32,16 @@ quality or throughput result. Credential values are not in the persisted
 execution policy; only existing approved route reference/credentials
 handling is used.
 
-The current K18 adapter holds an exclusive stand lock per tick, including
-the remote call, and the execution CLI uses the worker daemon lock. This
-slice is therefore serialized, intentionally incompatible with concurrent
-continuous collector service. The production integration must separate
-trusted intent/effect persistence from network waiting and verify
-concurrent ingest, restart and provider-account limits before claiming
-continuous auto-learning.
+The current K18 adapter holds an exclusive owner stand lock per tick, including
+network waiting. The separate runtime ingress service now attaches to existing
+F07/registry storage without acquiring that owner lock or opening K01. It uses
+bounded database contention and defers optional retirement during an owner tick.
+Local native acceptance includes V2 HTTP acknowledgement while a deliberately
+held local model response blocks the owner lock. This does not yet establish
+continuous multi-case supervision, provider throughput, or deployed concurrency.
 
-The assembled bundle is not activated and the original unknown is not
-replayed. Both require a separately approved bounded activation policy
-and exact independent acceptance, current-pin CAS, deterministic receipts,
-and recovery/rollback. This slice is disabled by default; no live raw
-traffic, customer data or external model dispatch is authorized.
+The assembled bundle is not activated by execution. An explicit independent
+synthetic activation policy is described in
+[activation and replay](STAND_LEARNING_ACTIVATION.md). Both remain disabled by
+default; no live raw traffic or external model dispatch is authorized by these
+local synthetic policies.

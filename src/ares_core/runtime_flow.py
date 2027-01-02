@@ -89,6 +89,14 @@ class FlowError(ValueError):
     """Safe, stable reason codes; never includes raw input or private record contents."""
 
 
+class FlowBusy(FlowError):
+    """Transient trusted runtime/store unavailability; no terminal effect."""
+
+
+def sqlite_busy(exc):
+    return isinstance(exc,sqlite3.OperationalError) and (getattr(exc,"sqlite_errorcode",0)&255) in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
+
+
 @dataclass(frozen=True)
 class BufferLimit:
     count: int
@@ -304,32 +312,56 @@ class RuntimeFlow:
     persisted original pin remains available for resume.
     """
 
+    @classmethod
+    def open_existing(cls,db_path,output_dir,pin_provider,evaluator,*,policy,busy_timeout_seconds):
+        """Attach an already-provisioned F07 journal; no DDL/mkdir/migration."""
+        return cls(db_path,output_dir,pin_provider,evaluator,policy=policy,existing=True,busy_timeout_seconds=busy_timeout_seconds)
+
     def __init__(self, db_path, output_dir, pin_provider: Callable, evaluator: Callable, *,
-                 policy: FlowPolicy = FlowPolicy(), clock: Callable = time.time):
-        self.policy, self.clock = policy, clock
-        self.pin_provider, self.evaluator = pin_provider, evaluator
-        self.output_dir = Path(output_dir).resolve()
-        self.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.destination_id = _hash(os.fsencode(self.output_dir))
-        if os.fspath(db_path) != ":memory:":
-            # Keep newly created local reference state owner-only; permissions
-            # of a preexisting caller-owned DB are the caller's responsibility.
-            try:
-                fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-            except FileExistsError:
-                pass
+                 policy: FlowPolicy = FlowPolicy(), clock: Callable = time.time,
+                 existing=False, busy_timeout_seconds=30):
+        if type(existing) is not bool or type(busy_timeout_seconds) not in (int,float) or not 0<busy_timeout_seconds<float('inf'):
+            raise FlowError("invalid_busy_timeout")
+        self._ingress_attached=existing
+        self.policy,self.clock=policy,clock
+        self.pin_provider,self.evaluator=pin_provider,evaluator
+        self.output_dir=Path(output_dir).resolve(strict=existing)
+        if existing:
+            if not self.output_dir.is_dir() or os.fspath(db_path)==":memory:":raise FlowError("runtime.not_provisioned")
+        else:self.output_dir.mkdir(parents=True,exist_ok=True,mode=0o700)
+        self.destination_id=_hash(os.fsencode(self.output_dir))
+        if existing:
+            path=Path(db_path).resolve(strict=True)
+            self.db=sqlite3.connect(path.as_uri()+"?mode=rw",uri=True,isolation_level=None,timeout=busy_timeout_seconds)
+        else:
+            if os.fspath(db_path)!=":memory:":
+                try:fd=os.open(db_path,os.O_CREAT|os.O_EXCL|os.O_RDWR,0o600)
+                except FileExistsError:pass
+                else:os.close(fd)
+            self.db=sqlite3.connect(db_path,isolation_level=None,timeout=busy_timeout_seconds)
+        try:
+            self.db.row_factory=sqlite3.Row
+            self.db.execute("PRAGMA foreign_keys=ON")
+            if existing:
+                if self.db.execute("PRAGMA journal_mode").fetchone()[0]!="wal":raise FlowError("runtime.not_provisioned")
+            else:self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA secure_delete=ON")
+            if existing:
+                required={(kind.lower(),name) for kind,name in re.findall(r"CREATE\s+(TABLE|INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+(\w+)",_SCHEMA+retention.SCHEMA+horizon.SCHEMA,re.IGNORECASE)}
+                required.update({("table","research_stream"),("table","research_failures"),("index","research_failure_scan"),("trigger","research_failure_insert"),("trigger","research_failure_update")})
+                actual={tuple(row) for row in self.db.execute("SELECT type,name FROM sqlite_master")}
+                if not required<=actual:raise FlowError("runtime.not_provisioned")
+                streams=self.db.execute("SELECT id FROM research_stream").fetchall()
+                if len(streams)!=1:raise FlowError("runtime.not_provisioned")
+                validate_id(streams[0][0])
             else:
-                os.close(fd)
-        self.db = sqlite3.connect(db_path, isolation_level=None, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA secure_delete=ON")
-        self.db.executescript(_SCHEMA)
-        self.db.executescript(retention.SCHEMA)
-        self.db.executescript(horizon.SCHEMA)
-        _provision_feedback(self.db)
+                self.db.executescript(_SCHEMA)
+                self.db.executescript(retention.SCHEMA)
+                self.db.executescript(horizon.SCHEMA)
+                _provision_feedback(self.db)
+        except BaseException:
+            self.db.close();raise
 
     def close(self):
         self.db.close()
@@ -342,13 +374,13 @@ class RuntimeFlow:
 
     @contextmanager
     def _tx(self):
-        self.db.execute("BEGIN IMMEDIATE")
         try:
+            self.db.execute("BEGIN IMMEDIATE")
             yield
             self.db.execute("COMMIT")
-        except BaseException:
-            if self.db.in_transaction:
-                self.db.execute("ROLLBACK")
+        except BaseException as e:
+            if self.db.in_transaction:self.db.execute("ROLLBACK")
+            if self._ingress_attached and sqlite_busy(e):raise FlowBusy("runtime.sqlite_busy") from None
             raise
 
     def _now(self):
@@ -636,6 +668,8 @@ class RuntimeFlow:
             result = self.evaluator(pin, row["raw"].decode("utf-8"), scope, row["source"], row["id"])
             outcome, diagnostics, matches, event = _validate_result(
                 result, load_json(a["pin"]), load_json(row["scope"]), row["source"], row["id"], self.policy.max_event_bytes)
+        except FlowBusy:
+            raise
         except Exception:
             outcome, diagnostics, matches, event = "runtime_failure", ["runtime.execution_failed"], [], None
         now = self._now()

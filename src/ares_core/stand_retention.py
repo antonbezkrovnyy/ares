@@ -5,6 +5,7 @@ No network, raw read, old-launcher downgrade, tombstone expiry, or automatic GC.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from .contracts import canonical_json, load_json
 from .runtime_stand import (RuntimeStand, StandError, CONFIG, FORMAT, RETIREMENT_FORMAT, HORIZON_FORMAT,
                             _owned_file, _read_json, _decode_config)
 from .runtime_retention import RetirementPolicy, retire, need
+from .stand_ingress import exclusive_ingress
 
 
 def _policy(path, digest):
@@ -57,7 +59,7 @@ def main(argv=None):
     try:
         need(a.apply==a.approve_discard_unexported_complete,'retirement.explicit_disposition_required')
         policy=_policy(a.policy,a.policy_sha256)
-        with RuntimeStand.open(a.root,runtime_binary=a.runtime) as stand:
+        with (exclusive_ingress(a.root) if a.apply else nullcontext()), RuntimeStand.open(a.root,runtime_binary=a.runtime) as stand:
             need((policy.scope,policy.source,policy.operator_id)==(stand.scope,stand.source,stand.operator_id),'retirement.scope_denied')
             # Projection manifests live in a separate journal and may still need
             # exact source bytes. Until cross-journal reference tracking exists,
@@ -73,7 +75,7 @@ def main(argv=None):
     except (ValueError,TypeError,OSError) as exc:
         # Never reflect malformed documents, OS paths, or private record contents.
         code=str(exc)
-        if code not in {'stand.busy','retirement.explicit_disposition_required','retirement.policy_digest','retirement.scope_denied',
+        if code not in {'stand.busy','ingress.already_running','retirement.explicit_disposition_required','retirement.policy_digest','retirement.scope_denied',
                         'retirement.batch','retirement.policy_conflict','retirement.installation_policy_conflict','retirement.output_ref_integrity',
                         'retirement.capacity','retirement.policy_shape','retirement.output_disposition','retirement.projection_journal_present'}:
             code='retirement.failed_closed'

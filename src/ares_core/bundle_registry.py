@@ -39,8 +39,10 @@ def _scope(scope, source_id):
 
 
 class BundleRegistry:
-    def __init__(self, path: str | Path, gate, *, mode="active", activation_policy=None):
+    def __init__(self, path: str | Path, gate, *, mode="active", activation_policy=None, busy_timeout_seconds=10):
         _require(mode in {"active", "read_export"}, "registry.mode")
+        _require(type(busy_timeout_seconds) in (int,float) and 0<busy_timeout_seconds<float('inf'),"registry.busy_timeout")
+        self.busy_timeout_seconds=busy_timeout_seconds
         self.mode = mode
         self.activation_policy = activation_policy
         self.path = Path(path)
@@ -59,8 +61,8 @@ class BundleRegistry:
 
     @contextmanager
     def _db(self, write=False):
-        db = (sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-              if self.mode == "read_export" else sqlite3.connect(self.path, timeout=10))
+        db = (sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=self.busy_timeout_seconds)
+              if self.mode == "read_export" else sqlite3.connect(self.path, timeout=self.busy_timeout_seconds))
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
