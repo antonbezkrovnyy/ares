@@ -59,20 +59,25 @@ def read_config(stand):
     budget_check(doc['budget'],scripted=False)
     need(type(doc['parallel']) is int and 1<=doc['parallel']<=CONFIRMED_CHAT_PLAN.max_concurrent and type(doc['poll_seconds']) is int and doc['poll_seconds']>0,'live_service_config')
     return doc
-def provision(stand,key,*,authorize,deadline,timeout,model_calls,tool_calls,poll_seconds,parallel,expires_at_epoch,max_jobs):
+def campaign_limits(max_provider_handoffs=MAX_INT):
+    need(type(max_provider_handoffs) is int and 0<max_provider_handoffs<=MAX_INT,'live_service_campaign_budget')
+    plan=CONFIRMED_CHAT_PLAN
+    return {'max_handoffs':max_provider_handoffs,'max_input_total':min(MAX_INT,max_provider_handoffs*(plan.context_tokens-plan.max_completion_tokens)),'max_output_total':min(MAX_INT,max_provider_handoffs*plan.max_completion_tokens)}
+
+def provision(stand,key,*,authorize,deadline,timeout,model_calls,tool_calls,poll_seconds,parallel,expires_at_epoch,max_jobs,max_provider_handoffs=MAX_INT):
     need(authorize is True and type(key) is bytes and 0<len(key)<=4096 and re.fullmatch(rb'[!-~]+\n?',key) is not None,'live_service_approval')
     mode=stand.reconciler.occurrence_mode(stand.source);need(mode is not None and mode['identity_mode']=='per_occurrence_v1','live_service_occurrence_mode')
     with stand.flow._tx():source=origin.policy_for(stand.flow.db,canonical_json(stand.scope),stand.source)
     need(source is not None and not source[3] and source[1]==mode['origin_policy_digest'] and source[0]['max_raw_ttl_seconds']>=deadline and now()<expires_at_epoch<=source[0]['expires_at_epoch'] and expires_at_epoch*1000<=MAX_INT,'live_service_source')
     need(type(parallel) is int and 1<=parallel<=CONFIRMED_CHAT_PLAN.max_concurrent and type(max_jobs) is int and parallel<=max_jobs<=MAX_INT and type(poll_seconds) is int and poll_seconds>0 and type(timeout) is int and 0<timeout+25<deadline,'live_service_capacity')
-    plan=CONFIRMED_CHAT_PLAN
+    plan=CONFIRMED_CHAT_PLAN;campaign=campaign_limits(max_provider_handoffs)
     budget=budget_check({'model_calls':model_calls,'tool_calls':tool_calls,'max_steps':model_calls+tool_calls,'max_input_tokens':plan.context_tokens-plan.max_completion_tokens,'max_output_tokens':plan.max_completion_tokens,'context_results':CONTEXT_RESULT_LIMIT,'context_evidence':64,'max_corrections':TASK_CORRECTION_LIMIT,'lease_seconds':deadline},scripted=False)
     rounds=ParserRound(stand);gate=_gate(rounds,_denied,_denied,_denied)
     with stand.session.atomic() as db:old=gate._row(db)
     version=old[0]['secret_version'] if old else str(uuid4());account=old[0]['account_id'] if old else str(uuid4())
     raw_source={**{k:source[0][k] for k in ('scope','source','operator_id','runtime_stream_id','generation_id','classification','collector_config_sha256','expires_at_epoch','max_raw_ttl_seconds')},'origin_policy_digest':source[1]}
     cost={'currency':'USD','amount':'0'}
-    e={'format':EGRESS,**rounds.identity,'account_id':account,'endpoint':'https://api.neuraldeep.ru/v1/chat/completions','model':'qwen4-unlim-xl','payer':'customer','route_kind':'customer_provider','classification':CATEGORY,'raw_source':raw_source,'raw_teaching_authorized':True,'secret_version':version,'expires_at_ms':expires_at_epoch*1000,'plan':asdict(plan),'max_handoffs':MAX_INT,'max_input_total':MAX_INT,'max_output_total':MAX_INT,'max_cost':cost,'max_call_cost':cost,'input_rate':'0','output_rate':'0','included_plan_authorized':True}
+    e={'format':EGRESS,**rounds.identity,'account_id':account,'endpoint':'https://api.neuraldeep.ru/v1/chat/completions','model':'qwen4-unlim-xl','payer':'customer','route_kind':'customer_provider','classification':CATEGORY,'raw_source':raw_source,'raw_teaching_authorized':True,'secret_version':version,'expires_at_ms':expires_at_epoch*1000,'plan':asdict(plan),**campaign,'max_cost':cost,'max_call_cost':cost,'input_rate':'0','output_rate':'0','included_plan_authorized':True}
     h={**{k:e[k] for k in ('scope','source','operator_id','account_id','endpoint','model','payer','route_kind','classification','secret_version','expires_at_ms')},'format':HTTPS,'policy_digest':content_digest(e),'streaming':True,'temperature':0,'completion_token_field':'max_tokens','timeout_seconds':timeout,'max_response_wire_bytes':MAX_WIRE_BYTES,'max_key_bytes':4096,'supported_rule_formats':['ares.parser/1.0.0'],'domain':'parser'}
     # Exact same source generation/account on retry. Do not rotate or print credentials.
     directory=stand.root/SECRET
@@ -86,7 +91,7 @@ def provision(stand,key,*,authorize,deadline,timeout,model_calls,tool_calls,poll
     OccurrenceQueue(stand).install(*wire(q),authorize=True)
     config={'format':FORMAT,**rounds.identity,'budget':budget,'parallel':parallel,'poll_seconds':poll_seconds,'provider_policy_digest':content_digest(e),'secret_version':version}
     write_once(stand.root/CONFIG,canonical_json(config))
-    return {'configured':True,'provider':e['model'],'max_parallel_jobs':parallel,'requests_per_minute':plan.requests_per_minute,'task_budget':budget,'raw_retention_seconds':source[0]['max_raw_ttl_seconds'],'queue_capacity':max_jobs,'provider_calls_added_by_command':0}
+    return {'configured':True,'provider':e['model'],'max_parallel_jobs':parallel,'requests_per_minute':plan.requests_per_minute,'task_budget':budget,'raw_retention_seconds':source[0]['max_raw_ttl_seconds'],'queue_capacity':max_jobs,'max_provider_handoffs':campaign['max_handoffs'],'provider_calls_added_by_command':0}
 def _lock(root):
     path=root/'.live-service.lock'
     try:fd=_owned_file(path,create=True)
@@ -187,6 +192,7 @@ def main(argv=None):
     sub=cli.add_subparsers(dest='command',required=True)
     p=sub.add_parser('provision');p.add_argument('--approve-live-neuraldeep',action='store_true',required=True)
     for k in ('deadline','timeout','model-calls','tool-calls','poll-seconds','parallel','expires-at-epoch','max-jobs'):p.add_argument('--'+k,type=int,required=True)
+    p.add_argument('--max-provider-handoffs',type=int,default=MAX_INT)
     p=sub.add_parser('run');p.add_argument('--approve-live-neuraldeep',action='store_true',required=True)
     sub.add_parser('status');a=cli.parse_args(argv)
     try:
@@ -196,7 +202,7 @@ def main(argv=None):
             run(a.root,a.runtime,stop=stop,authorize=a.approve_live_neuraldeep);return 0
         with RuntimeStand.open(a.root,runtime_binary=a.runtime) as s:
             if a.command=='provision':
-                key=sys.stdin.buffer.read(4097);result=provision(s,key,authorize=a.approve_live_neuraldeep,deadline=a.deadline,timeout=a.timeout,model_calls=a.model_calls,tool_calls=a.tool_calls,poll_seconds=a.poll_seconds,parallel=a.parallel,expires_at_epoch=a.expires_at_epoch,max_jobs=a.max_jobs)
+                key=sys.stdin.buffer.read(4097);result=provision(s,key,authorize=a.approve_live_neuraldeep,deadline=a.deadline,timeout=a.timeout,model_calls=a.model_calls,tool_calls=a.tool_calls,poll_seconds=a.poll_seconds,parallel=a.parallel,expires_at_epoch=a.expires_at_epoch,max_jobs=a.max_jobs,max_provider_handoffs=a.max_provider_handoffs)
             else:
                 cfg=read_config(s);result={'configured':True,'parallel':cfg['parallel'],'queue':OccurrenceQueue(s).status(),'provider_calls_added_by_command':0}
             print(canonical_json(result).decode(),flush=True)

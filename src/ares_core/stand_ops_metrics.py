@@ -3,7 +3,7 @@ from pathlib import Path
 import time,sqlite3
 from .contracts import canonical_json,MAX_INT
 from .runtime_stand import _private_dir,_read_json,_decode_config,CONFIG
-from .stand_observability import _readonly,_runtime,_accounting,_OUTCOMES,_AVAIL,_CALL
+from .stand_observability import _readonly,_runtime,_accounting,_feedback,_OUTCOMES,_AVAIL,_CALL
 from .stand_live_inspect import view,JOB_STATES,CANDIDATE_STATES,PUB_STATES
 
 class MetricsError(ValueError):pass
@@ -16,7 +16,7 @@ def observe(root,*,expected_identity=None):
     root,cfg,ident=identity(root)
     if expected_identity is not None and ident!=expected_identity:raise MetricsError('metrics.scope_changed')
     scope,source,operator=(ident[k] for k in ('scope','source','operator_id'));at=int(time.time())
-    result={'observed_at':at,'runtime':None,'live':None,'accounting':None,'preview':None}
+    result={'observed_at':at,'runtime':None,'live':None,'accounting':None,'preview':None,'feedback':None}
     # Independent read-only transactions; no writer lock and no cross-DB atomic claim.
     try:
         with _readonly(root,'runtime.db') as db:
@@ -32,6 +32,10 @@ def observe(root,*,expected_identity=None):
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
             try:result['accounting']=_accounting(db,canonical_json(scope).decode())
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,ArithmeticError):pass
+    except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
+    try:
+        with _readonly(root,'runtime.db') as runtime,_readonly(root,'state.db') as state:
+            result['feedback']=_feedback(runtime,state,canonical_json(scope),canonical_json(scope).decode(),source)
     except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
     if identity(root)[2]!=ident:raise MetricsError('metrics.scope_changed')
     return result
@@ -77,6 +81,10 @@ def render(report):
     if accounting and accounting.get('available'):
         fields('model_',accounting,('calls','unsettled_calls','known_settled_input_tokens','known_settled_output_tokens','accounting_complete'))
         states('model_calls_by_state',accounting['call_states'],(*_CALL,'other'))
+    feedback=report.get('feedback');num('feedback_available',bool(feedback and feedback.get('available')))
+    if feedback and feedback.get('available'):
+        fields('feedback_',feedback,('failure_journal_entries','unconsumed_failure_journal_entries'))
+        states('feedback_occurrences',feedback['occurrences'],('resolved','blocked','awaiting_plan','open','other'))
     num('parser_preview_available',preview is not None)
     if preview is not None:
         states('parser_preview_attempts',preview['hot_attempts_by_state'],('pending','baseline_mismatch','not_retained','unique_match','unknown_format','ambiguous_parser','parser_error','preview_failed','not_evaluated'))

@@ -121,6 +121,9 @@ def main(argv=None):
     a = sub.add_parser("revoke")
     a.add_argument("--approve", action="store_true")
     sub.add_parser("status")
+    a = sub.add_parser("smoke")
+    a.add_argument("--topic", required=True)
+    a.add_argument("--approve-public-query-smoke", action="store_true", required=True)
     args = p.parse_args(argv)
     try:
         with RuntimeStand.open(args.root, runtime_binary=args.runtime) as stand:
@@ -129,10 +132,16 @@ def main(argv=None):
                                  authorize=args.approve_public_query_egress)
             elif args.command == "revoke":
                 result = revoke(stand, authorize=args.approve)
+            elif args.command == "smoke":
+                need(args.approve_public_query_smoke is True, "approval")
+                search = for_task(stand)
+                need(search is not None, "inactive")
+                result, _ = search.search(args.topic)
+                result = {**result, "public_query_only": True, "model_calls": 0}
             else:
                 result = status(stand)
         print(js(result))
-        return 0
+        return 1 if args.command == "smoke" and result["status"] != "results" else 0
     except SearchPolicyError as e:
         print(js({"error": str(e)}))
     except StandError as e:

@@ -1,0 +1,118 @@
+# Explicit private monitoring; independent project and existing external runtime-state.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  FTP_PROXY: ''
+  ALL_PROXY: ''
+  NO_PROXY: ''
+  http_proxy: ''
+  https_proxy: ''
+  ftp_proxy: ''
+  all_proxy: ''
+  no_proxy: ''
+services:
+  metrics:
+    image: '${ARES_MON_OPERATOR:?verified operator image}'
+    user: '65532:65532'
+    environment: *no-proxy
+    entrypoint: [python, -m, ares_core.stand_metrics_server]
+    command: [--root, /var/lib/ares, --token-file, /run/ares-scrape/token, --bind, '0.0.0.0', --port, '9464', --approve-private-network]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    volumes:
+      - runtime-state:/var/lib/ares:ro
+      - type: bind
+        source: '${ARES_MON_SECRETS:?}/exporter-token'
+        target: /run/ares-scrape/token
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [metrics-internal]
+    restart: unless-stopped
+    logging: {driver: none}
+  prometheus:
+    image: '${ARES_MON_PROM_IMAGE:?pinned Prometheus image}'
+    user: '65534:65534'
+    environment: *no-proxy
+    command: [--config.file=/etc/prometheus/ares.yml, --storage.tsdb.path=/prometheus, '--storage.tsdb.retention.time=${ARES_MON_RETENTION_DAYS:?}d', '--storage.tsdb.retention.size=${ARES_MON_RETENTION_BYTES:?}B', --web.listen-address=0.0.0.0:9090]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    volumes:
+      - prometheus-data:/prometheus
+      - type: bind
+        source: ./monitoring/prometheus.yml
+        target: /etc/prometheus/ares.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_MON_SECRETS:?}/prometheus-token'
+        target: /run/ares-scrape/token
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [metrics-internal]
+    restart: unless-stopped
+    logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
+  grafana:
+    image: '${ARES_MON_GRAFANA_IMAGE:?pinned Grafana image}'
+    user: '472:472'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777']
+    environment:
+      <<: *no-proxy
+      GF_SECURITY_ADMIN_USER: ares
+      GF_SECURITY_DISABLE_GRAVATAR: 'true'
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/ares-grafana/password
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+      GF_LOG_MODE: console
+      GF_SERVER_HTTP_ADDR: '0.0.0.0'
+      GF_SERVER_HTTP_PORT: '3000'
+      GF_SERVER_ROOT_URL: '${ARES_MON_GRAFANA_ROOT_URL:?}'
+      GF_SERVER_PROTOCOL: '${ARES_MON_GRAFANA_PROTOCOL:?}'
+      GF_SECURITY_COOKIE_SECURE: '${ARES_MON_COOKIE_SECURE:?}'
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - type: bind
+        source: '${ARES_MON_SECRETS:?}/grafana-password'
+        target: /run/ares-grafana/password
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./monitoring/grafana/datasource.yml
+        target: /etc/grafana/provisioning/datasources/ares.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./monitoring/grafana/dashboards.yml
+        target: /etc/grafana/provisioning/dashboards/ares.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./monitoring/grafana/ares-operations.json
+        target: /var/lib/ares-monitoring/ares-operations.json
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - {target: 3000, published: '${ARES_MON_GRAFANA_PORT:?}', host_ip: '${ARES_MON_GRAFANA_LISTEN:?}', protocol: tcp}
+    networks: [metrics-internal]
+    restart: unless-stopped
+    logging: {driver: local, options: {max-size: '4m', max-file: '2'}}
+networks:
+  metrics-internal: {internal: true}
+volumes:
+  runtime-state:
+    external: true
+    name: '${ARES_MON_RUNTIME_VOLUME:?existing runtime-state}'
+  prometheus-data:
+  grafana-data:

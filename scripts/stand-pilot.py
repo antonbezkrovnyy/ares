@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import subprocess
@@ -21,6 +22,12 @@ IMAGE_ID = re.compile(r'sha256:[a-f0-9]{64}\Z')
 SERVICES = ('nats', 'snapshot-anchor', 'dashboard', 'ingress', 'worker', 'vector')
 LIVE_ACTIONS={'live-origin-info','approve-live-origin','revoke-live-origin','approve-live-family','live-family-status','live-family-tick','revoke-live-family'}
 SERVICE_ACTIONS={'provision-live-learning','start-live-learning','live-learning-status','stop-live-learning'}
+SEARCH_ACTIONS={'provision-live-search','start-live-search','live-search-status','stop-live-search','revoke-live-search','smoke-live-search'}
+SEARCH_IMAGE='searxng/searxng@sha256:5ed0323b5f5f8701264ef65e239a2bd83cb57098f2b971fa30bf79c06eeae271'
+SEARCH_MARKER='pilot-live-search.json'
+SEARCH_CONFIG='searxng-config'
+SEARCH_CATALOG='ares.parser.searxng.catalog/1'
+SEARCH_FIELDS={'max_queries','max_results','timeout_seconds','max_response_bytes','max_result_chars','topics'}
 SHA256=re.compile(r'[a-f0-9]{64}\Z')
 UUID=re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\Z')
 PRIVATE_NETS = tuple(ipaddress.ip_network(x) for x in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
@@ -434,10 +441,95 @@ def live_container(project,env,compose,*,require=False):
             need(len(state)==1 and state[0].get('Type')=='volume' and state[0].get('Name')==project+'_runtime-state'
                  and state[0].get('RW') is True,'pilot.live_runtime_mount')
 
+def search_catalog(path,sha):
+    raw=read_file(path,maxbytes=65536)
+    need(SHA256.fullmatch(sha) is not None and hashlib.sha256(raw).hexdigest()==sha,'pilot.search_catalog_sha')
+    doc=strict_json(raw)
+    need(type(doc) is dict and set(doc)==SEARCH_FIELDS|{'format'} and doc['format']==SEARCH_CATALOG,'pilot.search_catalog')
+    need(all(type(doc[k]) is int and doc[k]>0 for k in SEARCH_FIELDS-{'topics'}),'pilot.search_catalog')
+    need(type(doc['topics']) is list and 0<len(doc['topics'])<=128 and doc['max_queries']<=len(doc['topics'])
+         and doc['max_results']<=10 and doc['timeout_seconds']<=60 and doc['max_response_bytes']<=2*1024*1024
+         and doc['max_result_chars']<=2048,'pilot.search_catalog')
+    need(all(type(t) is dict and set(t)=={'id','label','public_query'} and all(type(t[k]) is str and t[k] for k in t)
+             for t in doc['topics']),'pilot.search_catalog')
+    return doc
+
+
+def search_settings(root,*,create=False):
+    d=root/SEARCH_CONFIG
+    if create and not d.exists() and not d.is_symlink():d.mkdir(mode=0o700)
+    private_dir(d);path=d/'settings.yml'
+    def render(key):
+        return ('use_default_settings: true\ngeneral:\n  debug: false\nserver:\n  bind_address: "0.0.0.0"\n'
+                '  port: 8080\n  secret_key: "'+key+'"\n  limiter: false\n  public_instance: false\n'
+                '  image_proxy: false\nsearch:\n  formats: [html, json]\n').encode('ascii')
+    if create and not path.exists() and not path.is_symlink():write_once(path,render(secrets.token_hex(32)),mode=0o644)
+    raw=read_file(path,private=False,maxbytes=4096)
+    need(stat.S_IMODE(path.lstat().st_mode)==0o644,'pilot.search_settings_mode')
+    m=re.search(rb'  secret_key: "([a-f0-9]{64})"\n',raw)
+    need(m is not None and raw==render(m[1].decode('ascii')),'pilot.search_settings')
+    return d,hashlib.sha256(raw).hexdigest()
+
+
+def search_receipt(root,project,live,service_configured):
+    path=root/SEARCH_MARKER
+    if not path.exists() and not path.is_symlink():return None
+    d=strict_json(read_file(path));fields={'project','source','origin_policy_digest','catalog_sha256','policy_digest','settings_sha256','image_id'}
+    need(type(d) is dict and set(d)==fields and service_configured and live is not None
+         and d['project']==project and d['source']==live['source'] and d['origin_policy_digest']==live['policy_digest']
+         and all(type(d[k]) is str and SHA256.fullmatch(d[k]) for k in ('catalog_sha256','policy_digest','settings_sha256'))
+         and type(d['image_id']) is str and IMAGE_ID.fullmatch(d['image_id']),'pilot.search_receipt')
+    _,sha=search_settings(root);need(sha==d['settings_sha256'],'pilot.search_settings_changed')
+    return d
+
+
+def search_image(env,*,pull=False):
+    if pull:run(['docker','pull',SEARCH_IMAGE],env=env,reason='pilot.search_image_pull',timeout=300)
+    image=run(['docker','image','inspect',SEARCH_IMAGE,'--format','{{.Id}}'],env=env,collect=True,
+              reason='pilot.search_image_missing').decode().strip()
+    need(IMAGE_ID.fullmatch(image) is not None,'pilot.search_image_identity')
+    return image
+
+
+def search_container(project,env,compose,receipt,*,require=False,healthy=False):
+    ids=compose('ps','-a','-q','searxng',collect=True).decode().split()
+    if not ids:
+        need(not require,'pilot.search_container_missing');return {'running':False,'health':'absent'}
+    need(len(ids)==1 and re.fullmatch(r'[a-f0-9]{12,64}',ids[0]),'pilot.search_container_identity')
+    def inspect(fmt):
+        return strict_json(run(['docker','inspect',ids[0],'--format',fmt],env=env,collect=True))
+    labels=inspect('{{json .Config.Labels}}');need(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')=='searxng','pilot.search_container_identity')
+    need(inspect('{{json .Image}}')==receipt['image_id'] and inspect('{{json .HostConfig.PortBindings}}') in (None,{})
+         and inspect('{{json .HostConfig.LogConfig.Type}}')=='none','pilot.search_container_identity')
+    mounts=inspect('{{json .Mounts}}');conf=[m for m in mounts if m.get('Destination')=='/etc/searxng']
+    need(len(conf)==1 and conf[0].get('Type')=='bind' and conf[0].get('Source')==env['ARES_SEARXNG_CONFIG_DIR'] and conf[0].get('RW') is False
+         and all(m.get('Destination') in ('/etc/searxng','/var/cache/searxng') for m in mounts),'pilot.search_container_mount')
+    network=inspect('{{json .NetworkSettings.Networks}}')
+    need(set(network)=={project+'_parser-search',project+'_parser-search-egress'},'pilot.search_container_network')
+    for name,internal in ((project+'_parser-search',True),(project+'_parser-search-egress',False)):
+        value=strict_json(run(['docker','network','inspect',name,'--format','{{json .Internal}}'],env=env,collect=True))
+        need(value is internal,'pilot.search_network_isolation')
+    environment=inspect('{{json .Config.Env}}')
+    need(type(environment) is list and all(not x.split('=',1)[0].startswith(('ARES_','PARSER_','EMBED_','OPENAI_')) for x in environment),'pilot.search_container_environment')
+    st=inspect('{{json .State}}');result={'running':st.get('Running') is True,'health':(st.get('Health') or {}).get('Status','unknown')}
+    need(not healthy or (result['running'] and result['health']=='healthy'),'pilot.search_unhealthy')
+    return result
+
+
+def search_worker_network(project,env,compose,*,require=False):
+    ids=compose('ps','-a','-q','live-parser',collect=True).decode().split()
+    if not ids:need(not require,'pilot.search_worker_missing');return
+    need(len(ids)==1 and re.fullmatch(r'[a-f0-9]{12,64}',ids[0]),'pilot.search_worker_identity')
+    networks=strict_json(run(['docker','inspect',ids[0],'--format','{{json .NetworkSettings.Networks}}'],env=env,collect=True))
+    need({project+'_parser-search',project+'_live-provider-egress'}<=set(networks),'pilot.search_worker_requires_explicit_recreate')
+    need(strict_json(run(['docker','network','inspect',project+'_parser-search','--format','{{json .Internal}}'],env=env,collect=True)) is True,
+         'pilot.search_network_isolation')
+
+
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain',*sorted(LIVE_ACTIONS|SERVICE_ACTIONS)):
+    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain',*sorted(LIVE_ACTIONS|SERVICE_ACTIONS|SEARCH_ACTIONS)):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
@@ -455,8 +547,18 @@ def parse(argv=None):
             q.add_argument('--approve-live-neuraldeep',required=True,action='store_true')
             for k in ('deadline','timeout','model-calls','tool-calls','poll-seconds','parallel','expires-at-epoch','max-jobs'):
                 q.add_argument('--'+k,type=int,required=True)
+            q.add_argument('--max-provider-handoffs',type=int)
         if name=='start-live-learning':q.add_argument('--approve-live-neuraldeep',required=True,action='store_true')
         if name=='stop-live-learning':q.add_argument('--approve',required=True,action='store_true')
+        if name=='provision-live-search':
+            q.add_argument('--catalog',type=Path,required=True)
+            q.add_argument('--catalog-sha256',required=True)
+            q.add_argument('--expires-at-epoch',type=int,required=True)
+            q.add_argument('--approve-public-query-egress',action='store_true',required=True)
+        if name in {'stop-live-search','revoke-live-search'}:q.add_argument('--approve',required=True,action='store_true')
+        if name=='smoke-live-search':
+            q.add_argument('--topic',required=True)
+            q.add_argument('--approve-public-query-smoke',required=True,action='store_true')
 
         if name=='drain':
             q.add_argument('--approve-sources-quiesced',action='store_true',required=True)
@@ -501,12 +603,15 @@ def main(argv=None):
         if service_marker.exists() or service_marker.is_symlink():
             sm=strict_json(read_file(service_marker));need(sm=={'project':project,'source':live['source'] if live else None,'configured':True},'pilot.live_learning_marker')
             service_configured=True
+        search=search_receipt(root,project,live,service_configured)
+        need(a.action not in SEARCH_ACTIONS or (service_configured and live is not None and a.delivery_v2 and a.disk_buffer and a.control_profile),'pilot.search_requires_live_service')
+        need(a.action not in SEARCH_ACTIONS-{'provision-live-search'} or search is not None,'pilot.search_not_configured')
 
         need((live is None and a.action not in LIVE_ACTIONS) or a.delivery_v2,'pilot.live_origin_v2_required')
         need(a.action not in SERVICE_ACTIONS or (live is not None and a.delivery_v2 and a.disk_buffer and a.control_profile),'pilot.live_learning_requires_attested_disk_control')
         need(not (a.action in {'approve-live-family','live-family-status','live-family-tick','revoke-live-family'} and (a.disk_buffer or a.control_profile)),'pilot.live_family_v2_memory_only')
         need(live is None or a.action!='activate-horizon','pilot.live_origin_horizon_already_bound')
-        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain','live-origin-info','approve-live-origin','revoke-live-origin',*SERVICE_ACTIONS}),'pilot.control_profile_requires_v2_disk_lifecycle')
+        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain','live-origin-info','approve-live-origin','revoke-live-origin',*SERVICE_ACTIONS,*SEARCH_ACTIONS}),'pilot.control_profile_requires_v2_disk_lifecycle')
         conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
                     else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
                     else (root/'pilot.json',root/'pilot-vector.toml'))
@@ -587,6 +692,17 @@ def main(argv=None):
             base+=['--profile','disk-tools']
         if a.action in SERVICE_ACTIONS or service_configured:
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-live-service.yaml')]
+        search_doc=None
+        if search is not None or a.action=='provision-live-search':
+            if a.action=='provision-live-search':
+                search_doc=search_catalog(a.catalog,a.catalog_sha256)
+                if search is not None:need(search['catalog_sha256']==a.catalog_sha256,'pilot.search_catalog_changed')
+            sd,ssha=search_settings(root,create=a.action=='provision-live-search')
+            env['ARES_SEARXNG_CONFIG_DIR']=str(sd)
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-searxng.yaml')]
+            base+=['--profile','search']
+            if search is not None:
+                need(search_image(env)==search['image_id'],'pilot.search_image_changed')
         def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
                     combine_stderr=False, ci_diagnostic=False,input_bytes=None):
             return run(base + list(args), env=env, collect=collect, reason=reason,
@@ -622,6 +738,54 @@ def main(argv=None):
                      and status.get('generation_id')==live['generation_id']
                      and status.get('collector_config_sha256')==config_sha,'pilot.live_origin_policy_mismatch')
             return status
+        if a.action in SEARCH_ACTIONS:
+            existing_volume()
+            if a.action=='provision-live-search':
+                need(a.approve_public_query_egress and search_doc is not None,'pilot.search_approval')
+                st=origin_status();need(st.get('active') is True and st.get('research_identity_mode')=='per_occurrence_v1'
+                     and type(a.expires_at_epoch) is int and int(time.time())<a.expires_at_epoch<=st['expires_at_epoch'],'pilot.search_origin')
+                search_worker_network(project,env,compose)
+                policy={'format':'ares.parser.searxng.policy/1',**{k:st[k] for k in ('scope','source','operator_id')},
+                        'expires_at_epoch':a.expires_at_epoch,'public_query_egress_authorized':True,
+                        **{k:search_doc[k] for k in SEARCH_FIELDS}}
+                raw=json.dumps(policy,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
+                sha=hashlib.sha256(raw).hexdigest()
+                image_id=search_image(env,pull=search is None)
+                result=strict_json(compose(*live_policy_stdin('ares_core.stand_live_search','--approve-public-query-egress',sha),
+                    input_bytes=raw,collect=True,timeout=180,reason='pilot.search_policy_approval'))
+                need(result.get('configured') is True and result.get('enabled') is True and result.get('policy_digest')==sha
+                     and result.get('raw_egress_authorized') is False,'pilot.search_policy_receipt')
+                write_once(root/SEARCH_MARKER,json_bytes({'project':project,'source':c['source'],'origin_policy_digest':live['policy_digest'],
+                    'catalog_sha256':a.catalog_sha256,'policy_digest':sha,'settings_sha256':ssha,'image_id':image_id}))
+            elif a.action=='start-live-search':
+                result=live_admin('ares_core.stand_live_search','status')
+                need(result.get('enabled') is True and result.get('policy_digest')==search['policy_digest'],'pilot.search_policy_inactive')
+                search_container(project,env,compose,search)
+                compose('up','--pull','never','--no-build','--detach','--wait','--wait-timeout','180','--no-recreate','searxng',
+                        reason='pilot.search_start',timeout=240)
+                result={**result,'service':search_container(project,env,compose,search,require=True,healthy=True)}
+            elif a.action=='stop-live-search':
+                need(a.approve,'pilot.search_stop_approval')
+                search_container(project,env,compose,search,require=True)
+                compose('stop','searxng',reason='pilot.search_stop')
+                result={'service':search_container(project,env,compose,search,require=True)}
+                need(not result['service']['running'],'pilot.search_not_stopped')
+            elif a.action=='revoke-live-search':
+                result=live_admin('ares_core.stand_live_search','revoke','--approve')
+                need(result.get('enabled') is False and result.get('policy_digest')==search['policy_digest'],'pilot.search_revoke_receipt')
+            elif a.action=='smoke-live-search':
+                need(a.approve_public_query_smoke and re.fullmatch(r'[a-z][a-z0-9_.-]{0,63}',a.topic),'pilot.search_smoke_approval')
+                search_container(project,env,compose,search,require=True,healthy=True)
+                result=strict_json(compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','live-parser',
+                    '-m','ares_core.stand_live_search','--root','/var/lib/ares','smoke','--topic',a.topic,'--approve-public-query-smoke',
+                    collect=True,timeout=180,reason='pilot.search_smoke_failed'))
+                need(result.get('status')=='results' and result.get('result_count',0)>0 and result.get('model_calls')==0
+                     and result.get('public_query_only') is True,'pilot.search_smoke_receipt')
+            else:
+                result=live_admin('ares_core.stand_live_search','status')
+                need(result.get('policy_digest')==search['policy_digest'],'pilot.search_policy_receipt')
+                result={**result,'service':search_container(project,env,compose,search)}
+            print(json.dumps(result,sort_keys=True));return 0
         if a.action in SERVICE_ACTIONS:
             existing_volume()
             if a.action in {'provision-live-learning','start-live-learning'}:
@@ -632,6 +796,8 @@ def main(argv=None):
                 args=[]
                 for name in ('deadline','timeout','model_calls','tool_calls','poll_seconds','parallel','expires_at_epoch','max_jobs'):
                     args+=['--'+name.replace('_','-'),str(getattr(a,name))]
+                if a.max_provider_handoffs is not None:
+                    need(0<a.max_provider_handoffs<=9007199254740991,'pilot.live_learning_campaign_budget');args+=['--max-provider-handoffs',str(a.max_provider_handoffs)]
                 proc=subprocess.run(base+list(prefix)+['provision','--approve-live-neuraldeep',*args],env=env,input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=180,check=False)
                 if proc.returncode:
                     try:
@@ -645,7 +811,9 @@ def main(argv=None):
             elif a.action=='start-live-learning':
                 result=strict_json(compose(*prefix,'status',collect=True,reason='pilot.live_learning_not_configured',timeout=180))
                 need(result.get('configured') is True,'pilot.live_learning_not_configured')
+                if search is not None:search_worker_network(project,env,compose)
                 compose('up','--pull','never','--no-build','--detach','--no-recreate','live-parser',reason='pilot.live_learning_start')
+                if search is not None:search_worker_network(project,env,compose,require=True)
                 service=service_state(project,'live-parser',env)
                 need(service['running'],'pilot.live_learning_not_running')
                 result={**result,'service_running':service['running'],'service_state':service}
@@ -834,7 +1002,7 @@ def main(argv=None):
                 except PilotError:print(json.dumps({'buffer_mode':'disk','metrics':'unavailable'}),flush=True)
             sys.stdout.buffer.write(compose('ps', '-a', '--format',
                                             '{{.Name}} {{.Service}} {{.State}} {{.Health}}',
-                                            *(tuple(x for x in SERVICES if x!='worker') if a.control_profile else SERVICES), *(['live-parser'] if service_configured else []), collect=True))
+                                            *(tuple(x for x in SERVICES if x!='worker') if a.control_profile else SERVICES), *(['live-parser'] if service_configured else []), *(['searxng'] if search is not None else []), collect=True))
             sys.stdout.flush()
             ok=True
             try:
@@ -857,6 +1025,9 @@ def main(argv=None):
         if a.action == 'stop':
             compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
             if service_configured and running('live-parser'):compose('stop','live-parser',timeout=3700)
+            if search is not None and running('searxng'):
+                search_container(project,env,compose,search,require=True)
+                compose('stop','searxng',reason='pilot.search_stop')
             if a.control_profile:
                 compose('stop','ingress','snapshot-anchor','dashboard');control_script('stand-control.py','stop',root,env)
             else:compose('stop', 'ingress', 'worker', 'snapshot-anchor', 'dashboard')

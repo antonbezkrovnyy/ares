@@ -1,0 +1,17 @@
+# Explicit HTTPS mode with owner-provided certificate and private key.
+services:
+  grafana:
+    environment:
+      GF_SERVER_CERT_FILE: /run/ares-grafana/tls.crt
+      GF_SERVER_CERT_KEY: /run/ares-grafana/tls.key
+    volumes:
+      - type: bind
+        source: '${ARES_MON_SECRETS:?}/tls.crt'
+        target: /run/ares-grafana/tls.crt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: '${ARES_MON_SECRETS:?}/tls.key'
+        target: /run/ares-grafana/tls.key
+        read_only: true
+        bind: {create_host_path: false}

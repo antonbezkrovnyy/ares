@@ -15,7 +15,7 @@ METRICS={
     'observed_unixtime_seconds','runtime_available','runtime_accepted_observations','runtime_accepted_duplicate_deliveries','runtime_accepted_deliveries','runtime_attempts','runtime_replay_attempts','runtime_last_received_age_seconds','runtime_last_completed_age_seconds',
     'runtime_retirement_accepted_lifetime','runtime_retirement_retired_complete','runtime_retirement_duplicate_deliveries_lifetime','runtime_retirement_tombstones','runtime_horizon_stale_delivery_attempts','runtime_horizon_expired_v2_tombstones',
     'runtime_buffer_physically_retained_count','runtime_buffer_physically_retained_bytes','runtime_buffer_expired_unswept_count','runtime_buffer_recoverable_by_retention_count','runtime_buffer_oldest_recoverable_age_seconds',
-    'runtime_backlog_recorded_received_pending','runtime_backlog_processable_by_retention','runtime_backlog_oldest_processable_age_seconds','live_metadata_available','live_configured','live_policy_queue_policy_revoked','live_policy_queue_policy_expires_at_epoch','live_capacity_jobs','live_capacity_parallel','live_queue_expired_skipped','live_queue_enqueued','live_queue_capacity_blocked','accounting_available','model_calls','model_unsettled_calls','model_known_settled_input_tokens','model_known_settled_output_tokens','model_accounting_complete','parser_preview_available'
+    'runtime_backlog_recorded_received_pending','runtime_backlog_processable_by_retention','runtime_backlog_oldest_processable_age_seconds','live_metadata_available','live_configured','live_policy_queue_policy_revoked','live_policy_queue_policy_expires_at_epoch','live_capacity_jobs','live_capacity_parallel','live_queue_expired_skipped','live_queue_enqueued','live_queue_capacity_blocked','accounting_available','feedback_available','feedback_failure_journal_entries','feedback_unconsumed_failure_journal_entries','model_calls','model_unsettled_calls','model_known_settled_input_tokens','model_known_settled_output_tokens','model_accounting_complete','parser_preview_available'
 }
 # "model_calls" scalar and labelled series must have distinct names in Prometheus.
 LABEL_STATES={
@@ -24,6 +24,7 @@ LABEL_STATES={
     'live_jobs':('queued','claimed','expired','revoked','blocked','needs_reconcile','staged'),
     'live_candidates':('intent','prepared','started','staged','blocked','needs_reconcile'),
     'live_publications':('provisional_published','reused_existing_lexical','blocked_conflict','blocked_not_eligible'),
+    'feedback_occurrences':('resolved','blocked','awaiting_plan','open','other'),
     'model_calls_by_state':('reserved','dispatched','unknown','settled','released','other'),
     'parser_preview_attempts':('pending','baseline_mismatch','not_retained','unique_match','unknown_format','ambiguous_parser','parser_error','preview_failed','not_evaluated')
 }

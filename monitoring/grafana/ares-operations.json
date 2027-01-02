@@ -1,0 +1,628 @@
+{
+  "uid": "ares-operations",
+  "title": "ARES Operations",
+  "tags": [
+    "ares",
+    "owner-local"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Scrape and metadata availability",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"ares\"}",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_runtime_available",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "C",
+          "expr": "ares_ops_live_metadata_available",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "D",
+          "expr": "ares_ops_accounting_available",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "E",
+          "expr": "ares_ops_feedback_available",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "F07 accepted (lifetime if configured)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_runtime_retirement_accepted_lifetime or ares_ops_runtime_accepted_observations",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Retained buffer bytes",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_runtime_buffer_physically_retained_bytes",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "F07 outcomes (hot records)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_runtime_outcomes",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Unknown work and retention pressure",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_runtime_backlog_recorded_received_pending",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_runtime_backlog_processable_by_retention",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "C",
+          "expr": "ares_ops_runtime_buffer_expired_unswept_count",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "K06 feedback",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_feedback_failure_journal_entries",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_feedback_unconsumed_failure_journal_entries",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "C",
+          "expr": "ares_ops_feedback_occurrences",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Live occurrence queue",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_live_jobs",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Live lexical research candidates",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_live_candidates",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Provisional publication and reuse",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_live_publications",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Parser-only runtime preview (not normalized)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_parser_preview_attempts",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Model call accounting",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_model_calls_by_state",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{state}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_model_unsettled_calls",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Known settled tokens",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_model_known_settled_input_tokens",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_model_known_settled_output_tokens",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Configured live capacity",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_live_capacity_jobs",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_live_capacity_parallel",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "C",
+          "expr": "ares_ops_live_queue_capacity_blocked",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Collector age and stale deliveries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ares-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ares_ops_runtime_last_received_age_seconds",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        },
+        {
+          "refId": "B",
+          "expr": "ares_ops_runtime_horizon_stale_delivery_attempts",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{__name__}}"
+        }
+      ]
+    }
+  ]
+}

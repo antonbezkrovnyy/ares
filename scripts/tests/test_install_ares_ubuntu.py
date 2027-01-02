@@ -82,3 +82,12 @@ class InstallerTests(TestCase):
             self.assertEqual(run(),['scripts/stand-control.py','verify-provision',td])
             receipt.unlink();receipt.symlink_to(root/'missing')
             self.assertEqual(run(),['scripts/stand-control.py','verify-provision',td])
+
+    def test_monitoring_plan_explicit_retention_and_ports(self):
+        opts=('--monitoring-port','8444','--monitoring-retention-days','7','--monitoring-retention-bytes','1073741824')
+        self.run_plan(*opts,ok=False)
+        plan=self.run_plan('--approve-monitoring',*opts)
+        self.assertIn('monitoring=1',plan);self.assertIn('monitoring_retention_bytes=1073741824',plan)
+        for port in ('443','5514','8443','8765','65536'):
+            self.run_plan('--approve-monitoring','--monitoring-port',port,*opts[2:],ok=False)
+        self.run_plan('--approve-monitoring',ok=False)

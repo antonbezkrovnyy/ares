@@ -95,7 +95,7 @@ case "$action" in
     operator)
         [ "$#" -gt 0 ] || usage
         case "$1" in
-            init|status|collect|pending|observation|feedback|admit-native|activate-native|rollback-native|replay-native|export|read-export|publish-outbox) ;;
+            init|status|observe|collect|pending|observation|feedback|admit-native|activate-native|rollback-native|replay-native|export|read-export|publish-outbox) ;;
             *) fail 'Choose a RuntimeStand command; the operator root and executable are fixed.';;
         esac
         run_operator "$@"

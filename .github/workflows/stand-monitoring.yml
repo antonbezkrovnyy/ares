@@ -1,0 +1,54 @@
+name: Private monitoring acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'compose.stand*.yaml'
+      - 'monitoring/**'
+      - 'src/ares_core/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - '.github/workflows/stand-monitoring.yml'
+  push:
+    branches: [main, integration/next-acceptance]
+    paths:
+      - 'compose.stand*.yaml'
+      - 'monitoring/**'
+      - 'src/ares_core/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - '.github/workflows/stand-monitoring.yml'
+permissions:
+  contents: read
+jobs:
+  monitoring:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [http-loopback, https-loopback]
+    steps:
+      - name: Check out exact public revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-monitoring"
+          cd "$RUNNER_TEMP/ares-monitoring"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Local monitoring launcher tests
+        working-directory: ${{ runner.temp }}/ares-monitoring
+        run: python3 -m unittest discover -s scripts/tests -p test_stand_monitoring.py
+      - name: Actual pinned images, private scrape and Grafana query
+        working-directory: ${{ runner.temp }}/ares-monitoring
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$PROTOCOL" = https-loopback ]; then args+=(--https); fi
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 scripts/stand-monitoring-ci.py "${args[@]}"

@@ -1,0 +1,49 @@
+name: Private SearXNG acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, integration/next-acceptance]
+    paths:
+      - '.github/workflows/stand-searxng.yml'
+      - 'compose.stand-searxng*.yaml'
+      - 'compose.stand-live-service.yaml'
+      - 'scripts/stand-searxng-ci.py'
+      - 'scripts/stand-pilot.py'
+      - 'scripts/install-ares-ubuntu.sh'
+      - 'scripts/tests/test_stand_search.py'
+      - 'scripts/tests/test_install_ares_search.py'
+      - 'src/ares_core/parser_searxng.py'
+      - 'src/ares_core/stand_live_search.py'
+      - 'src/ares_core/parser_research.py'
+      - 'src/ares_core/stand_live_raw_runner.py'
+      - 'tests/test_parser_searxng.py'
+      - 'tests/test_stand_live_search.py'
+      - 'tests/stand_searxng_container_check.py'
+      - 'Dockerfile'
+permissions: {}
+jobs:
+  internal-search:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Fetch exact public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          src="$RUNNER_TEMP/ares-searxng"
+          git init --quiet "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - name: Host policy and launcher guard tests
+        working-directory: ${{ runner.temp }}/ares-searxng
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_stand_search.py
+          python3 -m unittest discover -s scripts/tests -p test_install_ares_search.py
+          PYTHONPATH=src:tests python3 -m unittest -v test_parser_searxng
+      - name: Real pinned image and internal fake upstream
+        working-directory: ${{ runner.temp }}/ares-searxng
+        run: python3 scripts/stand-searxng-ci.py --approve-disposable-ci

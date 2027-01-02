@@ -3,10 +3,10 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
 while (($#)); do
     case "$1" in
-      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls)
+      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls|--search-catalog|--search-catalog-sha256|--monitoring-port|--monitoring-retention-days|--monitoring-retention-bytes)
         (($# >= 2)) || die "Missing argument: $1"
         case "$1" in
           --release) release=$2;; --source-commit) commit=$2;; --directory) base=$2;;
@@ -17,6 +17,8 @@ while (($#)); do
           --live-parallel) live_parallel=$2;; --live-task-deadline) live_deadline=$2;;
           --live-model-timeout) live_timeout=$2;; --live-model-calls) live_model_calls=$2;;
           --live-tool-calls) live_tool_calls=$2;;
+          --search-catalog) search_catalog=$2;; --search-catalog-sha256) search_sha=$2;;
+          --monitoring-port) monitor_port=$2;; --monitoring-retention-days) monitor_days=$2;; --monitoring-retention-bytes) monitor_bytes=$2;;
         esac; shift 2;;
       --approve-fresh-install) approve=1; shift;;
       --approve-persistent-raw-buffer) raw=1; shift;;
@@ -24,6 +26,8 @@ while (($#)); do
       --approve-public-vector-ingress) public_vector=1; shift;;
       --approve-direct-https) https=1; shift;;
       --approve-live-neuraldeep) live=1; shift;;
+      --approve-public-query-egress) search=1; shift;;
+      --approve-monitoring) monitor=1; shift;;
       --dry-run) dry=1; shift;;
       *) die "Unknown option: $1";;
     esac
@@ -66,6 +70,45 @@ if ((live)); then
     done
     ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_buffer>=live_parallel && live_buffer<=live_metadata && live_buffer<=2199023255551 && live_metadata<=9007199254740991 && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
     plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_buffer_count=%s\nlive_metadata_limit=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
+fi
+if [[ -n "$search_catalog$search_sha" || "$search" == 1 ]]; then
+    [[ "$live" == 1 && "$search" == 1 && "$search_catalog" == /* && "$search_sha" =~ ^[a-f0-9]{64}$ ]] || die 'Public search requires live learning, private catalog, exact SHA and explicit approval.'
+    python3 -I - "$search_catalog" "$search_sha" <<'PYSEARCH'
+import hashlib,json,os,re,stat,sys,unicodedata
+try:
+    path,sha=sys.argv[1:]
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and 0<st.st_size<=65536
+        raw=f.read(65537);assert len(raw)==st.st_size and hashlib.sha256(raw).hexdigest()==sha
+    def pairs(xs):
+        d={}
+        for k,v in xs:
+            assert k not in d
+            d[k]=v
+        return d
+    p=json.loads(raw,object_pairs_hook=pairs);fields={'format','max_queries','max_results','timeout_seconds','max_response_bytes','max_result_chars','topics'}
+    assert type(p) is dict and set(p)==fields and p['format']=='ares.parser.searxng.catalog/1'
+    assert all(type(p[k]) is int and p[k]>0 for k in fields-{'format','topics'})
+    assert type(p['topics']) is list and 0<len(p['topics'])<=128 and p['max_queries']<=len(p['topics']) and p['max_results']<=10 and p['timeout_seconds']<=60 and p['max_response_bytes']<=2*1024*1024 and p['max_result_chars']<=2048
+    seen=set()
+    for t in p['topics']:
+        assert type(t) is dict and set(t)=={'id','label','public_query'} and all(type(t[k]) is str and t[k] for k in t)
+        assert re.fullmatch(r'[a-z][a-z0-9_.-]{0,63}',t['id']) and t['id'] not in seen;seen.add(t['id'])
+        assert len(t['label'])<=128 and len(t['public_query'])<=300 and all(not unicodedata.category(c).startswith('C') for c in t['label']+t['public_query'])
+        assert not re.search(r'(?i)bearer\s+|sk-[a-z0-9_-]{8,}|(?:password|passwd|secret|api[_-]?key|token)\s*[:=]|https?://|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}\b',t['public_query'])
+except (AssertionError,OSError,ValueError,TypeError,KeyError):
+    raise SystemExit('Installer: invalid private public-search catalog or digest.')
+PYSEARCH
+    plan+=$(printf '\nlive_search=1\nsearch_catalog_sha256=%s' "$search_sha")
+fi
+if [[ -n "$monitor_port$monitor_days$monitor_bytes" || "$monitor" == 1 ]]; then
+    [[ "$monitor" == 1 ]] || die 'Monitoring requires explicit approval.'
+    for v in "$monitor_port" "$monitor_days" "$monitor_bytes"; do
+        [[ "$v" =~ ^[1-9][0-9]{0,15}$ ]] || die 'Explicit positive monitoring port and retention limits required.'
+    done
+    ((monitor_port>=1024 && monitor_port<=65535 && monitor_port!=port && monitor_port!=8443 && monitor_port!=8765 && monitor_bytes<=9007199254740991)) || die 'Monitoring port or retention limit invalid.'
+    plan+=$(printf '\nmonitoring=1\nmonitoring_port=%s\nmonitoring_retention_days=%s\nmonitoring_retention_bytes=%s' "$monitor_port" "$monitor_days" "$monitor_bytes")
 fi
 if ((dry)); then
     printf '%s\n' "$plan" 'Fresh rootful Docker; NATS/PG/Temporal private; Vector V2 disk buffer; dashboard loopback or TLS; no corpus or model dispatch during dry run. No changes made.'
@@ -209,11 +252,40 @@ PYTHON
         unset key
     }
     phase live-provider provision_live
+    if ((search)); then
+        phase live-search-policy pilot provision-live-search "$D" "${flags[@]}" --catalog "$search_catalog" --catalog-sha256 "$search_sha" --expires-at-epoch "$live_until" --approve-public-query-egress
+        pilot start-live-search "$D" "${flags[@]}"
+    fi
 fi
 # Do not recreate, stop or delete existing services/volumes.
 pilot start "$D" "${flags[@]}"
 if ((live)); then pilot start-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep; fi
 pilot status "$D" "${flags[@]}"
+if ((monitor)); then
+    monitor_init(){
+        local args=(--port "$monitor_port" --retention-days "$monitor_days" --retention-bytes "$monitor_bytes")
+        if ((https)); then
+            local tls="$base/monitoring-tls"
+            if [[ ! -e "$tls" && ! -L "$tls" ]]; then
+                mkdir -m700 "$tls"
+                openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 -subj '/CN=ARES Grafana' -addext "subjectAltName=IP:$public" -keyout "$tls/key.pem" -out "$tls/cert.pem" >/dev/null 2>&1
+                chmod 600 "$tls/key.pem" "$tls/cert.pem"
+            fi
+            private_dir "$tls"; private_file "$tls/key.pem"; private_file "$tls/cert.pem"
+            args+=(--listen "$bind" --access-ip "$public" --approve-direct-https --tls-cert "$tls/cert.pem" --tls-key "$tls/key.pem")
+        fi
+        python3 scripts/stand-monitoring.py init "$D" "${args[@]}"
+    }
+    phase monitoring-init monitor_init
+    phase monitoring-install python3 scripts/stand-monitoring.py install "$D"
+    python3 scripts/stand-monitoring.py start "$D"
+    if ((https)); then
+        printf 'Grafana: https://%s:%s/d/ares-operations (username ares; verify certificate fingerprint).\n' "$public" "$monitor_port"
+        openssl x509 -in "$base/monitoring-tls/cert.pem" -noout -fingerprint -sha256
+    else
+        printf 'Grafana local: http://127.0.0.1:%s/d/ares-operations (username ares).\n' "$monitor_port"
+    fi
+fi
 if ((https)); then
     phase https-image docker pull nginx:1.30.9-alpine-slim
     args=("$public" "$bind" --port 8443)
@@ -235,6 +307,7 @@ fi
 pilot url "$D" "${flags[@]}"
 if ((live)); then
     printf 'Vector TCP/UDP: %s:%s. Live Parser learning enabled; no automatic corpus feed. Parser-only provisional output is not normalized output.\n' "$listen" "$port"
+    if ((search)); then printf 'Private SearXNG enabled for approved public documentation topics only. No search was submitted by installer.\n'; fi
 else
     printf 'Vector TCP/UDP: %s:%s. No logs sent, no corpus loaded, no model dispatched.\n' "$listen" "$port"
 fi

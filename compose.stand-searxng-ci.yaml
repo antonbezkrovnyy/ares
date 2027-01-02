@@ -1,0 +1,30 @@
+# Disposable hosted CI only: production SearXNG image, entirely internal fake upstream.
+# Merge after compose.stand-searxng.yaml; no runtime volume or egress on live-parser.
+services:
+  live-parser:
+    networks: !override [parser-search]
+    volumes: !reset []
+    restart: 'no'
+  searxng:
+    networks: !override [parser-search]
+    restart: 'no'
+  search-fixture:
+    image: '${COMPOSE_PROJECT_NAME:?Disposable project}-operator'
+    user: '65532:65532'
+    entrypoint: [python, /opt/ares/tests/stand_searxng_container_check.py, peer]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    networks: [parser-search]
+    restart: 'no'
+    logging: {driver: none}
+    healthcheck:
+      test: [CMD, python, -c, 'import http.client; c=http.client.HTTPConnection("127.0.0.1",8090,timeout=2); c.request("GET","/health"); assert c.getresponse().status==200; c.close()']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+networks:
+  parser-search-egress: {internal: true}
+  live-provider-egress: {internal: true}
