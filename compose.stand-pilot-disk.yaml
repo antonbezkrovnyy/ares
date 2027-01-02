@@ -1,0 +1,90 @@
+# Owner-approved persistent RAW-bearing delivery queue; no public metrics or storage port.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  FTP_PROXY: ''
+  ALL_PROXY: ''
+  NO_PROXY: ''
+  http_proxy: ''
+  https_proxy: ''
+  ftp_proxy: ''
+  all_proxy: ''
+  no_proxy: ''
+x-probe: &probe
+  image: '${COMPOSE_PROJECT_NAME:?Verified stand project}-operator'
+  user: '65532:65532'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  environment: *no-proxy
+  tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+  restart: 'no'
+  logging: {driver: none}
+services:
+  vector:
+    tmpfs: !override ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    volumes:
+      - type: volume
+        source: vector-buffer
+        target: /var/lib/vector
+        volume: {nocopy: true}
+    command: [--config, /etc/vector/pilot.toml, --require-healthy, 'true', --graceful-shutdown-limit-secs, '${ARES_PILOT_VECTOR_SHUTDOWN_SECONDS:?}']
+    stop_grace_period: '${ARES_PILOT_DOCKER_STOP_SECONDS:?}s'
+  vector-buffer-init:
+    profiles: [disk-tools]
+    image: '${ARES_PILOT_VECTOR_IMAGE:?}'
+    user: '0:0'
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    network_mode: none
+    restart: 'no'
+    logging: {driver: none}
+    environment:
+      <<: *no-proxy
+      ARES_PILOT_DISK_BINDING: '${ARES_PILOT_DISK_BINDING:?}'
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        test "$$(stat -c '%u:%g' /var/lib/vector)" = '0:0'
+        test -z "$$(ls -A /var/lib/vector)"
+        umask 077
+        printf '%s\n' "$$ARES_PILOT_DISK_BINDING" > /var/lib/vector/.ares-buffer-binding
+        chmod 0700 /var/lib/vector
+        chown 65532:65532 /var/lib/vector/.ares-buffer-binding /var/lib/vector
+    command: []
+    volumes:
+      - type: volume
+        source: vector-buffer
+        target: /var/lib/vector
+        volume: {nocopy: true}
+  vector-buffer-check:
+    <<: *probe
+    profiles: [disk-tools]
+    network_mode: none
+    entrypoint: [python, -m, ares_core.stand_vector_disk, storage]
+    environment:
+      <<: *no-proxy
+      ARES_PILOT_DISK_BINDING: '${ARES_PILOT_DISK_BINDING:?}'
+      ARES_PILOT_VECTOR_DISK_BYTES: '${ARES_PILOT_VECTOR_DISK_BYTES:?}'
+      ARES_PILOT_DISK_HEADROOM_BYTES: '${ARES_PILOT_DISK_HEADROOM_BYTES:?}'
+    volumes:
+      - type: volume
+        source: vector-buffer
+        target: /var/lib/vector
+        read_only: true
+        volume: {nocopy: true}
+  vector-buffer-metrics:
+    <<: *probe
+    profiles: [disk-tools]
+    network_mode: 'service:vector'
+    entrypoint: [python, -m, ares_core.stand_vector_disk, metrics]
+volumes:
+  vector-buffer:
+    external: true
+    name: '${ARES_PILOT_DISK_VOLUME:?}'

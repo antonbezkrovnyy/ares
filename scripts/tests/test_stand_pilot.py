@@ -35,6 +35,9 @@ class LauncherTests(unittest.TestCase):
         self.bin = Path(t.name)/'bin'; self.bin.mkdir()
         self.log = Path(t.name)/'calls'
         self.fake = self.bin/'docker'
+        self.disk_volume = Path(t.name)/'disk-volume'
+        self.disk_initialized = Path(t.name)/'disk-initialized'
+        self.disk_bad = Path(t.name)/'disk-bad'
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.addCleanup(self.listener.close)
         self.listener.bind(('127.0.0.1',0))
@@ -42,7 +45,9 @@ class LauncherTests(unittest.TestCase):
         self.port = self.listener.getsockname()[1]
         self.fake.write_text('#!'+sys.executable+'\n'+f'''
 import json,os,sys
+from pathlib import Path
 a=sys.argv[1:]
+dv=Path({str(self.disk_volume)!r});di=Path({str(self.disk_initialized)!r});dbad=Path({str(self.disk_bad)!r})
 assert 'MODEL_API_KEY' not in os.environ
 with open({str(self.log)!r},'a') as f:f.write(json.dumps(a)+'\\n')
 p={PROJECT!r}; image={IMAGE!r}; imageid={IMAGE_ID!r}
@@ -55,10 +60,32 @@ elif a[:2]==['image','inspect']:
  print(json.dumps([image]) if a[-1]=='{{{{json .RepoDigests}}}}' else imageid)
 elif a[:1]==['pull']:pass
 elif a[:1]==['inspect']:
- assert a[-1]=={CID!r}
- print(json.dumps({{'status':'running','exit':0,'restarts':0}}))
+ if a[-1]=={CID!r}:fmt=a[-2]
+ else:fmt=a[-1]
+ if 'State.Status' in fmt:print(json.dumps({{'status':'running','exit':0,'restarts':0}}))
+ elif fmt=='{{{{json .Mounts}}}}':print(json.dumps([
+  {{'Type':'volume','Name':p+'_vector-buffer','Destination':'/var/lib/vector','RW':True}},
+  {{'Type':'bind','Source':os.environ['ARES_PILOT_VECTOR_CONFIG'],'Destination':'/etc/vector/pilot.toml','RW':False}}]))
+ elif fmt=='{{{{json .HostConfig.Tmpfs}}}}':print('{{}}')
+ elif fmt=='{{{{json .Image}}}}':print(json.dumps(imageid))
+ elif fmt=='{{{{json .Config.Cmd}}}}':print(json.dumps(['--config','/etc/vector/pilot.toml','--require-healthy','true','--graceful-shutdown-limit-secs',os.environ['ARES_PILOT_VECTOR_SHUTDOWN_SECONDS']]))
+ elif fmt=='{{{{json .HostConfig.LogConfig.Type}}}}':print('"none"')
+ elif fmt=='{{{{json .HostConfig.PortBindings}}}}':print(json.dumps({{k:[{{'HostIp':'127.0.0.1','HostPort':os.environ['ARES_PILOT_PORT']}}] for k in ('5514/tcp','5514/udp')}}))
+ else:raise AssertionError(a)
+elif a[:2]==['volume','ls']:
+ if dv.exists():print(p+'_vector-buffer')
+elif a[:2]==['volume','create']:dv.touch()
 elif a[:2]==['volume','inspect']:
- print(p if 'com.docker.compose.project' in a[-1] else 'runtime-state')
+ if a[2].endswith('_vector-buffer'):
+  assert dv.exists()
+  if 'com.ares.disk.binding' in a[-1]:print('wrong' if dbad.exists() else os.environ['ARES_PILOT_DISK_BINDING'])
+  elif 'com.docker.compose.project' in a[-1]:print(p)
+  elif 'com.docker.compose.volume' in a[-1]:print('vector-buffer')
+  elif '.Driver' in a[-1]:print('local')
+  elif '.Options' in a[-1]:print('null')
+  else:raise AssertionError(a)
+ else:print(p if 'com.docker.compose.project' in a[-1] else 'runtime-state')
+elif a[:3]==['compose','version','--short']:print('2.38.1')
 elif a[:1]==['compose']:
  assert os.environ['COMPOSE_PROJECT_NAME']==p
  assert os.environ['ARES_STAND_NATS_PASSWORD']=={PASSWORD!r}
@@ -71,6 +98,12 @@ elif a[:1]==['compose']:
   if activated:st['runtime']['delivery_horizon']={{'configured':True}}
   print(json.dumps(st))
  elif a[-1]=='observe':print('{{"snapshot":"synthetic-command-fixture"}}')
+ elif 'vector-buffer-init' in a:di.touch()
+ elif 'vector-buffer-check' in a:
+  if not di.exists():sys.exit(1)
+  if '--marker-only' in a:print('{{"buffer_mode":"disk","volume_binding_verified":true}}')
+  else:print('{{"buffer_mode":"disk","headroom_satisfied":true,"allocated_bytes":4096}}')
+ elif 'vector-buffer-metrics' in a:print('{{"buffer_mode":"disk","observed_metrics":{{"buffer_size_events":0,"buffer_received_events_total":9}}}}')
  elif a[-1]=='--check':print('pilot.dashboard_listener_verified')
  elif a[-1]=='--print-url':print('http://127.0.0.1:8765/#'+'X'*43)
  elif 'port' in a:print(os.environ['ARES_PILOT_LISTEN']+':'+os.environ['ARES_PILOT_PORT'])
@@ -244,6 +277,56 @@ else:raise AssertionError(a)
         self.assertTrue(any(overlay in a and 'validate' in a for a in self.calls()))
         self.assertTrue(any(overlay in a and a[-2:]==['dashboard','ingress'] for a in self.calls()))
         self.assertTrue(any('approve-v2-expiring-delivery-horizon' in ' '.join(a) for a in self.calls()))
+
+    def disk_opts(self):
+        opts=self.opts[:];i=opts.index('--vector-events');del opts[i:i+2]
+        return opts+['--delivery-v2','--disk-buffer','--approve-persistent-raw-buffer',
+                     '--vector-disk-bytes','268435488','--disk-headroom-bytes','1048576',
+                     '--vector-shutdown-seconds','20','--docker-stop-seconds','30']
+
+    def test_disk_requires_explicit_persistence_and_fresh_v2(self):
+        opts=self.disk_opts()
+        for bad in (opts[:opts.index('--delivery-v2')]+opts[opts.index('--delivery-v2')+1:],
+                    [x for x in opts if x!='--approve-persistent-raw-buffer'],
+                    opts+['--vector-disk-bytes','268435487'],
+                    opts+['--disk-headroom-bytes','0'],
+                    opts+['--docker-stop-seconds','20']):
+            self.cli('configure',*bad,success=False)
+        self.assertFalse((self.root/pilot.DISK_POLICY).exists())
+        self.assertFalse(self.calls())
+        self.cli('configure',*self.opts)
+        self.cli('configure',*opts,success=False)
+        self.assertFalse((self.root/pilot.DISK_POLICY).exists())
+
+    def test_disk_external_volume_install_identity_and_no_memory_fallback(self):
+        opts=self.disk_opts();flags=['--delivery-v2','--disk-buffer']
+        self.cli('configure',*opts)
+        d=tomllib.loads((self.root/'pilot-vector-v2-disk.toml').read_text())
+        self.assertEqual(d['sinks']['local_ares']['buffer'],{'type':'disk','max_size':268435488,'when_full':'block'})
+        self.assertEqual(d['sinks']['private_metrics_export']['address'],'127.0.0.1:9598')
+        self.assertFalse((self.root/'pilot-v2.json').exists())
+        self.cli('configure',*opts);self.cli('configure',*self.opts,success=False)
+        self.cli('install','--delivery-v2',success=False)
+        self.assertFalse(self.calls())
+        self.cli('install',*flags)
+        self.assertTrue(any(a[:2]==['volume','create'] for a in self.calls()))
+        self.assertTrue(self.disk_initialized.exists())
+        self.assertTrue((self.root/'pilot-v2-disk-ready.json').exists())
+        self.cli('activate-horizon',*flags,'--delivery-horizon-seconds','20','--clock-skew-seconds','2','--min-completed-age-seconds','3','--max-tombstones','40','--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+        self.cli('start',*flags)
+        conn,_=self.listener.accept()
+        with conn:self.assertEqual(conn.recv(1),b'')
+        self.cli('status',*flags)
+        self.cli('drain',*flags,'--approve-sources-quiesced','--wait-seconds','5')
+        self.cli('stop',*flags)
+        calls=self.calls();self.assertTrue(any(a[-2:]==['worker','vector'] and '--no-recreate' in a for a in calls))
+        self.assertTrue(any(a[-4:]==['stop','--timeout','30','vector'] for a in calls))
+        self.assertEqual(sum(a[:2]==['volume','create'] for a in calls),1)
+        self.assertFalse(any('down' in a or '--volumes' in a for a in calls))
+        self.disk_bad.touch();self.cli('start',*flags,success=False);self.disk_bad.unlink()
+        self.disk_volume.unlink();self.cli('start',*flags,success=False)
+        self.cli('install',*flags,success=False)
+        self.assertEqual(sum(a[:2]==['volume','create'] for a in self.calls()),1)
 
     def test_tampered_config_fails_before_docker(self):
         self.cli('configure',*self.opts);f=self.root/'pilot-vector.toml'

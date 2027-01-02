@@ -11,6 +11,9 @@ on:
       - 'compose.stand-worker.yaml'
       - 'compose.stand-pilot.yaml'
       - 'compose.stand-pilot-v2.yaml'
+      - 'compose.stand-pilot-disk.yaml'
+      - 'src/ares_core/stand_vector_disk.py'
+      - 'scripts/stand-vector-disk-native-check.py'
       - 'deploy/vector-pilot-v2.toml'
       - 'src/ares_core/runtime_delivery_horizon.py'
       - 'src/ares_core/runtime_retention.py'
@@ -142,3 +145,23 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/ares-vector-v2-ci
         run: python3 scripts/stand-pilot-ci.py --delivery-v2
+
+  vector-pilot-v2-disk:
+    if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact public revision (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/ares-vector-disk-ci"
+          cd "$RUNNER_TEMP/ares-vector-disk-ci"
+          git remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Actual pinned Vector persistent V2 queue crash/restart
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-vector-disk-ci
+        run: python3 scripts/stand-pilot-disk-ci.py

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Actual Docker V2 disk queue recovery on a fresh synthetic project only."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import UUID,uuid4
+
+REPO=Path(__file__).resolve().parents[1]
+def load(name,file):
+    s=importlib.util.spec_from_file_location(name,REPO/'scripts'/file)
+    m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+pilot_mod=load('stand_pilot','stand-pilot.py')
+fixture=load('stand_pilot_ci','stand-pilot-ci.py')
+
+
+def main():
+    with socket.socket() as s:s.bind(('127.0.0.1',8765))
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0));port=s.getsockname()[1]
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:u.bind(('127.0.0.1',port))
+    with tempfile.TemporaryDirectory(prefix='ares-vector-disk-ci-') as td:
+        root=Path(td)/'stand'
+        def stand(action,*args,**kw):return fixture.execute('sh','scripts/stand.sh',action,str(root),*args,**kw)
+        def pilot(action,*args,**kw):return fixture.execute(sys.executable,'scripts/stand-pilot.py',action,str(root),'--delivery-v2','--disk-buffer',*args,**kw)
+        installed=False;broker=False
+        try:
+            stand('init')
+            pilot('configure','--source','synthetic.audit','--listen','127.0.0.1','--port',str(port),
+                  '--batch-rows','1','--frame-bytes','4096','--idle-seconds','1','--http-timeout-seconds','60',
+                  '--retry-attempts','200','--approve-local-processing','--approve-persistent-raw-buffer',
+                  '--vector-disk-bytes','268435488','--disk-headroom-bytes','268435456',
+                  '--vector-shutdown-seconds','10','--docker-stop-seconds','15')
+            pilot('install');installed=True
+            stand('start');broker=True
+            stand('operator','init','--demo-policy','--source','synthetic.audit','--ttl-seconds','120')
+            stand('sample-prepare')
+            source='/var/lib/ares/synthetic-sample'
+            bundle=json.loads(stand('operator','admit-native','--rules',source+'/rules-kv.json','--examples',source+'/controls-kv.json',capture=True))['bundle_id']
+            stand('operator','activate-native','--bundle-id',bundle,'--expected-bundle-id','none','--operation-id',str(uuid4()))
+            pilot('activate-horizon','--delivery-horizon-seconds','600','--clock-skew-seconds','2',
+                  '--min-completed-age-seconds','120','--max-tombstones','128',
+                  '--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+            pilot('start')
+            token=pilot('url',capture=True).decode().strip().split('#',1)[1]
+            project,password=pilot_mod.installation(root)
+            disk=pilot_mod.strict_json(pilot_mod.read_file(root/pilot_mod.DISK_POLICY))
+            image=pilot_mod.strict_json(pilot_mod.read_file(root/'vector-image.json'))['image']
+            env={k:v for k,v in os.environ.items() if k in {'PATH','HOME','USER','LOGNAME','LANG','LC_ALL','DOCKER_CONFIG','XDG_RUNTIME_DIR'}}
+            env.update(COMPOSE_PROJECT_NAME=project,ARES_STAND_NATS_PASSWORD=password,ARES_PILOT_VECTOR_IMAGE=image,
+                       ARES_PILOT_VECTOR_CONFIG=str(root/'pilot-vector-v2-disk.toml'),ARES_PILOT_SOURCE='synthetic.audit',
+                       ARES_PILOT_LISTEN='127.0.0.1',ARES_PILOT_PORT=str(port),ARES_PILOT_BATCH_ROWS='1',
+                       ARES_PILOT_IDLE_SECONDS='1',ARES_PILOT_DISK_BINDING=disk['binding'],
+                       ARES_PILOT_DISK_VOLUME=project+'_vector-buffer',ARES_PILOT_VECTOR_DISK_BYTES=str(disk['max_bytes']),
+                       ARES_PILOT_DISK_HEADROOM_BYTES=str(disk['headroom_bytes']),
+                       ARES_PILOT_VECTOR_SHUTDOWN_SECONDS=str(disk['vector_shutdown_seconds']),
+                       ARES_PILOT_DOCKER_STOP_SECONDS=str(disk['docker_stop_seconds']))
+            base=['docker','compose','--project-name',project,'--env-file',str(root/'stand.env')]
+            for file in ('compose.stand.yaml','compose.stand-worker.yaml','compose.stand-pilot.yaml','compose.stand-pilot-v2.yaml','compose.stand-pilot-disk.yaml'):base+=['-f',str(REPO/file)]
+            for profile in ('operator','worker','pilot','disk-tools'):base+=['--profile',profile]
+            def compose(*args,capture=False):
+                return subprocess.run(base+list(args),cwd=REPO,env=env,check=True,timeout=240,
+                                      stdout=subprocess.PIPE if capture else None,
+                                      stderr=subprocess.DEVNULL if capture else None).stdout
+            cid=compose('ps','-a','-q','vector',capture=True).decode().strip()
+            assert len(cid)==64
+            # This is the disposable test project's exact service. No live or
+            # unrelated deployment is stopped. Source traffic is synthetic only.
+            compose('stop','ingress')
+            frames=[b'2026-03-10T13:15:00+03:00 user=PRIVATE_SYNTHETIC_PILOT'+str(i).encode()+b' op=read object=doc-12 bytes=2048' for i in range(8)]
+            with socket.create_connection(('127.0.0.1',port),timeout=10) as s:s.sendall(b'\n'.join(frames[:-1])+b'\n')
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(frames[-1],('127.0.0.1',port))
+            end=time.monotonic()+60
+            while time.monotonic()<end:
+                m=json.loads(compose('run','--rm','--no-deps','--pull','never','-T','vector-buffer-metrics',capture=True))['observed_metrics']
+                if (m.get('buffer_size_events') or 0)>0:break
+                time.sleep(2)
+            else:raise RuntimeError('pilot.disk_queue_not_observed')
+            time.sleep(1)
+            fixture.wait_v2_lifetime(token,0)
+            compose('kill','-s','SIGKILL','vector')
+            compose('stop','vector')
+            # Normal owner entry verifies original external volume and restores
+            # receiver then same Vector instance without a logging override.
+            pilot('start')
+            assert compose('ps','-a','-q','vector',capture=True).decode().strip()==cid
+            token=pilot('url',capture=True).decode().strip().split('#',1)[1]
+            r=fixture.wait_v2_lifetime(token,len(frames))
+            assert r['delivery_horizon']['stale_delivery_attempts']==0
+            pilot('drain','--approve-sources-quiesced','--wait-seconds','60')
+            # Private metadata-only proof of UUID/digest identity, no raw or
+            # database payload printed to CI output. Synthetic fixture only.
+            check="import json,sqlite3; db=sqlite3.connect('file:/var/lib/ares/runtime.db?mode=ro',uri=True); print(json.dumps(db.execute('SELECT upload,digest,position,outcome FROM obs ORDER BY upload').fetchall()))"
+            receipt=json.loads(compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',check,capture=True))
+            assert len(receipt)==len(frames) and len({UUID(x[0]) for x in receipt})==len(frames)
+            assert {x[1] for x in receipt}=={hashlib.sha256(raw).hexdigest() for raw in frames}
+            assert all(x[2]==0 and x[3]=='complete' for x in receipt)
+            pilot('stop');pilot('start')
+            new=pilot('url',capture=True).decode().strip().split('#',1)[1]
+            fixture.wait_v2_lifetime(new,len(frames))
+            assert compose('ps','-a','-q','vector',capture=True).decode().strip()==cid
+            print('Actual isolated V2 Vector disk queue recovered all synthetic UUID/digests after process death and restart.')
+        finally:
+            if installed:pilot('stop',check=False)
+            if broker:stand('stop',check=False)
+
+
+if __name__=='__main__':main()

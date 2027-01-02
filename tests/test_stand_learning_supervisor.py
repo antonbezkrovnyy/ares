@@ -17,9 +17,9 @@ import test_stand_learning_execution as execution_fixture
 
 @skipUnless(runtime_binary(),"actual Rust runtime required")
 class LearningSupervisorTests(TestCase):
-    def setUp(self):
+    def setUp(self,*,postgres_schema=None):
         x=execution_fixture.LearningExecutionTests("test_auto_three_owners_and_independent_native_gate_no_activation")
-        x.defer_learning=True;x.setUp();self.addCleanup(x.doCleanups);self.x=x;self.f=x.f
+        x.defer_learning=True;x.setUp(postgres_schema=postgres_schema);self.addCleanup(x.doCleanups);self.x=x;self.f=x.f
         ident={k:x.policy[k] for k in ("scope","source","operator_id")}
         activation={"format":ACTIVATION,**ident,"execution_policy_digest":content_digest(x.policy),"profile_digest":x.work["profile_digest"],"previous_pin":self.f.pin,"input_sha256":self.f.policy["profiles"][0]["input_sha256"],"expected":_complete(_row(user="stand-teaching",bytes="711")),"expires_at_epoch":self.f.policy["expires_at_epoch"],"rollback_on_replay_failure":True}
         self.policy={"format":POLICY,**ident,"collect_limit":32,"learning":self.f.policy,"execution":x.policy,"activation":activation}

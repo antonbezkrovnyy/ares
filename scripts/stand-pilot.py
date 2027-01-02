@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import time
+from uuid import uuid4
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -111,15 +112,123 @@ def validated(c):
     return c
 
 
-def render(c, *, v2=False):
+def render(c, *, v2=False, disk=None):
     template = (REPO / ('deploy/vector-pilot-v2.toml' if v2 else 'deploy/vector-pilot.toml')).read_text(encoding='ascii')
     for name, key in NUMERIC.items():
         marker = '${ARES_PILOT_' + name + '}'
         need(marker in template, 'pilot.vector_template')
         template = template.replace(marker, str(c[key]))
     need('${' not in template, 'pilot.vector_template')
+    if disk is not None:
+        need(v2,'pilot.disk_delivery_v2_required')
+        old=f'buffer.type = "memory"\nbuffer.max_events = {c["vector_events"]}\n'
+        need(template.count(old)==1,'pilot.disk_buffer_template')
+        template=template.replace(old,f'buffer.type = "disk"\nbuffer.max_size = {disk["max_bytes"]}\n')
+        template+='\n[sources.private_metrics]\ntype = "internal_metrics"\nscrape_interval_secs = 2\nnamespace = "vector"\n[sinks.private_metrics_export]\ntype = "prometheus_exporter"\ninputs = ["private_metrics"]\naddress = "127.0.0.1:9598"\n'
     return template.encode('ascii')
 
+
+MIN_DISK=268435488
+DISK_POLICY='pilot-v2-disk-policy.json'
+def disk_policy(root,project,a):
+    p=root/DISK_POLICY
+    exists=p.exists() or p.is_symlink()
+    if not a.disk_buffer:
+        need(not exists,'pilot.disk_profile_selected')
+        if a.action=='configure':need(not a.approve_persistent_raw_buffer and all(getattr(a,k) is None for k in ('vector_disk_bytes','disk_headroom_bytes','vector_shutdown_seconds','docker_stop_seconds')),'pilot.disk_explicit_required')
+        return None
+    need(a.delivery_v2,'pilot.disk_delivery_v2_required')
+    # Fresh pilot profile only; never hide old memory or disk pending input.
+    for name in ('pilot.json','pilot-vector.toml','pilot-v2.json','pilot-vector-v2.toml'):
+        q=root/name;need(not q.exists() and not q.is_symlink(),'pilot.disk_fresh_profile_required')
+    if a.action=='configure':
+        need(a.approve_persistent_raw_buffer,'pilot.disk_persistence_approval')
+        chosen={'project':project,'source':a.source,'max_bytes':a.vector_disk_bytes,'headroom_bytes':a.disk_headroom_bytes,'vector_shutdown_seconds':a.vector_shutdown_seconds,'docker_stop_seconds':a.docker_stop_seconds,'persistent_raw_approved':True}
+        d={**chosen,'binding':uuid4().hex} if not exists else strict_json(read_file(p))
+        need(type(d) is dict and {k:v for k,v in d.items() if k!='binding'}==chosen,'pilot.disk_configuration_changed')
+    else:
+        need(exists,'pilot.disk_configure_required');d=strict_json(read_file(p))
+    keys={'project','source','max_bytes','headroom_bytes','vector_shutdown_seconds','docker_stop_seconds','persistent_raw_approved','binding'}
+    need(type(d) is dict and set(d)==keys and d['project']==project and d['persistent_raw_approved'] is True and re.fullmatch(r'[a-f0-9]{32}',d['binding']) is not None,'pilot.disk_policy')
+    for k in ('max_bytes','headroom_bytes','vector_shutdown_seconds','docker_stop_seconds'):need(type(d[k]) is int and 0<d[k]<=2**63-1,'pilot.disk_policy')
+    need(d['max_bytes']>=MIN_DISK and d['docker_stop_seconds']>d['vector_shutdown_seconds'],'pilot.disk_policy')
+    return d
+
+def disk_volume(root,project,disk,env,compose,*,install=False,headroom=False,marker_only=False):
+    name=project+'_vector-buffer';path=root/'pilot-v2-disk-ready.json';receipt={'project':project,'volume':name,'binding':disk['binding']}
+    ready=path.exists() or path.is_symlink()
+    if ready:need(strict_json(read_file(path))==receipt,'pilot.disk_receipt')
+    names=run(['docker','volume','ls','--filter','name='+name,'--format','{{.Name}}'],env=env,collect=True).decode().splitlines()
+    if name not in names:
+        need(install and not ready,'pilot.disk_volume_missing')
+        run(['docker','volume','create','--driver','local','--label','com.docker.compose.project='+project,'--label','com.docker.compose.volume=vector-buffer','--label','com.ares.disk.binding='+disk['binding'],name],env=env,reason='pilot.disk_volume_create')
+    for label,wanted in [('com.docker.compose.project',project),('com.docker.compose.volume','vector-buffer'),('com.ares.disk.binding',disk['binding'])]:
+        got=run(['docker','volume','inspect',name,'--format','{{ index .Labels "'+label+'" }}'],env=env,collect=True).decode().strip();need(got==wanted,'pilot.disk_volume_identity')
+    got=run(['docker','volume','inspect',name,'--format','{{.Driver}}'],env=env,collect=True).decode().strip();need(got=='local','pilot.disk_volume_driver')
+    got=strict_json(run(['docker','volume','inspect',name,'--format','{{json .Options}}'],env=env,collect=True));need(got in (None,{}),'pilot.disk_volume_options')
+    args=('run','--rm','--no-deps','--pull','never','-T','vector-buffer-check')
+    if not ready:
+        need(install,'pilot.disk_install_required')
+        try:compose(*args,'--marker-only',collect=True,reason='pilot.disk_volume_unready')
+        except PilotError:
+            compose('run','--rm','--no-deps','--pull','never','-T','vector-buffer-init',reason='pilot.disk_volume_init')
+        compose(*args,'--marker-only',collect=True,reason='pilot.disk_volume_unready')
+        write_once(path,json_bytes(receipt))
+    verified=strict_json(compose(*args,'--marker-only',collect=True,reason='pilot.disk_volume_unready'))
+    need(verified=={'buffer_mode':'disk','volume_binding_verified':True},'pilot.disk_volume_unready')
+    if marker_only:return verified
+    try:
+        return strict_json(compose(*args,*(['--require-headroom'] if headroom else []),collect=True,reason='pilot.disk_storage_unavailable'))
+    except PilotError:
+        if headroom:raise
+        return {**verified,'storage_metadata':'unavailable'}
+
+def disk_container(project,env,compose,*,require=False):
+    raw=compose('ps','-a','-q','vector',collect=True).decode().split()
+    if not raw:
+        need(not require,'pilot.disk_vector_container_missing')
+        return
+    need(len(raw)==1 and re.fullmatch(r'[a-f0-9]{12,64}',raw[0]),'pilot.disk_vector_container')
+    def inspect(fmt):
+        return strict_json(run(['docker','inspect',raw[0],'--format',fmt],env=env,collect=True))
+    mounts=inspect('{{json .Mounts}}')
+    buf=[m for m in mounts if m.get('Destination')=='/var/lib/vector']
+    conf=[m for m in mounts if m.get('Destination')=='/etc/vector/pilot.toml']
+    need(len(buf)==1 and buf[0].get('Type')=='volume'
+         and buf[0].get('Name')==project+'_vector-buffer' and buf[0].get('RW') is True,
+         'pilot.disk_vector_mount')
+    need(len(conf)==1 and conf[0].get('Type')=='bind' and conf[0].get('Source')==env['ARES_PILOT_VECTOR_CONFIG']
+         and conf[0].get('RW') is False,'pilot.disk_vector_config_mount')
+    tmpfs=inspect('{{json .HostConfig.Tmpfs}}')
+    need(tmpfs is None or '/var/lib/vector' not in tmpfs,'pilot.disk_vector_tmpfs')
+    expected=run(['docker','image','inspect',env['ARES_PILOT_VECTOR_IMAGE'],'--format','{{.Id}}'],env=env,collect=True).decode().strip()
+    need(inspect('{{json .Image}}')==expected,'pilot.disk_vector_image')
+    need(inspect('{{json .Config.Cmd}}')==['--config','/etc/vector/pilot.toml','--require-healthy','true',
+         '--graceful-shutdown-limit-secs',env['ARES_PILOT_VECTOR_SHUTDOWN_SECONDS']],'pilot.disk_vector_command')
+    need(inspect('{{json .HostConfig.LogConfig.Type}}')=='none','pilot.disk_vector_logging')
+    mappings=inspect('{{json .HostConfig.PortBindings}}')
+    wanted={k:[{'HostIp':env['ARES_PILOT_LISTEN'],'HostPort':env['ARES_PILOT_PORT']}] for k in ('5514/tcp','5514/udp')}
+    need(mappings==wanted,'pilot.disk_vector_ports')
+
+def disk_metrics(compose):
+    return strict_json(compose('run','--rm','--no-deps','--pull','never','-T','vector-buffer-metrics',
+                               collect=True,timeout=10,reason='pilot.disk_metrics_unavailable'))
+
+def observed_drain(compose,wait_seconds):
+    need(type(wait_seconds) is int and wait_seconds>0,'pilot.disk_drain_wait')
+    deadline=time.monotonic()+wait_seconds
+    prev=None
+    while time.monotonic()<deadline:
+        metrics=disk_metrics(compose)['observed_metrics']
+        received=metrics.get('buffer_received_events_total')
+        if metrics.get('buffer_size_events')==0 and received is not None:
+            if prev is not None and received==prev:return {"buffer_mode":"disk","observed_empty":True,"observed_metrics":metrics}
+            prev=received
+        else:prev=None
+        remaining=deadline-time.monotonic()
+        if remaining<=2:break
+        time.sleep(min(3,remaining))
+    raise PilotError('pilot.disk_drain_not_observed')
 
 def ci_diagnostic_output(raw, password):
     if not raw:
@@ -237,10 +346,14 @@ def vector_ready(compose, env, config, *, wait_seconds=180):
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = p.add_subparsers(dest='action', required=True)
-    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop'):
+    for name in ('configure', 'install', 'activate-horizon', 'start', 'status', 'url', 'logs', 'stop', 'drain'):
         q = sub.add_parser(name, allow_abbrev=False)
         q.add_argument('installation', type=Path)
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
+        q.add_argument('--disk-buffer',action='store_true',help='select explicitly approved V2 persistent raw-bearing queue')
+        if name=='drain':
+            q.add_argument('--approve-sources-quiesced',action='store_true',required=True)
+            q.add_argument('--wait-seconds',type=int,required=True)
         if name=='activate-horizon':
             for k in ('delivery-horizon-seconds','clock-skew-seconds','min-completed-age-seconds','max-tombstones'):
                 q.add_argument('--'+k,type=int,required=True)
@@ -255,7 +368,11 @@ def parse(argv=None):
             q.add_argument('--port', type=int, required=True)
             q.add_argument('--trusted-private-link', action='store_true')
             q.add_argument('--approve-local-processing', action='store_true')
-            for k in ('batch-rows', 'frame-bytes', 'vector-events', 'idle-seconds',
+            q.add_argument('--vector-events',type=int)
+            q.add_argument('--approve-persistent-raw-buffer',action='store_true')
+            for k in ('vector-disk-bytes','disk-headroom-bytes','vector-shutdown-seconds','docker-stop-seconds'):
+                q.add_argument('--'+k,type=int)
+            for k in ('batch-rows', 'frame-bytes', 'idle-seconds',
                       'http-timeout-seconds', 'retry-attempts'):
                 q.add_argument('--' + k, type=int, required=True)
     return p.parse_args(argv)
@@ -266,25 +383,38 @@ def main(argv=None):
     root = a.installation
     try:
         project, password = installation(root)
-        conf, vf = ((root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2 else (root/'pilot.json',root/'pilot-vector.toml'))
+        conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
+                    else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
+                    else (root/'pilot.json',root/'pilot-vector.toml'))
         need(a.action!='activate-horizon' or a.delivery_v2,'pilot.v2_explicit_required')
+        need(a.action!='drain' or a.disk_buffer,'pilot.disk_explicit_required')
         if a.action == 'configure':
+            need(a.vector_events is None if a.disk_buffer else a.vector_events is not None,'pilot.buffer_mode_limits')
             c = validated({'source': a.source, 'listen': a.listen, 'port': a.port,
                            'trusted_private_link': a.trusted_private_link, 'batch_rows': a.batch_rows,
-                           'frame_bytes': a.frame_bytes, 'vector_events': a.vector_events,
+                           'frame_bytes': a.frame_bytes, 'vector_events': a.batch_rows if a.disk_buffer else a.vector_events,
                            'idle_seconds': a.idle_seconds, 'http_timeout_seconds': a.http_timeout_seconds,
                            'retry_attempts': a.retry_attempts,
                            'local_processing_authorized': a.approve_local_processing})
+            disk=disk_policy(root,project,a)
+            rendered=render(c,v2=a.delivery_v2,disk=disk)
+            if disk is not None:write_once(root/DISK_POLICY,json_bytes(disk))
             write_once(conf, json_bytes(c))
-            write_once(vf, render(c,v2=a.delivery_v2), mode=0o444)
+            write_once(vf, rendered, mode=0o444)
             print('Pilot configuration saved; install/start are explicit.')
             return 0
+        disk=disk_policy(root,project,a)
         c = validated(strict_json(read_file(conf)))
-        need(read_file(vf, private=False) == render(c,v2=a.delivery_v2), 'pilot.vector_configuration_changed')
+        need(disk is None or c['source']==disk['source'],'pilot.disk_policy')
+        need(read_file(vf, private=False) == render(c,v2=a.delivery_v2,disk=disk), 'pilot.vector_configuration_changed')
         # Host-only Docker invocation, no provider credentials or ambient Compose overrides.
         allow = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'}
         env = {k: v for k, v in os.environ.items() if k in allow}
         engine(env)
+        if disk is not None:
+            version=run(['docker','compose','version','--short'],env=env,collect=True).decode().strip()
+            m=re.match(r'v?(\d+)\.(\d+)\.(\d+)',version)
+            need(m is not None and tuple(map(int,m.groups()))>=(2,24,4),'pilot.disk_compose_2_24_4_required')
         image = pin_vector(root, env, install=a.action == 'install')
         env.update(COMPOSE_PROJECT_NAME=project, ARES_STAND_NATS_PASSWORD=password,
                    ARES_PILOT_VECTOR_IMAGE=image, ARES_PILOT_VECTOR_CONFIG=str(vf),
@@ -297,6 +427,12 @@ def main(argv=None):
                 '--profile', 'worker', '--profile', 'pilot']
         if a.delivery_v2:
             base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-v2.yaml')]
+        if disk is not None:
+            env.update(ARES_PILOT_DISK_BINDING=disk['binding'],ARES_PILOT_DISK_VOLUME=project+'_vector-buffer',
+                       ARES_PILOT_VECTOR_DISK_BYTES=str(disk['max_bytes']),ARES_PILOT_DISK_HEADROOM_BYTES=str(disk['headroom_bytes']),
+                       ARES_PILOT_VECTOR_SHUTDOWN_SECONDS=str(disk['vector_shutdown_seconds']),ARES_PILOT_DOCKER_STOP_SECONDS=str(disk['docker_stop_seconds']))
+            base[base.index('--profile'):base.index('--profile')]=['-f',str(REPO/'compose.stand-pilot-disk.yaml')]
+            base+=['--profile','disk-tools']
         def compose(*args, collect=False, reason='pilot.compose_failed', timeout=None,
                     combine_stderr=False, ci_diagnostic=False):
             return run(base + list(args), env=env, collect=collect, reason=reason,
@@ -328,9 +464,19 @@ def main(argv=None):
         if a.action == 'install':
             compose('pull', 'nats')
             compose('build', 'operator')
+            if disk is not None:
+                disk_container(project,env,compose)
+                disk_volume(root,project,disk,env,compose,install=True,headroom=True)
             compose(*validate, reason='pilot.vector_validate')
             print('Images installed; exact Vector configuration validated.')
             return 0
+        storage_info=None
+        if disk is not None:
+            disk_container(project,env,compose)
+            storage_info=disk_volume(root,project,disk,env,compose,headroom=a.action=='start',marker_only=a.action in {'stop','url','logs','drain','activate-horizon'})
+        if a.action=='drain':
+            disk_container(project,env,compose,require=True)
+            print(json.dumps(observed_drain(compose,a.wait_seconds),sort_keys=True));return 0
         if a.action=='activate-horizon':
             # Explicit, quiescent migration only. No stop, restart, or implicit loss.
             existing_volume()
@@ -358,6 +504,7 @@ def main(argv=None):
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')
             diagnostics = a.ci_synthetic_startup_diagnostics
+            need(disk is None or not diagnostics,'pilot.disk_no_diagnostic_logging')
             if diagnostics:
                 # The actual CI creates a fresh synthetic stand and sends no
                 # input before successful startup. Never alter logging of an
@@ -383,7 +530,8 @@ def main(argv=None):
                     base[base.index('--profile'):base.index('--profile')] = [
                         '-f',str(REPO/'compose.stand-pilot-ci.yaml')]
                     compose('config','--quiet',reason='pilot.ci_overlay_invalid',ci_diagnostic=True)
-                compose(*up, 'worker', 'vector', ci_diagnostic=diagnostics)
+                compose(*up, *(['--no-recreate'] if disk is not None else []), 'worker', 'vector', ci_diagnostic=diagnostics)
+                if disk is not None:disk_container(project,env,compose,require=True)
                 vector_ready(compose, env, c)
             except PilotError:
                 if diagnostics:
@@ -400,6 +548,10 @@ def main(argv=None):
                   'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
             return 0
         if a.action == 'status':
+            if disk is not None:
+                print(json.dumps(storage_info,sort_keys=True),flush=True)
+                try:print(json.dumps(disk_metrics(compose),sort_keys=True),flush=True)
+                except PilotError:print(json.dumps({'buffer_mode':'disk','metrics':'unavailable'}),flush=True)
             sys.stdout.buffer.write(compose('ps', '-a', '--format',
                                             '{{.Name}} {{.Service}} {{.State}} {{.Health}}',
                                             *SERVICES, collect=True))
@@ -419,7 +571,7 @@ def main(argv=None):
                                             'ingress', 'worker', collect=True))
             return 0
         if a.action == 'stop':
-            compose('stop', 'vector')
+            compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
             compose('stop', 'ingress', 'worker', 'dashboard')
             print('Pilot stopped; NATS and all named volumes retained.')
             return 0
