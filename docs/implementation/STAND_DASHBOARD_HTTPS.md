@@ -145,3 +145,8 @@ implementation workspace nginx and Docker were unavailable, so the Nginx
 syntax test and actual HTTPS reverse-proxy path were **not performed there**.
 They are required at launch; no remote VPS deployment, public connectivity,
 operator-client trust, or production hardening is claimed by these tests.
+
+The optional approved HTTPS proxy forwards the additional exact read-only
+`/api/results` route through the same bearer capability, host/origin restrictions,
+GET-only policy, rate limit, and TLS boundary as `/api/snapshot`. It does not
+expose raw rule content or database credentials.

@@ -32,6 +32,28 @@ class InspectTests(unittest.TestCase):
             v={**binding,'state':'provisional_published'}
             self.db.execute('INSERT INTO stand_live_provisional VALUES(?,?,?,?,?,?,?,?)',(*self.key,oid,1,canonical_json(v),content_digest(v)))
         return oid
+    def test_owner_queue_rule_metadata_and_closed_tools(self):
+        from ares_core.stand_owner_results import _queue
+        from ares_core.domains import baseline_rules
+        self.provision();oid=self.job(1,'staged')
+        where=(*self.key,oid,1)
+        raw=self.db.execute('SELECT receipt FROM stand_live_raw_candidate WHERE scope=? AND stream=? AND source=? AND operator_id=? AND observation=? AND attempt=?',where).fetchone()[0]
+        v=json.loads(raw);rule=baseline_rules().to_dict()['parsers'][0]
+        v['candidate_digest']=content_digest(rule)
+        v['trace']['tools']=[
+            {'tool':'parser.report_feedback','status':'success','feedback':{'category':'knowledge','blocking':True,'problem':'secret-marker-xyz'}},
+            {'tool':'secret-marker-xyz','status':'secret-marker-xyz','reason':'secret-marker-xyz','args':{'raw':'secret-marker-xyz'}}]
+        self.db.execute('UPDATE stand_live_raw_candidate SET receipt=?,digest=?,rule=? WHERE scope=? AND stream=? AND source=? AND operator_id=? AND observation=? AND attempt=?',
+                        (canonical_json(v).decode(),content_digest(v),canonical_json(rule).decode(),*where))
+        r=_queue(self.db,self.scope,self.source,self.operator,10,100)
+        self.assertEqual(r['recent'][0]['candidate']['rule']['id'],rule['id'])
+        tools=r['recent'][0]['candidate']['tool_trace']
+        self.assertEqual(tools[0]['tool'],'parser.report_feedback')
+        self.assertEqual(tools[0]['feedback'],{'category':'knowledge','blocking':True})
+        self.assertEqual(tools[1]['tool'],'other')
+        self.assertNotIn('secret-marker-xyz',json.dumps(r))
+        self.assertFalse(r['semantic_validation_claim'])
+
     def test_scoped_counts_recent_expiry_and_no_raw(self):
         self.assertFalse(self.observation()['configured']);self.provision();self.job(1,'staged');oid=self.job(2,'needs_reconcile')
         v=self.observation(1);self.assertEqual(len(v['recent']),1);self.assertEqual(v['recent'][0]['observation_id'],oid);self.assertTrue(v['recent'][0]['expired_now'])

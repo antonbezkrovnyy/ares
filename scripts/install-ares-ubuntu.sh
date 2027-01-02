@@ -3,16 +3,16 @@
 set -euo pipefail
 umask 077
 die(){ printf 'Installer: %s\n' "$*" >&2; exit 1; }
-release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs=100 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 embedding=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
+release= commit= base=/opt/ares-v2 listen=127.0.0.1 port=5514 public= bind= cert= approve=0 raw=0 https=0 trusted=0 public_vector=0 dry=0 live=0 live_until=9007199254740 live_jobs= live_expected_eps=10 pg=0 live_tombstones=128 live_buffer= live_metadata=9007199254740991 live_parallel=12 live_deadline=3600 live_timeout=900 live_model_calls=120 live_tool_calls=240 search_catalog= search_sha= search=0 search_default=0 embedding=0 monitor=0 monitor_port= monitor_days= monitor_bytes=
 while (($#)); do
     case "$1" in
-      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls|--search-catalog|--search-catalog-sha256|--monitoring-port|--monitoring-retention-days|--monitoring-retention-bytes)
+      --release|--source-commit|--directory|--vector-listen|--vector-port|--web-public-ip|--web-bind-ip|--web-cert-dir|--live-until-epoch|--live-max-jobs|--live-expected-eps|--live-buffer-count|--live-metadata-limit|--live-parallel|--live-task-deadline|--live-model-timeout|--live-model-calls|--live-tool-calls|--search-catalog|--search-catalog-sha256|--monitoring-port|--monitoring-retention-days|--monitoring-retention-bytes)
         (($# >= 2)) || die "Missing argument: $1"
         case "$1" in
           --release) release=$2;; --source-commit) commit=$2;; --directory) base=$2;;
           --vector-listen) listen=$2;; --vector-port) port=$2;; --web-public-ip) public=$2;;
           --web-bind-ip) bind=$2;; --web-cert-dir) cert=$2;;
-          --live-until-epoch) live_until=$2;; --live-max-jobs) live_jobs=$2;;
+          --live-until-epoch) live_until=$2;; --live-max-jobs) live_jobs=$2;; --live-expected-eps) live_expected_eps=$2;;
           --live-buffer-count) live_buffer=$2;; --live-metadata-limit) live_metadata=$2;;
           --live-parallel) live_parallel=$2;; --live-task-deadline) live_deadline=$2;;
           --live-model-timeout) live_timeout=$2;; --live-model-calls) live_model_calls=$2;;
@@ -26,6 +26,7 @@ while (($#)); do
       --approve-public-vector-ingress) public_vector=1; shift;;
       --approve-direct-https) https=1; shift;;
       --approve-live-neuraldeep) live=1; shift;;
+      --approve-postgres-control) pg=1; shift;;
       --approve-live-embedding) embedding=1; shift;;
       --approve-public-query-egress) search=1; shift;;
       --approve-monitoring) monitor=1; shift;;
@@ -64,21 +65,36 @@ PY
 [[ "$approve" == 1 && "$raw" == 1 ]] || die 'Explicit fresh-host system upgrade and persistent RAW buffer approvals required.'
 plan=$(printf '%s\n' "release=$release" "commit=$commit" "listen=$listen" "port=$port" "trusted=$trusted" "public=$public" "bind=$bind" "cert=$cert" "https=$https")
 if ((public_vector)); then plan+=$'\npublic_vector_ingress=1'; fi
+if ((pg)); then
+    ((live)) || die 'PostgreSQL control requires explicit live NeuralDeep approval.'
+    plan+=$'\npostgres_control=1'
+fi
 if ((live)); then
+    # Size pending capacity from the explicit input rate and retention, not
+    # an arbitrary number of formats/tasks. Default 10 EPS is the owner’s
+    # observed pilot workload; this is a capacity plan, not a throughput claim.
+    [[ "$live_expected_eps" =~ ^[1-9][0-9]{0,8}$ && "$live_deadline" =~ ^[1-9][0-9]{0,4}$ ]] || die 'Invalid expected event rate or retention.'
+    [[ -n "$live_jobs" ]] || live_jobs=$((live_expected_eps*live_deadline))
     [[ -n "$live_buffer" ]] || live_buffer=$live_jobs
+    live_tombstones=$((live_expected_eps*600))
     for v in "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls"; do
         [[ "$v" =~ ^[1-9][0-9]{0,15}$ ]] || die 'Invalid positive live learning parameter.'
     done
     ((live_until<=9007199254740 && live_parallel<=12 && live_jobs>=live_parallel && live_buffer>=live_parallel && live_buffer<=live_metadata && live_buffer<=2199023255551 && live_metadata<=9007199254740991 && live_deadline<=86400 && live_timeout+25<live_deadline && live_model_calls<=120 && live_tool_calls<=240)) || die 'Live learning plan exceeds current provider/engine bounds.'
-    plan+=$(printf '\nlive_neuraldeep=1\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_buffer_count=%s\nlive_metadata_limit=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
+    plan+=$(printf '\nlive_neuraldeep=1\nlive_expected_eps=%s\nlive_horizon_tombstones=%s\nlive_until_epoch=%s\nlive_max_jobs=%s\nlive_buffer_count=%s\nlive_metadata_limit=%s\nlive_parallel=%s\nlive_deadline=%s\nlive_timeout=%s\nlive_model_calls=%s\nlive_tool_calls=%s' "$live_expected_eps" "$live_tombstones" "$live_until" "$live_jobs" "$live_buffer" "$live_metadata" "$live_parallel" "$live_deadline" "$live_timeout" "$live_model_calls" "$live_tool_calls")
 fi
 if ((embedding)); then
     ((live)) || die 'Embedding requires explicit live NeuralDeep approval.'
     plan+=$'\nlive_embedding=1'
 fi
 if [[ -n "$search_catalog$search_sha" || "$search" == 1 ]]; then
-    [[ "$live" == 1 && "$search" == 1 && "$search_catalog" == /* && "$search_sha" =~ ^[a-f0-9]{64}$ ]] || die 'Public search requires live learning, private catalog, exact SHA and explicit approval.'
-    python3 -I - "$search_catalog" "$search_sha" <<'PYSEARCH'
+    [[ "$live" == 1 && "$search" == 1 ]] || die 'Public search requires live learning and explicit approval.'
+    if [[ -z "$search_catalog$search_sha" ]]; then
+        search_default=1
+        plan+=$'\nlive_search=1\nsearch_catalog_sha256=source-pinned-general-public-topics'
+    else
+        [[ "$search_catalog" == /* && "$search_sha" =~ ^[a-f0-9]{64}$ ]] || die 'Custom public search requires private catalog and exact SHA.'
+        python3 -I - "$search_catalog" "$search_sha" <<'PYSEARCH'
 import hashlib,json,os,re,stat,sys,unicodedata
 try:
     path,sha=sys.argv[1:]
@@ -105,7 +121,8 @@ try:
 except (AssertionError,OSError,ValueError,TypeError,KeyError):
     raise SystemExit('Installer: invalid private public-search catalog or digest.')
 PYSEARCH
-    plan+=$(printf '\nlive_search=1\nsearch_catalog_sha256=%s' "$search_sha")
+        plan+=$(printf '\nlive_search=1\nsearch_catalog_sha256=%s' "$search_sha")
+    fi
 fi
 if [[ -n "$monitor_port$monitor_days$monitor_bytes" || "$monitor" == 1 ]]; then
     [[ "$monitor" == 1 ]] || die 'Monitoring requires explicit approval.'
@@ -228,7 +245,7 @@ activate(){
     stand operator "$D" activate-native --bundle-id "$B1" --expected-bundle-id none --operation-id "$(cat /proc/sys/kernel/random/uuid)"
 }
 phase baseline-activate activate
-phase horizon pilot activate-horizon "$D" --delivery-v2 --disk-buffer --delivery-horizon-seconds 600 --clock-skew-seconds 2 --min-completed-age-seconds 120 --max-tombstones 128 --approve-v2-expiring-delivery-horizon --approve-discard-unexported-complete
+phase horizon pilot activate-horizon "$D" --delivery-v2 --disk-buffer --delivery-horizon-seconds 600 --clock-skew-seconds 2 --min-completed-age-seconds 120 --max-tombstones "$live_tombstones" --approve-v2-expiring-delivery-horizon --approve-discard-unexported-complete
 if ((live)); then
     configure_live_origin(){
         local info="$base/live-origin-info.json" policy="$base/live-origin-policy.json"
@@ -248,12 +265,19 @@ PYTHON
         pilot approve-live-origin "$D" "${flags[@]}" --policy "$policy" --policy-sha256 "$(sha256sum "$policy"|cut -d' ' -f1)" --approve-local-live-origin --approve-per-occurrence-research
     }
     phase live-origin configure_live_origin
+    if ((pg)); then
+        phase pg-control-init python3 scripts/stand-pg-control.py init "$D" --max-jobs "$live_jobs" --parallel "$live_parallel" --expires-at-epoch "$live_until" --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --approve-fresh-postgres-control
+    fi
     provision_live(){
         local key
         printf 'NeuralDeep API key (input hidden): ' >/dev/tty
         IFS= read -rs key </dev/tty; printf '\n' >/dev/tty
         [[ -n "$key" ]] || die 'NeuralDeep API key required.'
-        printf '%s\n' "$key" | pilot provision-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --poll-seconds 1 --parallel "$live_parallel" --expires-at-epoch "$live_until" --max-jobs "$live_jobs"
+        if ((pg)); then
+            printf '%s\n' "$key" | python3 scripts/stand-pg-control.py provision "$D" --approve-live-neuraldeep
+        else
+            printf '%s\n' "$key" | pilot provision-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep --deadline "$live_deadline" --timeout "$live_timeout" --model-calls "$live_model_calls" --tool-calls "$live_tool_calls" --poll-seconds 1 --parallel "$live_parallel" --expires-at-epoch "$live_until" --max-jobs "$live_jobs"
+        fi
         unset key
     }
     phase live-provider provision_live
@@ -263,19 +287,40 @@ PYTHON
             printf 'NeuralDeep separate embedding API key (input hidden): ' >/dev/tty
             IFS= read -rs key </dev/tty; printf '\n' >/dev/tty
             [[ -n "$key" ]] || die 'Embedding API key required.'
-            printf '%s\n' "$key" | pilot provision-live-embedding "$D" "${flags[@]}" --approve-live-embedding --expires-at-epoch "$live_until" --timeout-seconds "$live_timeout" --lease-seconds "$live_deadline"
+            if ((pg)); then
+                printf '%s\n' "$key" | python3 scripts/stand-pg-control.py provision-embedding "$D" --approve-live-embedding
+            else
+                printf '%s\n' "$key" | pilot provision-live-embedding "$D" "${flags[@]}" --approve-live-embedding --expires-at-epoch "$live_until" --timeout-seconds "$live_timeout" --lease-seconds "$live_deadline"
+            fi
             unset key
         }
         phase live-embedding provision_embedding
     fi
     if ((search)); then
-        phase live-search-policy pilot provision-live-search "$D" "${flags[@]}" --catalog "$search_catalog" --catalog-sha256 "$search_sha" --expires-at-epoch "$live_until" --approve-public-query-egress
-        pilot start-live-search "$D" "${flags[@]}"
+        if ((search_default)); then
+            search_catalog="$base/public-search-catalog.json"
+            if [[ ! -e "$search_catalog" && ! -L "$search_catalog" ]]; then install -m0600 deploy/public-search-catalog.json "$search_catalog"; fi
+            private_file "$search_catalog"
+            cmp -s deploy/public-search-catalog.json "$search_catalog" || die 'Default public search catalogue differs from pinned source.'
+            search_sha=$(sha256sum "$search_catalog"|cut -d' ' -f1)
+        fi
+        if ((pg)); then
+            phase live-search-policy python3 scripts/stand-pg-control.py provision-search "$D" --catalog "$search_catalog" --catalog-sha256 "$search_sha" --approve-public-query-egress
+            python3 scripts/stand-pg-control.py start-search "$D"
+        else
+            phase live-search-policy pilot provision-live-search "$D" "${flags[@]}" --catalog "$search_catalog" --catalog-sha256 "$search_sha" --expires-at-epoch "$live_until" --approve-public-query-egress
+            pilot start-live-search "$D" "${flags[@]}"
+        fi
     fi
 fi
 # Do not recreate, stop or delete existing services/volumes.
+if ((pg)); then flags+=(--pg-control-profile); fi
 pilot start "$D" "${flags[@]}"
-if ((live)); then pilot start-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep; fi
+if ((pg)); then
+    python3 scripts/stand-pg-control.py start "$D" --approve-live-neuraldeep --approve-provisional-publication
+elif ((live)); then
+    pilot start-live-learning "$D" "${flags[@]}" --approve-live-neuraldeep
+fi
 pilot status "$D" "${flags[@]}"
 if ((monitor)); then
     monitor_init(){

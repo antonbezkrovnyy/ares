@@ -130,6 +130,10 @@ def research(args):
             return {'state':p['state'] if p else 'fresh','scope':stand.scope,'source':stand.source}
     os.environ[DSN_ENV]=dsn('app')
     verify_app()
+    if cmd=='results':
+        need(len(args)==1,'research_command')
+        from .stand_pg_results import k01_results
+        return k01_results(ROOT,dsn('app'))
     if cmd in {'configure','verify'}:
         need(len(args)==1,'research_command')
         with RuntimeStand.open(ROOT) as stand:

@@ -110,7 +110,7 @@ class AutoSemantic(LiveSemantic):
             self.current();need(current() is not False,'embedding_auto_source_changed')
             ttl=min(self.p['lease_seconds'],int((datetime.fromisoformat(until.replace('Z','+00:00'))-datetime.now(timezone.utc)).total_seconds()),(self.p['expires_at_ms']-time.time_ns()//1000000)//1000)
             if ttl<=cfg.timeout_seconds:return False
-            with EmbeddingMaterial(self.root/('live-index.'+tid+'.db')) as mat,SQLiteVectors(self.root/'vectors.db') as vectors:
+            with self.material_for('index',tid) as mat,SQLiteVectors(self.root/'vectors.db') as vectors:
                 sch=Scheduler(s.session,{'embedding':1})
                 svc=EmbeddingGateway(s.session,sch,self.catalog,mat,cfg,allowed_endpoints=(cfg.endpoint,),platform_admin=True,credential_reader=lambda:_key(self.root/'secrets',self.p['secret_version'],4096),before_intent=SharedPermit(self.gate,self.doc))
                 lim=Limits(1,1,cfg.reserve_input_tokens,0,cfg.cost(cfg.reserve_input_tokens))

@@ -21,6 +21,16 @@ on:
         type: boolean
         required: false
         default: false
+      confirm_synthetic_pg_embedding:
+        description: Authorize only one fixed synthetic K01 metadata document plus one fixed synthetic structural query using separate embedding key
+        type: boolean
+        required: false
+        default: false
+      confirm_included_embedding_two_calls:
+        description: Confirm this exact NeuralDeep embedding profile included usage; exactly two requests maximum, no chat requests or retry
+        type: boolean
+        required: false
+        default: false
 permissions: {}
 concurrency:
   group: ares-k07-manual-research
@@ -64,6 +74,7 @@ jobs:
       github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
       github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
       github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == true &&
+      inputs.confirm_synthetic_pg_embedding == false &&
       inputs.confirm_included_chat_plan == true && inputs.confirm_campaign_budget == true
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -132,3 +143,63 @@ jobs:
             cd "$src"
             python3 scripts/stand-live-neuraldeep-ci.py cleanup --workspace "$workspace" --expected-sha "$GITHUB_SHA"
           fi
+
+  real-pg-embedding:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/integration/next-acceptance' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == 1 && github.actor == 'antonbezkrovnyy' && github.triggering_actor == 'antonbezkrovnyy' &&
+      github.sha == inputs.approved_source_commit && inputs.confirm_synthetic_live_provider == false &&
+      inputs.confirm_synthetic_pg_embedding == true && inputs.confirm_included_embedding_two_calls == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APPROVED_SHA: ${{ inputs.approved_source_commit }}
+      EMBED_OWNER_APPROVAL: ${{ inputs.confirm_synthetic_pg_embedding }}
+      EMBED_BUDGET_APPROVAL: ${{ inputs.confirm_included_embedding_two_calls }}
+    steps:
+      - name: Exact source and disposable actual PG/Rust fake preflight (no secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_TRIGGERING_ACTOR" == 'antonbezkrovnyy' && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          src="$RUNNER_TEMP/ares-real-embedding-source"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --release --locked --manifest-path runtime/Cargo.toml --bin ares-runtime
+          python3 -m venv "$RUNNER_TEMP/ares-embedding-venv"
+          "$RUNNER_TEMP/ares-embedding-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema 'psycopg[binary]' cryptography
+          pg="ares-embedding-${GITHUB_RUN_ID}-1"
+          pass=$(openssl rand -hex 24)
+          docker run --detach --name "$pg" --publish 127.0.0.1::5432             --env "POSTGRES_PASSWORD=$pass" postgres:17.12-bookworm >/dev/null
+          for i in $(seq 1 60); do docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+          docker exec "$pg" pg_isready -U postgres >/dev/null
+          port=$(docker port "$pg" 5432/tcp | cut -d: -f2)
+          [[ "$port" =~ ^[0-9]+$ ]]
+          dsn="host=127.0.0.1 port=$port dbname=postgres user=postgres password=$pass"
+          echo "::add-mask::$pass"
+          printf 'ARES_TEST_POSTGRES_DSN=%s\n' "$dsn" >> "$GITHUB_ENV"
+          ARES_TEST_POSTGRES_DSN="$dsn" ARES_RUNTIME_BIN="$src/runtime/target/release/ares-runtime" PYTHONPATH=src:tests             "$RUNNER_TEMP/ares-embedding-venv/bin/python" scripts/pg-embedding-neuraldeep-ci.py preflight --receipt "$RUNNER_TEMP/ares-embedding-preflight.json"
+      - name: Owner-authorized two synthetic embedding calls (no retries or chat)
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-real-embedding-source
+        env:
+          PARSER_AI_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          EMBED_API_KEY: ${{ secrets.EMBED_API_KEY }}
+          EMBED_API_BASE_URL: ${{ secrets.EMBED_API_BASE_URL }}
+          EMBED_API_MODEL: ${{ secrets.EMBED_API_MODEL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ARES_RUNTIME_BIN="$PWD/runtime/target/release/ares-runtime" PYTHONPATH=src:tests             "$RUNNER_TEMP/ares-embedding-venv/bin/python" scripts/pg-embedding-neuraldeep-ci.py execute --receipt "$RUNNER_TEMP/ares-embedding-preflight.json"
+      - name: Remove only disposable campaign database
+        if: always()
+        shell: bash
+        run: docker rm --force "ares-embedding-${GITHUB_RUN_ID}-1" >/dev/null 2>&1 || true

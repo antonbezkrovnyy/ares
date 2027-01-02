@@ -1,6 +1,6 @@
 """Finite, owner-local scrape metrics. Backend projection separate from exposition."""
 from pathlib import Path
-import time,sqlite3
+import time,sqlite3,os
 from .contracts import canonical_json,MAX_INT
 from .runtime_stand import _private_dir,_read_json,_decode_config,CONFIG
 from .stand_observability import _readonly,_runtime,_accounting,_feedback,_OUTCOMES,_AVAIL,_CALL
@@ -17,6 +17,7 @@ def observe(root,*,expected_identity=None):
     if expected_identity is not None and ident!=expected_identity:raise MetricsError('metrics.scope_changed')
     scope,source,operator=(ident[k] for k in ('scope','source','operator_id'));at=int(time.time())
     result={'observed_at':at,'runtime':None,'live':None,'accounting':None,'preview':None,'feedback':None}
+    pg_bound=os.path.lexists(root/'postgres-control.json')
     # Independent read-only transactions; no writer lock and no cross-DB atomic claim.
     try:
         with _readonly(root,'runtime.db') as db:
@@ -26,6 +27,9 @@ def observe(root,*,expected_identity=None):
                 result['preview']=projection(db,canonical_json(scope),source)
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
     except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
+    if pg_bound:
+        if identity(root)[2]!=ident:raise MetricsError('metrics.scope_changed')
+        return result
     try:
         with _readonly(root,'state.db') as db:
             try:result['live']=view(db,scope,source,operator,limit=1,now=at)
@@ -38,6 +42,8 @@ def observe(root,*,expected_identity=None):
             result['feedback']=_feedback(runtime,state,canonical_json(scope),canonical_json(scope).decode(),source)
     except (ValueError,OSError,TypeError,KeyError,AttributeError,sqlite3.Error):pass
     if identity(root)[2]!=ident:raise MetricsError('metrics.scope_changed')
+    if os.path.lexists(root/'postgres-control.json'):
+        result.update(live=None,accounting=None,feedback=None)
     return result
 
 def render(report):

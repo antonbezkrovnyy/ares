@@ -271,6 +271,55 @@ class DashboardTests(unittest.TestCase):
         finally:lock.chmod(0o600)
         self.assertEqual(hashes(self.root),self.before)
 
+    def test_owner_results_actual_http_k01_and_transport_safe_and_busy(self):
+        from ares_core.stand_research import StandResearch
+        from ares_core.knowledge_pilot import _parser_controls,_parser_suite,_publish_parser
+        from ares_core.transport_provenance import TransportUnknown,provenance
+        from ares_core._f04 import ControlError
+        with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand,StandResearch(stand) as svc:
+            w,p=svc._actor("parser","researcher"),svc._actor("parser","publisher")
+            class Gate: trusted=[]
+            native=baseline_rules().to_dict()["parsers"][0]
+            proof=_parser_controls(w,Gate(),native["id"],_parser_suite(kv=True))
+            svc._trust(proof,"owner_controls");pin=_publish_parser(w,p,native,proof)
+            h=Harness(stand.store,scope=stand.scope,principal=stand.operator_id)
+            a,r=h.request();h.gw.invoke(r,admission_id=a["admission_id"])
+            def fail(_):raise TransportUnknown(provenance("connect","tls_error"))
+            h.gw.providers["offline"]=fail
+            b,unknown=h.request()
+            with self.assertRaises(ControlError):h.gw.invoke(unknown,admission_id=b["admission_id"])
+        before=hashes(self.root)
+        with server(self.root,self.binary) as (_,port,token):
+            self.assertEqual(request(port,"/api/results")[0],403)
+            self.assertEqual(request(port,"/api/results",token,{"Origin":"https://bad.invalid"})[0],403)
+            self.assertEqual(request(port,"/api/results?scope=foreign",token)[0],404)
+            self.assertEqual(request(port,"/api/results",token,method="POST")[0],405)
+            status,headers,data=request(port,"/api/results",token)
+            self.assertEqual(status,200);self.assertEqual(headers["Cache-Control"],"no-store")
+            result=json.loads(data)["results"]
+            self.assertEqual(result["knowledge"]["groups"]["parser"]["total"],1,result)
+            self.assertEqual(result["knowledge"]["groups"]["parser"]["rows"][0]["digest"],pin["digest"])
+            calls={x["call_id"]:x for x in result["calls"]["rows"]}
+            self.assertEqual(calls[r.call_id]["settled_input_tokens"],3)
+            self.assertEqual(calls[unknown.call_id]["transport_observation"],provenance("connect","tls_error"))
+            self.assertIsNone(calls[unknown.call_id]["settled_input_tokens"])
+            for marker in (self.raw_marker,self.html_marker,self.bad_reason,self.foreign_task,self.foreign_observation,token):
+                self.assertNotIn(marker.encode(),data)
+            # Owner lock blocks the full snapshot but not the explicitly bounded
+            # independent read-only results path (active WAL still checked).
+            with RuntimeStand.open(self.root,runtime_binary=self.binary):
+                self.assertEqual(request(port,token=token)[0],503)
+                self.assertEqual(request(port,"/api/results",token)[0],200)
+            # A PG authority marker, even a pending/malformed one, blocks both
+            # legacy surfaces rather than showing stale control DB results.
+            marker=self.root/"postgres-control.json";marker.write_text("{}");marker.chmod(0o600)
+            try:
+                for path in ("/api/results","/api/snapshot"):
+                    st,_,raw=request(port,path,token);self.assertEqual(st,503)
+                    self.assertEqual(json.loads(raw)["reason"],"postgres_control_results_required")
+            finally:marker.unlink()
+        self.assertEqual(hashes(self.root),before)
+
     def test_actual_settled_and_unknown_ledger_visible_no_inferred_total(self):
         # Actual durable F04 calls with explicit local test callback only.
         with RuntimeStand.open(self.root,runtime_binary=self.binary) as stand:

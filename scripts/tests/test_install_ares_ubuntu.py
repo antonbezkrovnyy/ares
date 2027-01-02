@@ -23,6 +23,13 @@ class InstallerTests(TestCase):
         self.assertIn('live_metadata_limit=9007199254740991',full)
         self.run_plan('--approve-live-neuraldeep','--live-buffer-count','2000','--live-metadata-limit','1000',ok=False)
 
+    def test_pg_capacity_is_workload_derived_and_explicit(self):
+        plan=self.run_plan('--approve-live-neuraldeep','--approve-postgres-control','--live-expected-eps','20')
+        for field in ('postgres_control=1','live_expected_eps=20','live_max_jobs=72000','live_buffer_count=72000','live_horizon_tombstones=12000'):
+            self.assertIn(field,plan)
+        self.run_plan('--approve-postgres-control',ok=False)
+        self.run_plan('--approve-live-neuraldeep','--live-expected-eps','0',ok=False)
+
     def test_exact_pins_and_directory(self):
         for x in (('--release','latest'),('--source-commit','deadbeef'),('--directory','/tmp/ares'),('--vector-port','65536')):
             self.run_plan(*x,ok=False)

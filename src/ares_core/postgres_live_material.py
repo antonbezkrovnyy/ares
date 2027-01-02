@@ -114,6 +114,7 @@ class PreparedLexical:
     task:dict
     _peers_digest:str
     _prior_digest:str
+    semantic:object=field(default=None,repr=False)
 
     def current(self):
         d,q,m,source,raw,rules,prior,_=_read_material(self.root,self.store,self.claim,runtime=self.runtime)
@@ -122,23 +123,29 @@ class PreparedLexical:
         return {'manifest_digest':self.claim['manifest_digest'],'input_digest':m['input_digest'],
                 'prior_rows_digest':self._prior_digest,'peers_digest':self._peers_digest}
 
-    def admit(self,operation,*,ttl_seconds,executor_id=None,authorize):
+    def admit(self,operation,*,ttl_seconds=None,deadline_epoch=None,executor_id=None,authorize):
         self.current()
-        return self.control.admit(self.claim,operation,ttl_seconds=ttl_seconds,executor_id=executor_id,authorize=authorize)
+        return self.control.admit(self.claim,operation,ttl_seconds=ttl_seconds,deadline_epoch=deadline_epoch,executor_id=executor_id,authorize=authorize)
 
 
 @contextmanager
-def prepare_live_lexical(root,store,claim,*,runtime=None,scheduler_capacity=None,authorize_local_material):
+def prepare_live_lexical(root,store,claim,*,runtime=None,scheduler_capacity=None,authorize_local_material,semantic_factory=None,search_factory=None):
     require(authorize_local_material is True,'local_material_approval')
     d,q,m,source,raw,rules,prior,binary=_read_material(root,store,claim,runtime=runtime)
-    domain=LiveLexicalResearchDomain(d['scope'],source=d['source'],
-            rule_id='live.raw.'+content_digest({'observation':claim['observation'],'attempt':1,'manifest':claim['manifest_digest']}),
-            training=[raw],competing_rules=rules['parsers'],live_raw_source=source,runtime=binary,prior_rows=prior)
+    semantic=domain=None
     try:
-        # Owner capacity configured explicitly. Reopen with None uses existing cap.
+        require((semantic_factory is None or callable(semantic_factory)) and (search_factory is None or callable(search_factory)),'material_factory')
+        semantic=semantic_factory(root,store,q,raw,claim) if semantic_factory is not None else None
+        search=search_factory(root,store,q,raw,claim) if search_factory is not None else None
+        domain=LiveLexicalResearchDomain(d['scope'],source=d['source'],
+                rule_id='live.raw.'+content_digest({'observation':claim['observation'],'attempt':1,'manifest':claim['manifest_digest']}),
+                training=[raw],competing_rules=rules['parsers'],live_raw_source=source,runtime=binary,prior_rows=prior,web_search=search,
+                **({'catalog':semantic.catalog,'semantic_query':semantic.semantic} if semantic is not None else {}))
         scheduler=Scheduler(q.session,None if scheduler_capacity is None else {'research':scheduler_capacity})
         control=PostgreSQLOccurrenceControl(q,scheduler)
         task=control.prepare(claim,TaskPlan.for_domain(domain),authorize=True)
         yield PreparedLexical(Path(root),store,claim,m,source,domain,control,binary,task,
-                               content_digest(rules['parsers']),content_digest(prior))
-    finally:domain.close()
+                               content_digest(rules['parsers']),content_digest(prior),semantic)
+    finally:
+        if domain is not None:domain.close()
+        if semantic is not None:semantic.close()

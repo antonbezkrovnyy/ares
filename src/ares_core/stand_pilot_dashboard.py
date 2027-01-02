@@ -50,7 +50,7 @@ def check():
     # Explicitly distinguish authenticated listener from state availability.
     if body.get('format') != FORMAT or not (
         (code == 200 and body.get('available') is True) or
-        (code == 503 and body.get('reason') in {'stand_busy', 'uncheckpointed_state'})
+        (code == 503 and body.get('reason') in {'stand_busy', 'uncheckpointed_state', 'postgres_control_results_required'})
     ):
         raise ValueError('pilot.dashboard_unavailable')
     return url

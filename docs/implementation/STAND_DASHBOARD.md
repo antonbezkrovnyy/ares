@@ -134,3 +134,52 @@ stand cleanup. Actual Docker execution must be confirmed by that workflow.
 ```sh
 PYTHONPATH=src:tests ARES_RUNTIME_BIN=/absolute/verified/ares-runtime python -m unittest -v test_stand_dashboard test_stand_observability test_stand_dashboard_launcher
 ```
+
+## Owner results and current knowledge
+
+The top **Research results & knowledge** panel shows current independently
+published K01 parser, normalization and taxonomy rule heads, unpublished
+candidate counts, native digests and recorded gate verdicts. The separate active
+runtime bundle panel remains the only evidence of runtime activation; a
+published head is not necessarily active. Active parser-preview rules are
+listed with codec and lexical provisional status, never rule bodies or capture
+values.
+
+The live queue panel shows bounded observation/job/candidate/publication/task
+metadata, safe closed F03 tool status/feedback categories, and actual ledger
+calls and settled token counts. The provider phase/category shown for UNKNOWN
+comes from the F02 effect's closed transport observation, not arbitrary
+provider error text. A missing handoff receipt does not prove nonapplication.
+Normalization, taxonomy and complete-chain phases distinguish staged,
+independently validated/published, blocked, uncertain and replayed states.
+Neither raw records, prompts, arbitrary tool arguments, free-text feedback,
+credential material nor rule source is exposed.
+
+The owner dashboard's same capability-protected loopback endpoint
+`GET /api/results` refreshes these panels independently of the full snapshot.
+It uses WAL-aware read-only transactions and rechecks the exact stand identity
+and backend fence after the read; it can remain available while the exclusive
+owner lock blocks the full snapshot. This is not a cross-database atomic view,
+a model request, an activation, a health probe or a mutation API.
+
+### Authoritative PostgreSQL results
+
+When K01 is bound to PostgreSQL, the local UI does **not** substitute a SQLite
+knowledge registry. Read current K01 heads with the already-authorized private
+Compose command (same operator, no added public endpoint):
+
+```sh
+sudo python3 scripts/stand-k01.py research /absolute/private/installation results
+```
+
+When PostgreSQL control has been bound, the legacy SQLite control dashboard
+and results endpoint explicitly refuse stale control metadata (even a pending
+marker). The runtime remains independent; Grafana runtime metrics may continue
+to be read but SQLite queue/accounting/feedback series are unavailable.
+Use the private `stand_pg_occurrence_compose results` command within the
+existing owner-authorized `pg-control-scan` Compose context. It opens a
+REPEATABLE READ READ ONLY transaction against the exact verified PostgreSQL
+binding and returns bounded queue/task/feedback/F04 ledger metadata. K01 and
+control commands intentionally run separately on their private service
+networks. No PG credentials are mounted into the HTTP dashboard; this is a
+read-only owner CLI surface, not a fully integrated PG browser dashboard.

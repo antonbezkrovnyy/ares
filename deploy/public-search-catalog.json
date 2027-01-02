@@ -1,0 +1,70 @@
+{
+  "format": "ares.parser.searxng.catalog/1",
+  "max_queries": 12,
+  "max_results": 5,
+  "timeout_seconds": 30,
+  "max_response_bytes": 524288,
+  "max_result_chars": 2048,
+  "topics": [
+    {
+      "id": "syslog_rfc5424",
+      "label": "Syslog structured data standard",
+      "public_query": "RFC 5424 syslog protocol structured data message format"
+    },
+    {
+      "id": "syslog_rfc3164",
+      "label": "Syslog legacy format",
+      "public_query": "RFC 3164 BSD syslog protocol message format"
+    },
+    {
+      "id": "syslog_transport",
+      "label": "Syslog transport and framing",
+      "public_query": "RFC 6587 syslog TCP framing RFC 5425 TLS syslog"
+    },
+    {
+      "id": "cef",
+      "label": "Common Event Format",
+      "public_query": "Common Event Format CEF official specification escaping fields"
+    },
+    {
+      "id": "leef",
+      "label": "Log Event Extended Format",
+      "public_query": "IBM LEEF official specification event attributes delimiter"
+    },
+    {
+      "id": "json",
+      "label": "JSON log structure",
+      "public_query": "RFC 8259 JSON grammar strings escaping numbers"
+    },
+    {
+      "id": "datetime",
+      "label": "Timestamp syntax",
+      "public_query": "RFC 3339 timestamp format date time timezone offset"
+    },
+    {
+      "id": "logfmt",
+      "label": "Key value log serialization",
+      "public_query": "logfmt key value log format quoting escaping documentation"
+    },
+    {
+      "id": "opentelemetry",
+      "label": "OpenTelemetry log data model",
+      "public_query": "OpenTelemetry specification logs data model attributes severity"
+    },
+    {
+      "id": "network_identifiers",
+      "label": "Network address and identifiers",
+      "public_query": "IETF network log IP address port protocol identifier notation"
+    },
+    {
+      "id": "windows_events",
+      "label": "Windows Event Log event data",
+      "public_query": "Microsoft Learn Windows Event Log event schema event data fields"
+    },
+    {
+      "id": "linux_audit",
+      "label": "Linux audit event records",
+      "public_query": "Linux audit documentation event record types fields auditd"
+    }
+  ]
+}

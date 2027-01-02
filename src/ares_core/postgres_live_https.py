@@ -81,14 +81,14 @@ def _account(session,gateway,p):
         else:require(all(r is not None and r['revision']==1 and load_json(r['body'])==cap for r in rows),'provider_account_conflict')
     return cap
 
-def run_claim(root,store,claim,budget,*,runtime=None,authorize):
+def run_claim(root,store,claim,budget,*,runtime=None,authorize,semantic_factory=None,search_factory=None):
     """One actual F03/F04 lexical candidate, not promotion. No effect retry."""
     require(authorize is True,'provider_approval');b=budget_check(budget,scripted=False)
     d,q,_,ep,ha,approval=current_route(root,store)
     require(b['max_input_tokens']+b['max_output_tokens']<=ep['plan']['context_tokens'] and b['max_output_tokens']<=ep['plan']['max_completion_tokens'],'provider_budget')
     end=min(claim['expires'],claim['lease_until'],ep['expires_at_ms']//1000,ha['expires_at_ms']//1000,now()+b['lease_seconds'])
     require(now()+ha['timeout_seconds']+25<end,'provider_deadline')
-    with prepare_live_lexical(root,store,claim,runtime=runtime,scheduler_capacity=d['max_parallel'],authorize_local_material=True) as prepared:
+    with prepare_live_lexical(root,store,claim,runtime=runtime,scheduler_capacity=d['max_parallel'],authorize_local_material=True,semantic_factory=semantic_factory,search_factory=search_factory) as prepared:
         control=prepared.control;session=control.session;domain=prepared.domain;m=prepared.manifest;source=prepared.live_source;task=prepared.task;tid=task['task_id'];tr={'kind':'task','id':tid,'scope':q.scope}
         require(ep['raw_source']==m['raw_source'] and now()<end<=m['expires_at_epoch'],'provider_material')
         # The P2 manifest digest identifies material only. Its deliberately
@@ -118,8 +118,12 @@ def run_claim(root,store,claim,budget,*,runtime=None,authorize):
                 binding={'format':BINDING,**gate.identity,'policy_digest':content_digest(ep),'case_id':op(['pg-live',claim['manifest_digest'],claim['claim_id']]),'task_ref':tr,'route_ref':route,'domain':'parser','classification':CATEGORY,'origin_manifest_digest':content_digest(m),'plan_sha256':content_digest(b),'suite_sha256':content_digest({'criterion':'lexical_candidate_only','prior_rows_digest':prepared._prior_digest}),'expires_at_ms':end*1000,'raw_source':m['raw_source'],'raw_manifest_digest':claim['manifest_digest'],'raw_material_expires_at_epoch':m['expires_at_epoch']}
                 gate.bind(binding,authorize=True)
                 worker=store.session(q.scope,uid(),roles=('worker','domain'),domain='parser');pol=_Policy(tr,worker.principal_id,session.principal_id,route,domain)
-                admitted=prepared.admit(op([claim['claim_id'],'pg-admit']),ttl_seconds=end-now(),executor_id=worker.principal_id,authorize=True)
-                require(admitted['state']=='admitted','provider_admission');admission=admitted['admission']
+                admitted=prepared.admit(op([claim['claim_id'],'pg-admit']),deadline_epoch=end,executor_id=worker.principal_id,authorize=True)
+                require(admitted['state']=='admitted','provider_admission');admission=admitted['admission'];until=min(until,admission['expires_at'])
+                if prepared.semantic is not None:
+                    def semantic_current():current();return True
+                    try:prepared.semantic.dispatch(tid,current=semantic_current,until=until)
+                    except Exception:pass  # Optional query uncertainty stays durable; no retry or fallback.
                 class Bridge(ResearchBridge):
                     def _prepare(self,ctx):
                         req,aid=super()._prepare(ctx)
@@ -129,7 +133,10 @@ def run_claim(root,store,claim,budget,*,runtime=None,authorize):
                             except EgressError:raise EngineError('policy.denied') from None
                             if allowed['allowed']:return req,aid
                             current();delay=allowed['retry_after_ms'];time.sleep(min(1.0,delay/1000) if delay is not None else .25)
-                    def _owner_progress(self):return {'candidate_only':True,'independent_controls_available':False,'capture_semantics_verified':False,'semantic_search_available':False}
+                    def _owner_progress(self):
+                        progress={'candidate_only':True,'independent_controls_available':False,'capture_semantics_verified':False,'semantic_search_available':prepared.semantic is not None and prepared.semantic.vec is not None}
+                        if domain._web_search is not None:progress['public_search_topics']=domain._web_search.pin['topics']
+                        return progress
                 bridge=Bridge(workflow,material,domain,admission,route,provider,policy=pol,max_input_tokens=b['max_input_tokens'],max_output_tokens=b['max_output_tokens'])
                 engine=AgentEngine(worker,domain,bridge,policy=pol,limits=EngineLimits(max_model_calls=b['model_calls'],max_tool_calls=b['tool_calls'],max_parallel_reads=1,context_results=b['context_results'],context_evidence=b['context_evidence'],max_corrections=b['max_corrections']))
                 remaining=b['max_steps']

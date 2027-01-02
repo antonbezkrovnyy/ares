@@ -36,7 +36,7 @@ class ContractTests(unittest.TestCase):
                        "proxy_pass http://127.0.0.1:8765;", "proxy_pass_request_headers off;",
                        "proxy_set_header Authorization $http_authorization;", "proxy_set_header Host 127.0.0.1:8765;",
                        "if ($request_method != GET)", "if ($ares_route_ok = 0)",
-                       "default 0; / 1; /dashboard.css 1; /dashboard.js 1; /api/snapshot 1;"):
+                       "default 0; / 1; /dashboard.css 1; /dashboard.js 1; /api/snapshot 1; /api/results 1;"):
             self.assertIn(marker, conf)
         self.assertNotIn("@PUBLIC_IP@", conf); self.assertEqual(conf.count("listen "), 1)
         self.assertNotIn("Access-Control-Allow-Origin", conf)

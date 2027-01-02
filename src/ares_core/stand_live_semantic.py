@@ -121,11 +121,12 @@ class LiveSemantic:
     def close(self):
         if self.cache is not None:self.cache.close();self.cache=None
         if self.registry is not None:self.registry.close();self.registry=None
+    def material_for(self,kind,tid):return EmbeddingMaterial(self.root/('live-'+kind+'.'+tid+'.db'))
     def dispatch(self,parser_task,*,current,until):
         self.parser_task=parser_task;self.current();need(current() is not False,'live_semantic_source_changed')
         s=self.stand.session;cfg=self.cfg;tid=self.query_task_id
         # Per-claim K08 material; no new shared query receipt database.
-        with EmbeddingMaterial(self.root/('live-query.'+tid+'.db')) as mat:
+        with self.material_for('query',tid) as mat:
             reader=lambda:_key(self.root/'secrets',self.p['secret_version'],4096)
             sch=Scheduler(s,{'embedding':1});svc=EmbeddingGateway(s,sch,self.catalog,mat,cfg,allowed_endpoints=(cfg.endpoint,),platform_admin=True,credential_reader=reader,before_intent=SharedPermit(self.gate,self.doc))
             ttl=min(self.p['lease_seconds'],int((datetime.fromisoformat(until.replace('Z','+00:00'))-datetime.now(timezone.utc)).total_seconds()),(self.p['expires_at_ms']-time.time_ns()//1000000)//1000)

@@ -1,5 +1,5 @@
 
-import argparse,time
+import argparse,time,os
 from pathlib import Path
 from .runtime_stand import _private_dir,_read_json,_decode_config,CONFIG
 from .stand_observability import _readonly
@@ -49,7 +49,9 @@ def view(db,scope,source,operator,*,limit,now):
     return {'configured':True,'available':True,'authority':'metadata_only_not_health','queue_policy_revoked':bool(r['revoked']),'queue_policy_expires_at_epoch':integer(p['expires_at_epoch']),'cursor':integer(r['cursor']),'capacity':{'jobs':integer(p['max_jobs']),'parallel':integer(p['max_parallel_jobs'])},'counters':counter,'job_states':job,'candidate_states':candidate,'publication_states':publication,'recent':recent,'parser_only':True,'semantic_validation_claim':False,'raw_or_rule_exported':False}
 
 def inspect(root,*,limit=20):
-    root=_private_dir(Path(root));scope,source,operator,_,_=_decode_config(_read_json(root/CONFIG,32*1024,private=True))
+    root=_private_dir(Path(root))
+    if os.path.lexists(root/'postgres-control.json'):return {'available':False,'reason':'postgres_control_results_required'}
+    scope,source,operator,_,_=_decode_config(_read_json(root/CONFIG,32*1024,private=True))
     with _readonly(root,'state.db') as db:return view(db,scope,source,operator,limit=limit,now=int(time.time()))
 
 def main(argv=None):

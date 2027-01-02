@@ -1,0 +1,18 @@
+# Private K01 connection for PG live services. App-only secret, no DB ports.
+services:
+  pg-live-admin:
+    networks: [pg-control,k01]
+    volumes:
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}
+  pg-live-parser:
+    networks: [pg-control,pg-live-provider-egress,k01]
+    volumes:
+      - type: bind
+        source: '${ARES_K01_SECRET_DIR:?}/app'
+        target: /run/k01/app
+        read_only: true
+        bind: {create_host_path: false}

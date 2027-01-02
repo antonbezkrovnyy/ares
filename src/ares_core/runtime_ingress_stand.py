@@ -69,6 +69,9 @@ class RuntimeIngressStand:
                 _need((r.scope,r.source,r.operator_id)==(self.scope,self.source,self.operator_id),"delivery.policy_scope")
             self.horizon_policy=hp;self.stream_id=self.flow.research_stream_id
             self._assert_identity()
+            if os.path.lexists(self.root/'postgres-control.json'):
+                from .runtime_pg_overlay_cache import sync
+                sync(self)
             self.ingress_identity=(canonical_json(self.scope),self.source,self.operator_id,self.policy,self.runtime_sha256,self.stream_id,self.config_digest,self.file_tokens)
         except BaseException as e:
             self.close()

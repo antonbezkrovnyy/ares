@@ -1,0 +1,11 @@
+# Explicit PG live search add-on. Does not attach legacy SQLite live-parser.
+services:
+  pg-live-parser:
+    networks: [parser-search]
+  searxng:
+    extends:
+      file: compose.stand-searxng.yaml
+      service: searxng
+networks:
+  parser-search: {internal: true}
+  parser-search-egress: {driver: bridge}

@@ -22,7 +22,8 @@ from .stand_learning import now
 
 def _status(root,store):
     _,_,q=verify_binding(root,store);gate=_gate(q)
-    return {'queue':q.status(),'provider':gate.status(),'provider_authority':'postgresql','sqlite_control_authority':False,'normalization_authority':False}
+    from .postgres_independent_evidence import PostgreSQLIndependentEvidence
+    return {'semantic_evidence':PostgreSQLIndependentEvidence(q).status(),'queue':q.status(),'provider':gate.status(),'provider_authority':'postgresql','sqlite_control_authority':False,'normalization_authority':False}
 
 def _approve_derived(root,store,domain,expires,*,authorize):
     require(authorize is True and domain in ('normalization','taxonomy'),'provider_approval')
@@ -70,27 +71,36 @@ def _publish(root,store,q,runtime):
             continue
     return count
 
-def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,authorize,authorize_publication=False,once=False):
+def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,authorize,authorize_publication=False,once=False,semantic_factory=None,search_factory=None,index_tick=None):
     require(authorize is True and type(authorize_publication) is bool and type(once) is bool and type(parallel) is int and 1<=parallel<=CONFIRMED_CHAT_PLAN.max_concurrent and type(poll_seconds) is int and 1<=poll_seconds<=60,'provider_approval')
     b=budget_check(budget,scripted=False);root=Path(root);fd=_lock(root)
     try:
-        with store_factory() as store,ThreadPoolExecutor(max_workers=parallel) as pool:
+        with store_factory() as store,ThreadPoolExecutor(max_workers=parallel) as pool,ThreadPoolExecutor(max_workers=1) as index_pool:
             d,q,gate,p,h,_=current_route(root,store)
             require(parallel<=d['max_parallel'] and b['lease_seconds']<=p['raw_source']['max_raw_ttl_seconds'] and b['lease_seconds']>h['timeout_seconds']+25,'provider_capacity')
             _key(root/SECRET,h['secret_version'],h['max_key_bytes'])
             def worker(claim):
                 with store_factory() as private:
-                    try:return run_claim(root,private,claim,b,runtime=runtime,authorize=True)
+                    try:return run_claim(root,private,claim,b,runtime=runtime,authorize=True,semantic_factory=semantic_factory,search_factory=search_factory)
                     except Exception:
                         _close_claim(root,private,claim);return None
-            staged=review=published=blocked=0
-            print(canonical_json({'event':'ready','provider_authority':'postgresql','parallel':parallel,'publication_authorized':authorize_publication}).decode(),flush=True)
+            staged=review=published=blocked=index_failures=0
+            index_future=None;index_cursor=None
+            def background_index(cursor):
+                with store_factory() as private:return index_tick(root,private,stop,completed_through=cursor)
+            print(canonical_json({'event':'ready','provider_authority':'postgresql','parallel':parallel,'publication_authorized':authorize_publication,'semantic_tool_requested':semantic_factory is not None,'public_search_requested':search_factory is not None}).decode(),flush=True)
             last=time.monotonic()
             while not stop.is_set():
                 # Explicit same-route revalidation before every batch. No claim
                 # occurs if provisioning or source authority is missing/revoked.
                 _,_,_,p,h,_=current_route(root,store)
                 if authorize_publication:published+=_publish(root,store,q,runtime)
+                if index_tick is not None:
+                    if index_future is not None and index_future.done():
+                        try:index_cursor=index_future.result()
+                        except Exception:index_failures+=1
+                        index_future=None
+                    if index_future is None:index_future=index_pool.submit(background_index,index_cursor)
                 futures=[]
                 for _ in range(parallel):
                     if stop.is_set():break
@@ -107,10 +117,13 @@ def run(root,store_factory,budget,*,parallel,poll_seconds,stop,runtime=None,auth
                     else:staged+=1
                 if authorize_publication:published+=_publish(root,store,q,runtime)
                 if time.monotonic()-last>=30:
-                    print(canonical_json({'event':'heartbeat','staged':staged,'needs_review':review,'blocked':blocked,'publication_receipts':published}).decode(),flush=True);last=time.monotonic()
+                    print(canonical_json({'event':'heartbeat','staged':staged,'needs_review':review,'blocked':blocked,'publication_receipts':published,'index_failures':index_failures}).decode(),flush=True);last=time.monotonic()
                 if once:break
                 stop.wait(poll_seconds)
-            return {'staged_this_run':staged,'needs_review_this_run':review,'blocked_before_attempt_this_run':blocked,'publication_receipts_this_run':published,'provider_authority':'postgresql','runtime_applied':None}
+            if index_future is not None:
+                try:index_future.result()
+                except Exception:index_failures+=1
+            return {'staged_this_run':staged,'needs_review_this_run':review,'blocked_before_attempt_this_run':blocked,'publication_receipts_this_run':published,'provider_authority':'postgresql','index_failures_this_run':index_failures,'runtime_applied':None}
     finally:os.close(fd)
 
 def main(argv=None):
@@ -121,6 +134,13 @@ def main(argv=None):
     p=sub.add_parser('approve-derived');p.add_argument('--domain',choices=('normalization','taxonomy'),required=True);p.add_argument('--expires-at-epoch',type=int,required=True);p.add_argument('--approve-derived-egress',action='store_true',required=True)
     p=sub.add_parser('run');p.add_argument('--approve-live-neuraldeep',action='store_true',required=True);p.add_argument('--approve-provisional-publication',action='store_true');p.add_argument('--once',action='store_true')
     for k in ('deadline','model-calls','tool-calls','parallel','poll-seconds'):p.add_argument('--'+k,type=int,required=True)
+    p.add_argument('--enable-live-embedding',action='store_true');p.add_argument('--enable-public-search',action='store_true')
+    p=sub.add_parser('approve-search');p.add_argument('--sha256',required=True);p.add_argument('--approve-public-query-egress',action='store_true',required=True)
+    p=sub.add_parser('provision-search');p.add_argument('--catalog-sha256',required=True);p.add_argument('--expires-at-epoch',type=int,required=True);p.add_argument('--approve-public-query-egress',action='store_true',required=True)
+    p=sub.add_parser('provision-embedding');p.add_argument('--approve-live-embedding',action='store_true',required=True)
+    for k in ('expires-at-epoch','timeout-seconds','lease-seconds'):p.add_argument('--'+k,type=int,required=True)
+    p=sub.add_parser('revoke-search');p.add_argument('--approve',action='store_true',required=True)
+    sub.add_parser('search-status')
     sub.add_parser('status');a=cli.parse_args(argv)
     try:
         verify_app()
@@ -129,11 +149,29 @@ def main(argv=None):
             stop=Event()
             for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
             p=CONFIRMED_CHAT_PLAN;b={'model_calls':a.model_calls,'tool_calls':a.tool_calls,'max_steps':a.model_calls+a.tool_calls,'max_input_tokens':p.context_tokens-p.max_completion_tokens,'max_output_tokens':p.max_completion_tokens,'context_results':CONTEXT_RESULT_LIMIT,'context_evidence':64,'max_corrections':TASK_CORRECTION_LIMIT,'lease_seconds':a.deadline}
-            result=run(a.root,factory,b,parallel=a.parallel,poll_seconds=a.poll_seconds,stop=stop,runtime=a.runtime,authorize=a.approve_live_neuraldeep,authorize_publication=a.approve_provisional_publication,once=a.once)
+            semantic_factory=search_factory=index_tick=None
+            if a.enable_live_embedding:
+                from .postgres_live_embedding import for_claim as semantic_factory,index_tick,policy as embedding_policy
+                with factory() as store:
+                    d,_,q=verify_binding(a.root,store);ep=embedding_policy(q,d)
+                    require(ep is not None and now()*1000<ep['expires_at_ms'],'embedding_policy_inactive')
+            if a.enable_public_search:
+                from .postgres_live_search import for_claim as search_factory,status as search_status
+                with factory() as store:require(search_status(a.root,store)['enabled'],'search_policy_inactive')
+            result=run(a.root,factory,b,semantic_factory=semantic_factory,search_factory=search_factory,index_tick=index_tick,parallel=a.parallel,poll_seconds=a.poll_seconds,stop=stop,runtime=a.runtime,authorize=a.approve_live_neuraldeep,authorize_publication=a.approve_provisional_publication,once=a.once)
         else:
             with factory() as store:
                 if a.command=='provision':result=provision(a.root,store,sys.stdin.buffer.read(4097),timeout=a.timeout,expires_at_epoch=a.expires_at_epoch,max_provider_handoffs=a.max_provider_handoffs,authorize=a.approve_live_neuraldeep)
                 elif a.command=='approve-derived':result=_approve_derived(a.root,store,a.domain,a.expires_at_epoch,authorize=a.approve_derived_egress)
+                elif a.command=='provision-embedding':
+                    from .postgres_live_embedding import provision as embedding_provision
+                    result=embedding_provision(a.root,store,sys.stdin.buffer.read(4097),expires_at_epoch=a.expires_at_epoch,timeout_seconds=a.timeout_seconds,lease_seconds=a.lease_seconds,authorize=a.approve_live_embedding)
+                elif a.command in ('approve-search','provision-search','revoke-search','search-status'):
+                    from . import postgres_live_search as search
+                    if a.command=='approve-search':result=search.install(a.root,store,sys.stdin.buffer.read(65537),a.sha256,authorize=a.approve_public_query_egress)
+                    elif a.command=='provision-search':result=search.install_catalog(a.root,store,sys.stdin.buffer.read(65537),a.catalog_sha256,expires_at_epoch=a.expires_at_epoch,authorize=a.approve_public_query_egress)
+                    elif a.command=='revoke-search':result=search.revoke(a.root,store,authorize=a.approve)
+                    else:result=search.status(a.root,store)
                 else:result=_status(a.root,store)
         print(canonical_json(result).decode(),flush=True);return 0
     except Exception:

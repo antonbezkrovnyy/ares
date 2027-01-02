@@ -275,6 +275,8 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
         # observation reauthorizes the same private root and exact identity.
         if expected_identity is not None and expected_identity!={"scope":scope,"source":source,"operator_id":operator}:
             raise ObservationError("observe.scope_changed")
+        if os.path.lexists(root/"postgres-control.json"):
+            raise ObservationError("observe.postgres_control_authoritative")
         sb=canonical_json(scope);key=sb.decode();binary=discover_runtime(runtime_binary);binary_state="binary_unavailable"
         if binary is not None and binary.is_file() and os.access(binary,os.X_OK):
             try:binary_state="matches_config" if _binary_digest(binary)==digest else "binary_mismatch"

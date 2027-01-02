@@ -94,19 +94,27 @@ class PostgreSQLOccurrenceControl:
                        (*self.key,claim['observation'],claim['attempt'],b['claim_id'],b['claim_revision'],tid,pd,js(b),content_digest(b)))
             return task
 
-    def admit(self,claim,operation,*,ttl_seconds,authorize,executor_id=None):
+    def admit(self,claim,operation,*,ttl_seconds=None,deadline_epoch=None,authorize,executor_id=None):
         self.queue._authorized('admit')
-        require(authorize is True and pos(ttl_seconds) and ttl_seconds<=86400,'approval')
+        require(authorize is True and ((deadline_epoch is None and pos(ttl_seconds) and ttl_seconds<=86400) or (ttl_seconds is None and pos(deadline_epoch))),'approval')
         validate_id(operation)
         executor=self.session.principal_id if executor_id is None else validate_id(executor_id)
         with self.session._native_occurrence_atomic() as db:
             self.queue._cfg(db)
-            request={'action':'p2_admit','claim_digest':content_digest(claim),'ttl_seconds':ttl_seconds,'executor_id':executor}
+            request={'action':'p2_admit','claim_digest':content_digest(claim),'executor_id':executor}
+            if deadline_epoch is None:request['ttl_seconds']=ttl_seconds
+            else:request['deadline_epoch']=deadline_epoch
             def apply():
                 self._current(db,claim)
                 b=self._bound(db,claim)
                 require(b is not None,'task_missing')
-                require(self.queue._now()+ttl_seconds<=min(claim['expires'],claim['lease_until']),'deadline')
+                now_=self.queue._now();effective=ttl_seconds
+                if deadline_epoch is not None:
+                    require(deadline_epoch<=min(claim['expires'],claim['lease_until']),'deadline')
+                    # Scheduler uses subsecond wall time; reserve the current
+                    # partial second so its expiry cannot exceed the epoch fence.
+                    effective=deadline_epoch-now_-1
+                require(pos(effective) and effective<=86400 and now_+effective<=min(claim['expires'],claim['lease_until']),'deadline')
                 task=self.session.get_task(b['task_id'])
                 if task['state']=='WAIT_RESOURCE':
                     task=self.session.transition_task(task['task_id'],'READY',expected_revision=task['revision'],
@@ -114,7 +122,7 @@ class PostgreSQLOccurrenceControl:
                 require(task['state']=='READY','task_state')
                 try:
                     admission=self.scheduler.start(task['task_id'],op([operation,'attempt']),
-                        expected_revision=task['revision'],operation_id=op([operation,'scheduler']),ttl_seconds=ttl_seconds,executor_id=executor)
+                        expected_revision=task['revision'],operation_id=op([operation,'scheduler']),ttl_seconds=effective,executor_id=executor)
                 except ControlError as exc:
                     if exc.code!='resource.unavailable':raise
                     return {'state':'WAIT_RESOURCE','task_id':task['task_id']}

@@ -90,6 +90,11 @@ class PostgreSQLProvisionalPublisher:
             prior=self._receipt(db,oid,1)
             if prior:
                 require(prior['operation_id']==operation,'operation_conflict')
+                # Exact prior publication from before migration011 can become
+                # a pending review seed without reopening source material.
+                from .postgres_independent_evidence import seed_publication
+                candidate=self.candidates._row(db,oid,1);require(candidate is not None,'candidate_missing')
+                seed_publication(db,self.queue,prior,candidate[0])
                 return prior
             candidate=self.candidates._row(db,oid,1)
             require(candidate is not None,'candidate_missing')
@@ -174,6 +179,8 @@ class PostgreSQLProvisionalPublisher:
                            (*self.key,generation,pin['overlay_id'],'pending',digest))
             db.execute('INSERT INTO p3_publication VALUES (%s,%s,%s,%s,%s,1,%s,%s,%s)',
                        (*self.key,oid,operation,js(body),content_digest(body)))
+            from .postgres_independent_evidence import seed_publication
+            seed_publication(db,self.queue,body,b)
         return body
 
     def export(self,root,*,authorize):

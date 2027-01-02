@@ -59,6 +59,10 @@ class PublicationPostgres(unittest.TestCase):
         published=publisher.publish(f.root,f.store,claim['observation'],op,authorize=True)
         self.assertEqual(published['state'],'provisional_published',published)
         self.assertFalse(published['runtime_exported'])
+        from ares_core.postgres_independent_evidence import PostgreSQLIndependentEvidence
+        independent=PostgreSQLIndependentEvidence(q);seed=independent.get(claim['observation'])
+        self.assertEqual(seed['state'],'awaiting_independent_evidence');self.assertEqual(seed['proposer_task_id'],receipt['task_id']);self.assertIsNone(seed['reviewer_task_id']);self.assertFalse(seed['capture_semantics_verified']);self.assertFalse(seed['normalization_authority'])
+        self.assertEqual(independent.status()['pending_independent_review'],1)
         self.assertEqual(publisher.publish(f.root,f.store,claim['observation'],op,authorize=True),published)
         exported=publisher.export(f.root,authorize=True)
         self.assertEqual(publisher.export(f.root,authorize=True),exported)
@@ -73,12 +77,24 @@ class PublicationPostgres(unittest.TestCase):
             self.assertEqual(got['parser_stage']['overlay_id'],published['pin']['overlay_id'])
             self.assertEqual(got['outcome'],'unknown_format') # provisional is not normalized
         self.assertEqual(scan_once(f.root,f.store)['processed'],1)
+        stats=independent.status();self.assertEqual(stats['observed_unique_previews'],1);self.assertEqual(stats['observations_distinct_from_teaching_content'],0)
+        # Distinct later observations are actual native matches, but the parser
+        # does not get to manufacture their semantic expectations. Repeated
+        # content remains two occurrences yet only one distinct evidence value.
+        changed=canonical_json({'kind':'pg-live-wire','sensor':'independent-later-value','reading':99})
+        f.send(changed,changed);self.assertEqual(scan_once(f.root,f.store)['processed'],2)
+        stats=independent.status();self.assertEqual(stats['observed_unique_previews'],3);self.assertEqual(stats['observations_distinct_from_teaching_content'],2);self.assertEqual(stats['distinct_observed_content_within_deadline'],1);self.assertEqual(stats['independently_verified_semantics'],0);self.assertEqual(stats['reviewer_tasks_requested'],1);self.assertEqual(stats['reviewer_tasks_started'],0);self.assertFalse(stats['normalization_authority']);self.assertFalse(stats['taxonomy_authority'])
         self.assertEqual(q.status()['counts'],{'staged':1})
+        review_task,task=independent.request(receipt['task_id']);self.assertEqual(task['state'],'REQUESTED');self.assertEqual(task['kind'],'parser.independent-review');self.assertNotEqual(task['task_id'],receipt['task_id']);self.assertEqual(task['input_refs'],[review_task['feedback_ref']]);self.assertNotEqual(task['input_refs'],q.session.get_task(receipt['task_id'])['input_refs']);self.assertEqual(task['trigger_ref'],review_task['feedback_ref']);self.assertFalse(review_task['external_dispatch_authority'])
+        with q.session._native_occurrence_atomic() as db:
+            evidence=db.execute('SELECT body FROM p4_observed_evidence ORDER BY observation').fetchall();self.assertEqual(len(evidence),3)
+            self.assertTrue(all(load_json(x[0])['expected_capture_semantics'] is None for x in evidence));self.assertNotIn('independent-later-value',str(evidence));self.assertNotIn('isolated-private-sample',str(evidence));self.assertEqual(db.execute('SELECT count(*) FROM provider_egress_handoff').fetchone()[0],5)
         self.assertEqual(f.local_business_counts(),(0,0,0,0))
         with PostgreSQLStateStore(DSN,schema=f.schema) as reopened:
             _,_,q2=verify_binding(f.root,reopened)
             self.assertEqual(PostgreSQLLexicalCandidates(q2).get(claim['observation'])['receipt'],receipt)
             self.assertEqual(PostgreSQLProvisionalPublisher(q2).export(f.root,authorize=True),exported)
+            self.assertEqual(PostgreSQLIndependentEvidence(q2).get(claim['observation']),seed);self.assertEqual(PostgreSQLIndependentEvidence(q2).status(),stats);self.assertEqual(PostgreSQLIndependentEvidence(q2).request(receipt['task_id']),(review_task,task))
 
     def test_clean_cancel_releases_queue_but_unknown_claim_does_not(self):
         from ares_core.postgres_live_material import prepare_live_lexical

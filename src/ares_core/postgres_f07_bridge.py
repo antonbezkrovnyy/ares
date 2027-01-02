@@ -60,7 +60,7 @@ def page(root,d,origin,after,limit):
                'observation_id':validate_id(r['id']),'attempt':r['revision']}
             from .runtime_parser_overlay import _attempt
             preview=_attempt(db,r['id'])
-            result.append({'preview_unique':bool(preview and preview['state']=='unique_match'),'sequence':r['seq'],'feedback':f,'manifest_pin':pin,'input_bytes':r['size'],
+            result.append({'preview':preview,'preview_unique':bool(preview and preview['state']=='unique_match'),'sequence':r['seq'],'feedback':f,'manifest_pin':pin,'input_bytes':r['size'],
                            'origin_digest':r['origin_digest'],'expires_at_epoch':r['expires'],
                            'retained':bool(r['retained'] and r['availability']=='retained'),
                            'current':r['active_attempt']==1 and r['current_outcome']=='unknown_format'})
@@ -144,6 +144,9 @@ def scan_once(root,store,*,limit=32):
                 outcome='queued' if job['state']=='queued' else 'expired'
             else:
                 _feedback(db,q,fid,f)
+                if r['preview_unique']:
+                    from .postgres_independent_evidence import observe_preview
+                    observe_preview(db,q,r,effective_expiry=expires)
                 outcome='parser_preview_known' if r['preview_unique'] else ('other_or_historical_failure' if f['attempt']!=1 or f['outcome']!='unknown_format' else 'material_unavailable')
             _advance(db,q,cursor,seq,observation=f['observation_id'],attempt=f['attempt'],
                      source_digest=content_digest(r),outcome=outcome)

@@ -5,7 +5,11 @@ HTML = """<!doctype html>
 <body><header class="top"><div class="brand"><span class="mark" aria-hidden="true">A</span><div><strong>ARES</strong><small>STAND OBSERVER</small></div></div><div class="top-right"><span class="badge">OWNER LOCAL · READ ONLY</span><button id="refresh" type="button">Refresh</button></div></header>
 <main><section class="hero"><div><p class="eyebrow">OPERATIONS / LOCAL STAND</p><h1>Pipeline &amp; research</h1><p class="sub" id="identity">Waiting for an authorized local snapshot.</p></div><div id="status" role="status" class="status pending">Awaiting access</div></section>
 <div id="notice" role="status" class="notice">Open the private owner-local URL printed by the dashboard command. No data is loaded until access is verified.</div>
-<div id="content" hidden>
+<div id="results-content" hidden><div id="results-note" class="notice" role="status"></div>
+<section class="panel"><div class="panel-head"><h2>Research results &amp; knowledge</h2><span class="tag">OWNER RESULTS · NOT RULE CONTENT</span></div><p class="hint">Published K01 heads are not automatically active runtime rules. Provisional parser overlays are lexical only.</p><div id="knowledge-results"></div><div id="overlay-results"></div></section>
+<section class="panel"><div class="panel-head"><h2>Live queue &amp; learned candidates</h2><span class="tag">RECORDED OBSERVATION HANDOFFS</span></div><div id="queue-results"></div><div id="queue-tools"></div></section>
+<section class="grid split"><article class="panel"><div class="panel-head"><h2>Provider calls &amp; last errors</h2><span class="tag">ACTUAL F04 LEDGER</span></div><div id="call-results"></div></article><article class="panel"><div class="panel-head"><h2>Normalization → Taxonomy progress</h2><span class="tag">INDEPENDENT CONTROLS</span></div><div id="semantic-results"></div></article></section>
+</div><div id="content" hidden>
 <section aria-labelledby="overview-title"><h2 id="overview-title" class="visually-hidden">Overview</h2><div class="kpis" id="kpis"></div></section>
 <section class="grid split"><article class="panel"><div class="panel-head"><h2>Runtime outcomes</h2><span class="tag">LATEST OBSERVATION STATE</span></div><p class="hint">Observed terminal and pending outcomes, not inferred per-stage throughput.</p><div id="outcomes"></div></article>
 <article class="panel"><div class="panel-head"><h2>Agent work</h2><span class="tag">SCOPED CONTROL STATE</span></div><p class="hint">All F02 tasks in the installation / tenant / environment. No model request is initiated by this dashboard.</p><div id="agents"></div></article></section>
@@ -78,7 +82,7 @@ function outcomes(target,buckets,tot){
   }
 }
 function rows(d){return d&&d.available===true&&Array.isArray(d.rows)?d.rows:[];}
-let token=null,busy=false,last=null;
+let token=null,busy=false,last=null,lastResults=null;
 function getToken(){
   const fragment=location.hash.slice(1);
   try{
@@ -87,6 +91,45 @@ function getToken(){
     if(location.hash)history.replaceState(null,"",location.pathname);
   }catch(_){token=/^[A-Za-z0-9_-]{43}$/.test(fragment)?fragment:null;}
   if(!/^[A-Za-z0-9_-]{43}$/.test(token??""))token=null;
+}
+function proofFlag(value){return value===true?"Passed":value===false?"Not proved":"—";}
+function renderOwnerResults(d){
+  const k=empty("knowledge-results"),o=empty("overlay-results"),q=empty("queue-results"),qt=empty("queue-tools"),c=empty("call-results"),sm=empty("semantic-results"),k01=d?.knowledge;
+  if(k01?.available){
+    for(const domain of ["parser","normalization","taxonomy"]){
+      const g=k01.groups?.[domain];
+      heading(k,label(domain)+" · "+fmt(g?.total)+" published heads / "+fmt(g?.unpublished_candidates)+" unpublished candidates");
+      table(k,["Rule ID","Version","Native digest","K01 gate","Dependencies"],rows(g).map(x=>[x.id,x.version,mono(x.native_digest),proofFlag(x.gate_passed)+" / "+fmt(x.gate_checks),fmt(x.dependency_count)]),g);
+    }
+  }else if(k01?.reason==="postgres_k01_results_required"){
+    unavailable(k,"Authoritative K01 is PostgreSQL. Read it with the private owner command: stand-k01.py research INSTALLATION results. No SQLite K01 fallback.");
+  }else unavailable(k,k01?.reason??"metadata_unavailable");
+  const overlay=d?.overlay;
+  heading(o,"Active parser preview overlay");
+  if(overlay?.available){
+    meta(o,"Overlay ID",mono(overlay.overlay_id));meta(o,"Authority",overlay.includes_provisional?"Includes provisional lexical rules":"Parser preview only");
+    table(o,["Parser rule","Version","Codec","Authority","Native digest"],rows(overlay).map(x=>[x.id,x.version,label(x.codec),label(x.authority),mono(x.digest)]),overlay);
+  }else unavailable(o,overlay?.reason??"not_provisioned");
+  const queue=d?.queue;
+  if(queue?.available&&queue.configured){
+    metricGrid(q,[["Queued",queue.job_states?.queued],["Claimed",queue.job_states?.claimed],["Staged",queue.job_states?.staged],["Needs reconciliation",queue.job_states?.needs_reconcile],["Provisional published",queue.publication_states?.provisional_published]]);
+    table(q,["Observation","Job / reason","Task","Candidate / rule","Publication","Provider handoffs / settled"],(queue.recent??[]).map(x=>{const ca=x.candidate??{},r=ca.rule??{};return [mono(x.observation_id),label(x.state)+" / "+label(x.reason),mono(ca.task_id),label(ca.state)+(r.id?" · "+r.id+" v"+r.version:""),label(x.publication?.state),fmt(ca.trace?.possible_handoffs)+" / "+fmt(ca.trace?.settled_calls)];}));
+    heading(qt,"Verified tool summaries");
+    const tools=(queue.recent??[]).flatMap(x=>(x.candidate?.tool_trace??[]).map(t=>[mono(x.candidate.task_id),t.tool,pill(t.status),label(t.reason),t.feedback?label(t.feedback.category)+(t.feedback.blocking?" / blocking":""):"—"])).slice(0,100);
+    table(qt,["Task","Tool","Outcome","Reason code","Feedback category"],tools);
+  }else unavailable(q,queue?.reason??"not_provisioned");
+  table(c,["Task / call","Observed at","State","Settled input / output","Handoff receipt","Failure phase / category"],rows(d?.calls).map(x=>[
+    mono(x.task_id+" / "+x.call_id),x.created_at,pill(x.state),fmt(x.settled_input_tokens)+" / "+fmt(x.settled_output_tokens),x.possible_handoff_receipt===true?"Possible handoff recorded":x.possible_handoff_receipt===false?"No receipt":"Unavailable",
+    x.transport_observation?label(x.transport_observation.stage)+" / "+label(x.transport_observation.category)+(x.transport_observation.status_class?" / "+x.transport_observation.status_class:""):label(x.reason)]),d?.calls);
+  if(d?.semantic?.available!==true)unavailable(sm,d?.semantic?.reason??"metadata_unavailable");
+  else for(const name of ["normalization","taxonomy","chain"]){
+    const g=d.semantic.groups?.[name];heading(sm,label(name));
+    if(!g){unavailable(sm,"metadata_unavailable");continue;}
+    table(sm,["Case / task","State","Validation / blind","Published release","Reason"],rows(g).map(x=>[mono(x.case_id+(x.task_id?" / "+x.task_id:"")),pill(x.state),proofFlag(x.validation_passed)+" / "+proofFlag(x.blind_passed),x.release?x.release.id+" v"+x.release.version:"—",label(x.reason)]),g);
+    const tools=rows(g).flatMap(x=>(x.tool_trace??[]).map(t=>[mono(x.task_id),t.tool,pill(t.status),label(t.reason)])).slice(0,50);
+    if(tools.length)table(sm,["Task","Tool","Outcome","Reason"],tools);
+  }
+  sm.append(elem("p","hint","Owner evidence only. A provisional parser, blocked candidate or uncertain external call does not prove a semantic release or completed replay."));
 }
 function render(s){
   const r=s.runtime,c=s.control,fb=s.feedback,b=s.bundle,ma=s.model_accounting,d=s.dashboard_details??{};
@@ -255,17 +298,42 @@ function state(kind,message,detail){
   notice.hidden=false;notice.className="notice"+(kind==="warn"?" warning":"");notice.textContent=detail;
   content.classList.toggle("stale",kind==="warn"&&last!==null);
 }
+async function refreshResults(){
+  const view=$("results-content"),note=$("results-note");
+  try{
+    const response=await fetch("/api/results",{headers:{"Authorization":"Bearer "+token},cache:"no-store",
+      credentials:"omit",referrerPolicy:"no-referrer",mode:"same-origin",signal:AbortSignal.timeout(8000)});
+    const body=await response.json();
+    if(response.status===403||body.reason==="postgres_control_results_required"){
+      lastResults=null;view.hidden=true;return;
+    }
+    if(!response.ok||body.available!==true){
+      view.classList.toggle("stale",lastResults!==null);
+      note.textContent=lastResults?"Showing stale owner results from "+time(lastResults.observed_at_epoch)+". Current read unavailable.":"Owner results unavailable.";
+      return;
+    }
+    renderOwnerResults(body.results);lastResults=body.results;view.hidden=false;view.classList.remove("stale");
+    note.textContent="Owner results observed at "+time(lastResults.observed_at_epoch)+" · Read-only, no provider call or runtime mutation.";
+  }catch(_){
+    view.classList.toggle("stale",lastResults!==null);
+    note.textContent=lastResults?"Showing stale owner results from "+time(lastResults.observed_at_epoch)+". Current read unavailable.":"Owner results unavailable.";
+  }
+}
 async function refresh(){
   if(busy||!token)return;
   busy=true;$("refresh").disabled=true;
   try{
+    await refreshResults();
     const response=await fetch("/api/snapshot",{headers:{"Authorization":"Bearer "+token},cache:"no-store",
       credentials:"omit",referrerPolicy:"no-referrer",mode:"same-origin",signal:AbortSignal.timeout(8000)});
     const body=await response.json();
     if(response.status===403){
       try{sessionStorage.removeItem("ares-dashboard-access");}catch(_){}
-      token=null;last=null;$("content").hidden=true;text("identity","No authorized snapshot.");
+      token=null;last=null;lastResults=null;$("results-content").hidden=true;$("content").hidden=true;text("identity","No authorized snapshot.");
       state("warn","Access unavailable","Owner capability rejected or stand identity changed. Restart the local console and use its private link.");
+    }else if(body.reason==="postgres_control_results_required"){
+      last=null;lastResults=null;$("results-content").hidden=true;$("content").hidden=true;text("identity","PostgreSQL control authority");
+      state("warn","PostgreSQL results required","SQLite control results are no longer authoritative. Use the private PostgreSQL results surface; no stale results are displayed.");
     }else if(!response.ok||body.available!==true){
       state("warn","Snapshot unavailable",(last?"Showing stale data from "+time(last.observed_at_epoch)+". ":"")+
         "Current read: "+label(body.reason??"unavailable")+". No state was inferred.");

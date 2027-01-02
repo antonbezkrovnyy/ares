@@ -29,14 +29,16 @@ INSERTS=('f02_history','f02_operations','f02_inbox','f02_outbox','f02_edges',
          'p2_ingress_cursor','p2_ingress_disposition','p2_claim_task',
          'provider_egress_account','provider_egress_policy','provider_egress_binding','provider_egress_handoff',
          'provider_egress_rate_permit','provider_https_approval','provider_downstream_https_approval',
-         'p3_candidate','p3_overlay','p3_overlay_head','p3_publication','p3_export')
+         'p3_candidate','p3_overlay','p3_overlay_head','p3_publication','p3_export',
+         'k08_grant_v1','p4_embedding_policy','pg_live_search_policy','p4_review_seed','p4_observed_evidence','p4_review_request')
 UPDATES={'f02_outbox':('published',),'f04_admission':('state',),'f04_route':('revision','body'),
          'f04_limit':('revision','body'),'f04_call':('state','reason','result'),
          'f04_projection':('body',),'temporal_tick':('state',),'k06_cursors':('seq',),
          'k06_occurrences':('resolution',),'p1_queue':('cursor','revoked'),
          'p1_job':('state','revision','body','digest','lease_until'),'p2_ingress_cursor':('sequence',),
          'provider_egress_account':('highwater_ms',),'provider_egress_policy':('revoked',),
-         'p3_overlay_head':('generation','overlay_id','digest'),'p3_export':('state',)}
+         'p3_overlay_head':('generation','overlay_id','digest'),'p3_export':('state',),
+         'k08_grant_v1':('active','opened','receipt','receipt_digest'),'pg_live_search_policy':('revoked',)}
 DELETES=('f02_edges','provider_egress_rate_permit')
 TABLES=('f02_migrations',*INSERTS)
 SEQUENCE='f02_outbox_ordinal_seq'
@@ -129,12 +131,17 @@ def main(argv=None):
     bind.add_argument('--expires',required=True,type=int)
     bind.add_argument('--approve-fresh-postgres-control',action='store_true',required=True)
     subs.add_parser('status')
+    subs.add_parser('results')
     subs.add_parser('scan')
     run=subs.add_parser('run')
     run.add_argument('--poll-seconds',type=int,required=True)
     a=cli.parse_args(argv)
     try:
         if a.command=='setup':result=setup()
+        elif a.command=='results':
+            verify_app()
+            from .stand_pg_results import control_results
+            result=control_results(ROOT,dsn('app'))
         else:
             verify_app()
             with PostgreSQLStateStore(dsn('app'),schema=SCHEMA) as store:

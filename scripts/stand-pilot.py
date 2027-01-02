@@ -547,6 +547,7 @@ def parse(argv=None):
         q.add_argument('--delivery-v2',action='store_true',help='select distinct V2 config and private overlay')
         q.add_argument('--disk-buffer',action='store_true',help='select explicitly approved V2 persistent raw-bearing queue')
         q.add_argument('--control-profile',action='store_true',help='select opt-in persistent K01/Temporal control instead of standalone collector')
+        q.add_argument('--pg-control-profile',action='store_true',help='use explicit PostgreSQL authority; never start legacy owners')
         if name in {'approve-live-origin','approve-live-family'}:
             q.add_argument('--policy',type=Path,required=True)
             q.add_argument('--policy-sha256',required=True)
@@ -613,6 +614,10 @@ def main(argv=None):
         if a.action in {'provision-live-learning','provision-live-embedding'}:
             raw_key=sys.stdin.buffer.read(4097);need(0<len(raw_key)<=4096,'pilot.live_learning_key')
         project, password = installation(root)
+        pg_marker=os.path.lexists(root/'pg-control-config.json')
+        pg_lifecycle={'start','status','logs','stop'}
+        need(not a.pg_control_profile or (pg_marker and a.control_profile and a.delivery_v2 and a.disk_buffer and a.action in pg_lifecycle),'pilot.pg_control_profile')
+        need(not pg_marker or (a.action not in pg_lifecycle|SERVICE_ACTIONS|SEARCH_ACTIONS|LIVE_ACTIONS or a.pg_control_profile),'pilot.postgres_authority_requires_explicit_profile')
         live=live_receipt(root,project)
         service_marker=root/'pilot-live-service.json';service_configured=False
         if service_marker.exists() or service_marker.is_symlink():
@@ -674,6 +679,7 @@ def main(argv=None):
             return bool(run(['docker','ps','--filter','label=com.docker.compose.project='+project,
                              '--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}'],env=env,collect=True).strip())
         other_owners=('worker','k01-supervisor','stand-control-ci') if a.control_profile else ('stand-control','k01-supervisor','stand-control-ci')
+        if a.pg_control_profile:other_owners=('worker','k01-supervisor','stand-control-ci','stand-control','live-parser')
         if a.action in {'start','stop'}:
             need(not any(running(service) for service in other_owners),'pilot.existing_owner_must_be_stopped_explicitly')
         if a.control_profile and a.action=='install':
@@ -963,7 +969,7 @@ def main(argv=None):
         if a.action == 'start':
             # Do not let Compose create a new empty volume for an operator identity.
             existing_volume()
-            st = strict_json(operator('status'))
+            st = strict_json(control_script('stand-pg-control.py','readiness',root,env)) if a.pg_control_profile else strict_json(operator('status'))
             need(st.get('source') == c['source'] and st.get('active') is not None,
                  'pilot.source_not_bootstrapped')
             need((st.get('format')=='ares.local.stand/3.0.0')==a.delivery_v2 and (not a.delivery_v2 or st['runtime'].get('delivery_horizon',{}).get('configured') is True),'pilot.delivery_version_mismatch')
@@ -971,7 +977,11 @@ def main(argv=None):
             need(c['batch_rows'] <= cap['max_batch'] and c['frame_bytes'] <= cap['max_input_bytes'],
                  'pilot.stand_policy_mismatch')
             if live is not None:
-                need(origin_status().get('active') is True,'pilot.live_origin_policy_inactive')
+                if a.pg_control_profile:
+                    pg_origin=st['origin']
+                    need(pg_origin.get('active') is True and pg_origin.get('source')==c['source'] and pg_origin.get('policy_digest')==live['policy_digest']
+                         and pg_origin.get('generation_id')==live['generation_id'] and pg_origin.get('collector_config_sha256')==config_sha,'pilot.live_origin_policy_mismatch')
+                else:need(origin_status().get('active') is True,'pilot.live_origin_policy_inactive')
                 live_container(project,env,compose)
             diagnostics = a.ci_synthetic_startup_diagnostics
             need(not a.control_profile or not diagnostics,'pilot.control_profile_no_ci_diagnostics')
@@ -991,7 +1001,7 @@ def main(argv=None):
             compose(*validate, reason='pilot.vector_validate', ci_diagnostic=diagnostics)
             up = ('up', '--pull', 'never', '--no-build', '--detach', '--wait', '--wait-timeout', '180')
             # Keep a pre-existing NATS process running (no implicit recreate).
-            if a.control_profile:control_script('stand-k01.py','start',root,env)
+            if a.control_profile and not a.pg_control_profile:control_script('stand-k01.py','start',root,env)
             compose(*up, '--no-recreate', 'nats')
             compose(*up, '--no-recreate', 'snapshot-anchor')
             compose(*up, *(['--no-recreate'] if a.control_profile or live is not None else []), 'dashboard', 'ingress')
@@ -1000,7 +1010,7 @@ def main(argv=None):
             wait_command('exec', '-T', 'ingress', 'python', '-c',
                          'import http.client; c=http.client.HTTPConnection("127.0.0.1",5515,timeout=4); '
                          'c.request("GET","/health"); r=c.getresponse(); assert r.status==200; c.close()')
-            if a.control_profile:control_script('stand-control.py','start',root,env)
+            if a.control_profile and not a.pg_control_profile:control_script('stand-control.py','start',root,env)
             try:
                 if diagnostics:
                     base[base.index('--profile'):base.index('--profile')] = [
@@ -1024,7 +1034,8 @@ def main(argv=None):
             print('Services started; dashboard, ingress and published Vector TCP listener verified; '
                   'UDP mapping verified. Use status and authorized synthetic inputs to verify delivery.')
             if c.get('public_vector_ingress'):print('Public Vector TCP/UDP: unauthenticated plaintext; no trusted-origin or external-model authority.')
-            if a.control_profile:print('Persistent K01/Temporal control verified; live provider '+('configured (separate service)' if service_configured else 'unconfigured')+'.')
+            if a.pg_control_profile:print('Persistent K01 and PostgreSQL control verified; start PG scanner/worker explicitly.')
+            elif a.control_profile:print('Persistent K01/Temporal control verified; live provider '+('configured (separate service)' if service_configured else 'unconfigured')+'.')
             return 0
         if a.action == 'status':
             if disk is not None:
@@ -1042,7 +1053,7 @@ def main(argv=None):
             except PilotError:
                 print('pilot.snapshot_unavailable; retry at quiescent moment.');ok=False
             if a.control_profile:
-                try:sys.stdout.buffer.write(control_script('stand-control.py','status',root,env));sys.stdout.flush()
+                try:sys.stdout.buffer.write(control_script('stand-pg-control.py' if a.pg_control_profile else 'stand-control.py','status',root,env));sys.stdout.flush()
                 except PilotError:print('pilot.control_snapshot_unavailable');ok=False
             return 0 if ok else 1
         if a.action == 'url':
@@ -1051,7 +1062,7 @@ def main(argv=None):
         if a.action == 'logs':
             sys.stdout.buffer.write(compose('logs', '--no-color', '--tail', '50',
                                             *(['ingress'] if a.control_profile else ['ingress','worker']), collect=True))
-            if a.control_profile:sys.stdout.buffer.write(control_script('stand-control.py','status',root,env));sys.stdout.flush()
+            if a.control_profile:sys.stdout.buffer.write(control_script('stand-pg-control.py' if a.pg_control_profile else 'stand-control.py','logs' if a.pg_control_profile else 'status',root,env));sys.stdout.flush()
             return 0
         if a.action == 'stop':
             compose('stop', *(['--timeout',str(disk['docker_stop_seconds'])] if disk is not None else []), 'vector')
@@ -1059,7 +1070,10 @@ def main(argv=None):
             if search is not None and running('searxng'):
                 search_container(project,env,compose,search,require=True)
                 compose('stop','searxng',reason='pilot.search_stop')
-            if a.control_profile:
+            if a.pg_control_profile:
+                run([sys.executable,str(REPO/'scripts'/'stand-pg-control.py'),'stop',str(root),'--approve'],env=env,reason='pilot.pg_control_stop',timeout=86500)
+                compose('stop','ingress','snapshot-anchor','dashboard')
+            elif a.control_profile:
                 compose('stop','ingress','snapshot-anchor','dashboard');control_script('stand-control.py','stop',root,env)
             else:compose('stop', 'ingress', 'worker', 'snapshot-anchor', 'dashboard')
             print('Pilot stopped; NATS, K01, Temporal and all named volumes retained.')

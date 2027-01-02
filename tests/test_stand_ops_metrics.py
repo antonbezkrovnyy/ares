@@ -24,6 +24,24 @@ class MetricsTests(unittest.TestCase):
         r={'observed_at':1,'runtime':None,'live':{'configured':True,'queue_policy_revoked':False,'queue_policy_expires_at_epoch':200,'capacity':{'jobs':10,'parallel':2},'counters':{'expired_skipped':0,'enqueued':3,'capacity_blocked':0},'job_states':{'queued':2,'needs_reconcile':1,'secret-label':4},'candidate_states':None,'publication_states':{'provisional_published':1}},'accounting':None,'preview':None}
         s=render(r);self.assertIn('ares_ops_runtime_available 0',s);self.assertIn('ares_ops_live_jobs{state="queued"} 2',s);self.assertNotIn('secret-label',s);self.assertNotIn('ares_ops_live_candidates{',s)
         self.assertIn('ares_ops_live_publications{state="provisional_published"} 1',s)
+    def test_postgres_marker_never_emits_stale_sqlite_control(self):
+        with TemporaryDirectory() as work:
+            root=Path(work)/'stand'
+            with RuntimeStand.create(root,SOURCE,demo_profile=True,runtime_binary=Path(sys.executable)):
+                pass
+            before=observe(root)
+            self.assertIsNotNone(before['runtime'])
+            self.assertIsNotNone(before['live'])
+            marker=root/'postgres-control.json';marker.write_text('{}');marker.chmod(0o600)
+            after=observe(root)
+            self.assertIsNotNone(after['runtime'])
+            self.assertIsNone(after['live'])
+            self.assertIsNone(after['accounting'])
+            self.assertIsNone(after['feedback'])
+            rendered=render(after)
+            self.assertIn('ares_ops_live_metadata_available 0',rendered)
+            self.assertNotIn('ares_ops_live_jobs{',rendered)
+
     def test_actual_authenticated_loopback_and_active_wal(self):
         with TemporaryDirectory() as work:
             root=Path(work)/'stand'

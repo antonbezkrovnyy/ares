@@ -56,6 +56,10 @@ class DashboardSource:
         self._runtime_binary = runtime_binary
         self._identity = _identity(self._root)
 
+    def observe_results(self):
+        from .stand_owner_results import observe
+        return observe(self._root,self._identity,_DETAIL_LIMIT)
+
     def observe(self):
         return snapshot(self._root, runtime_binary=self._runtime_binary,
                         details_limit=_DETAIL_LIMIT, expected_identity=self._identity)
@@ -165,17 +169,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if self.path in _ALLOWED_ASSETS:
             media, data = _ALLOWED_ASSETS[self.path]
             return self._send(200, media, data)
-        if self.path != "/api/snapshot":
+        if self.path not in ("/api/snapshot","/api/results"):
             return self._error(404, "not_found")
         if not self.server.authorized(self._single_header("Authorization")):
             return self._error(403, "access_capability_required")
         try:
+            if self.path=="/api/results":
+                result=self.server.source.observe_results()
+                return self._json(200,{"format":FORMAT,"available":True,"results":result})
             result = self.server.source.observe()
             return self._json(200, {"format": FORMAT, "available": True, "snapshot": result})
         except StandError as exc:
             reason = "stand_busy" if str(exc) == "stand.busy" else "stand_unavailable"
             return self._error(503, reason)
         except ObservationError as exc:
+            if str(exc) == "observe.postgres_control_authoritative":
+                return self._error(503, "postgres_control_results_required")
             if str(exc) == "observe.scope_changed":
                 return self._error(403, "stand_identity_changed")
             reason = "uncheckpointed_state" if str(exc) == "observe.uncheckpointed_state" else "snapshot_unavailable"

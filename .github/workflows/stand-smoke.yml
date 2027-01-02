@@ -373,12 +373,14 @@ jobs:
         working-directory: ${{ runner.temp }}/ares-pg-v2-ci
         run: |
           set -euo pipefail
+          python3 -m unittest discover -s scripts/tests -p test_stand_pg_launcher.py
+          python3 -m unittest discover -s scripts/tests -p test_install_ares_ubuntu.py
           export ARES_PG_OCCURRENCE_TEST_PASSWORD="$(openssl rand -hex 24)"
           compose=(docker compose -p ares-pg-v2-ci -f compose.pg-occurrence-ci.yaml)
           trap '"${compose[@]}" down -v --remove-orphans' EXIT
           "${compose[@]}" build test
           "${compose[@]}" up -d --wait postgres
-          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
+          for pattern in "test_postgres_occurrence*.py" test_postgres_provider_egress.py test_postgres_live_https.py test_postgres_live_embedding.py test_postgres_live_search_policy.py test_stand_pg_results.py test_live_normalization.py test_stand_downstream_https.py test_stand_live_taxonomy.py test_stand_embedding_auto.py; do
             "${compose[@]}" run --rm --no-deps test python -m ares_core.acceptance --pattern "$pattern"
           done
           "${compose[@]}" run --rm --no-deps -e PYTHONPATH=/opt/ares/tests test python -m unittest -v test_stand_live_chain.LiveFullChainTests.test_actual_complete_chain_restart_no_redispatch

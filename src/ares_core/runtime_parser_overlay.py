@@ -63,15 +63,20 @@ def bind(db,sb,source,observation,pin,retained):
     selected=active(db,sb,source)
     if selected is None:return
     pp=selected['pin'];state='pending' if retained and pp['baseline_pin']==pin else 'baseline_mismatch' if pp['baseline_pin']!=pin else 'not_retained'
-    doc={'overlay_id':pp['overlay_id'],'artifact_digest':pp['artifact_digest'],'baseline_pin':pin,'state':state,'present_captures':None,'missing_captures':None}
+    doc={'overlay_id':pp['overlay_id'],'artifact_digest':pp['artifact_digest'],'baseline_pin':pin,'state':state,'present_captures':None,'missing_captures':None,'matched_parser':None}
     db.execute('INSERT INTO parser_preview_attempt VALUES(?,?,?,?)',(observation,canonical_json(doc),content_digest(doc),state))
 def _attempt(db,observation):
     if not _table(db,'parser_preview_attempt'):return None
     r=db.execute('SELECT body,digest,state FROM parser_preview_attempt WHERE observation=?',(observation,)).fetchone()
     if r is None:return None
-    d=load_json(r['body']);need(set(d)=={'overlay_id','artifact_digest','baseline_pin','state','present_captures','missing_captures'} and canonical_json(d)==r['body'] and content_digest(d)==r['digest'] and d['state']==r['state'] and d['state'] in STATES)
+    d=load_json(r['body']);need(set(d) in ({'overlay_id','artifact_digest','baseline_pin','state','present_captures','missing_captures'},{'overlay_id','artifact_digest','baseline_pin','state','present_captures','missing_captures','matched_parser'}) and canonical_json(d)==r['body'] and content_digest(d)==r['digest'] and d['state']==r['state'] and d['state'] in STATES)
     if d['state']=='unique_match':need(all(type(d[k]) is int and d[k]>=0 for k in ('present_captures','missing_captures')))
     else:need(d['present_captures'] is None and d['missing_captures'] is None)
+    if 'matched_parser' in d:
+        if d['state']=='unique_match':
+            from .domains.rules import reference_shape
+            reference_shape(d['matched_parser'])
+        else:need(d['matched_parser'] is None)
     return d
 def observe(db,row,pin,binary):
     from .f07_pilot import RustRuntime
@@ -87,7 +92,9 @@ def observe(db,row,pin,binary):
         if state=='unique_match':
             need(set(v)=={'outcome','matched_parsers','diagnostics','parser','capture_schema','captures'} and type(v['captures']) is dict and v['matched_parsers']==[v['parser']])
             caps=list(v['captures'].values());need(all(type(c) is dict and (c.get('state')=='present' and set(c)=={'state','path','value'} or c.get('state')=='missing' and set(c)=={'state','path'}) for c in caps))
-            doc.update(present_captures=sum(c['state']=='present' for c in caps),missing_captures=sum(c['state']=='missing' for c in caps))
+            from .domains.rules import reference_shape
+            reference_shape(v['parser'])
+            doc.update(present_captures=sum(c['state']=='present' for c in caps),missing_captures=sum(c['state']=='missing' for c in caps),matched_parser=v['parser'])
         else:need(set(v)=={'outcome','matched_parsers','diagnostics','captures'} and v['captures'] is None)
     except Exception:state='preview_failed'
     doc['state']=state
