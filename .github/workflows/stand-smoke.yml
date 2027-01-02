@@ -30,8 +30,6 @@ on:
       - 'src/ares_core/stand_supervisor_compose.py'
       - 'src/ares_core/stand_learning_supervisor.py'
       - 'tests/stand_supervisor_container_check.py'
-      - name: Check out exact public revision (no secrets)
-      - name: Supervisor launcher and actual K01 synthetic restart
       - 'scripts/stand-k01*.py'
       - 'scripts/tests/test_stand_k01.py'
       - 'src/ares_core/stand_pg_compose.py'
