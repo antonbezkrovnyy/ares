@@ -102,9 +102,14 @@ class _View:
     def to_dict(self):return deepcopy(self.value)
 
 
-def run_semantic_fixture(evidence,family,manifest_digest,root,decide,budgets,*,authorize):
-    """Trusted local synthetic test harness; fresh scratch root, no production route."""
-    need(authorize is True and callable(decide) and type(budgets) is dict and set(budgets)==set(OWNERS),'family_semantic_fixture_approval')
+def run_semantic_fixture(evidence,family,manifest_digest,root,decide,budgets,*,authorize,candidate_sink=None):
+    """Trusted local synthetic test harness; fresh scratch root, no production route.
+
+    An optional trusted owner-local sink receives exact candidate content
+    only after the full native gate, never raw samples or scratch authority.
+    """
+    need(authorize is True and callable(decide) and (candidate_sink is None or callable(candidate_sink))
+         and type(budgets) is dict and set(budgets)==set(OWNERS),'family_semantic_fixture_approval')
     evidence.session.authorize('family.semantic.fixture')
     material=evidence.materialize(family,manifest_digest,authorize=True);stand=evidence.stand
     p=material['policy'];parser=material['parser_rule'];peers=material['peers'];catalog=p['catalog'];scope=stand.scope
@@ -207,6 +212,14 @@ def run_semantic_fixture(evidence,family,manifest_digest,root,decide,budgets,*,a
         bundle=compile_bundle(RuleSet.from_dict(rules),suite,previous_bundle_id=material['pin']['bundle_id'])
         report=native.gate(bundle,suite);need(report['passed'] is True and all(x['passed'] for x in report['checks']) and len(report['checks'])==len(suite),'family_semantic_fixture_native_gate')
         live()
+        if candidate_sink is not None:
+            candidate_sink(deepcopy({'format':'ares.local.stand.family-candidate/1.0.0','scope':scope,'source':stand.source,'operator_id':stand.operator_id,
+                'family':family,'semantic_manifest_digest':manifest_digest,'previous_pin':material['pin'],'parser_candidate_digest':content_digest(parser),
+                'catalog_digest':content_digest(p['catalog']),'normalization_rule':results['normalization']['rule'],
+                'normalization_digest':content_digest(results['normalization']['rule']),'taxonomy_rule':results['taxonomy']['rule'],
+                'taxonomy_digest':content_digest(results['taxonomy']['rule']),'native_gate':{'bundle_id':bundle['manifest']['bundle_id'],
+                    'examples_digest':bundle['manifest']['examples_digest'],'report_digest':content_digest(report)}}))
+            live()
         return {'format':FORMAT,'state':'verified_scratch_only','owners':{o:x['proof'] for o,x in results.items()},
                 'native_gate':{'passed':True,'rows':len(suite),'new_rows':len(seen),'bundle_id':bundle['manifest']['bundle_id'],'examples_digest':bundle['manifest']['examples_digest'],'report_digest':content_digest(report)},
                 'sandbox_dependencies':{'parser':p_ref,'normalization':results['normalization']['release']},'taxonomy_published':False,

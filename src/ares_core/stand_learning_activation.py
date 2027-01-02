@@ -45,6 +45,8 @@ class LearningActivation:
         return ex,cfg
 
     def _current(self,p):
+        if self.stand.stream_mode is not None and self.stand.flow.stream_quarantine_status(self.stand.scope,self.stand.source)['quarantined']:
+            return False
         ex,cfg=self._profile(p)
         return not cfg[2] and now()<min(cfg[0]["expires_at_epoch"],p["expires_at_epoch"]) and ex[1]["state"] in ("approved","claimed","assembled")
 

@@ -102,8 +102,10 @@ class LearningSupervisor:
             return {"format":FORMAT,**self.identity,"enabled":False,"phase":"disabled","policy_digest":None,"revoked":False,"learning":None,"execution":None,"activation":None,"active_pin":self.stand.active_pin(),"operator_reconcile_required":False,"liveness":"not_probed"}
         l=self.learning.status();e=self.execution.status();a=self.activation.status()
         es=e["receipt"]["state"];as_=a["receipt"]["state"]
-        reconcile=bool(a["operator_reconcile_required"] or es=="needs_reconcile" or as_=="needs_reconcile")
+        stream_paused=self.stand.stream_mode is not None and self.stand.flow.stream_quarantine_status(self.stand.scope,self.stand.source)['quarantined']
+        reconcile=bool(stream_paused or a["operator_reconcile_required"] or es=="needs_reconcile" or as_=="needs_reconcile")
         if revoked or l["revoked"] or es=="revoked" or as_=="revoked":phase="revoked"
+        elif stream_paused:phase="needs_review"
         elif as_ in ("completed","rolled_back"):phase=as_
         elif es in ("blocked","needs_reconcile") or as_ in ("blocked","needs_reconcile") or reconcile:phase="needs_review"
         elif not l["enabled"] or not a["enabled"]:phase="expired"

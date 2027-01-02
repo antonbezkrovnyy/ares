@@ -64,6 +64,8 @@ class LearningExecution:
         need(content_digest(p)==r["document_digest"] and content_digest(v)==r["receipt_digest"] and v["policy_digest"]==r["document_digest"] and v["state"] in STATES and all(p[k]==x for k,x in self.identity.items()),"execution_integrity")
         return p,v,r["file_sha"]
     def _current(self,p):
+        if self.stand.stream_mode is not None and self.stand.flow.stream_quarantine_status(self.stand.scope,self.stand.source)['quarantined']:
+            return False
         with self.session.atomic() as db:c=self.learning._policy(db)
         return bool(c and c[1]==p["learning_policy_digest"] and not c[2] and now()<c[0]["expires_at_epoch"] and now()<epoch(p["admission"]["case_deadline"]))
     def approve(self,body,sha,*,authorize):

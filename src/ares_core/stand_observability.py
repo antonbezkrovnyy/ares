@@ -57,7 +57,7 @@ def _readonly(root,name):
         db.row_factory=sqlite3.Row;db.execute("PRAGMA query_only=ON");db.execute("BEGIN");yield db
     finally:db.close()
 
-def _runtime(db,scope,source,now):
+def _runtime(db,scope,source,now,stream_mode=None):
     q=(scope,source)
     row=_one(db,"""SELECT count(*) accepted,coalesce(sum(duplicates),0) duplicates,min(received) first_received,
         max(received) last_received,count(CASE WHEN raw IS NOT NULL THEN 1 END) retained,
@@ -112,6 +112,15 @@ def _runtime(db,scope,source,now):
         from .runtime_delivery_horizon import status
         h=status(db,scope,source)
         if h is not None:result['delivery_horizon']=h
+    if stream_mode is not None or _table(db,"runtime_stream_mode"):
+        from . import runtime_stream_guard as guard
+        try:
+            guard.verify_open(db,stream_mode)
+            r=guard.status(db,scope,source)
+            if r['mode']!='cold':result['runtime_stream']=r
+        except guard.StreamGuardError:
+            result['runtime_stream']={'mode':'prepared_stream' if stream_mode is not None else 'unavailable',
+                                      'configured':False,'quarantined':None,'reason':'runtime.stream_mode_mismatch'}
     return result
 
 def _feedback(runtime,state,sb,key,source):
@@ -251,7 +260,8 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
     try:
         at=int(time.time()) if now is None else now
         if type(at) is not int or at<0:raise ObservationError("observe.invalid_clock")
-        scope,source,operator,policy,digest=_decode_config(_read_json(root/CONFIG,32*1024,private=True))
+        config=_read_json(root/CONFIG,32*1024,private=True)
+        scope,source,operator,policy,digest=_decode_config(config)
         # Optional pin for a long-lived read-only local admin console. Every
         # observation reauthorizes the same private root and exact identity.
         if expected_identity is not None and expected_identity!={"scope":scope,"source":source,"operator_id":operator}:
@@ -268,7 +278,7 @@ def snapshot(root,*,runtime_binary=None,now=None,details_limit=None,expected_ide
             try:admissions=_admissions(state,key,at)
             except (sqlite3.Error,ValueError):admissions={"available":False,"reason":"admission_unreadable"}
             result={"format":FORMAT,"observed_at_epoch":at,"scope":scope,"source":source,"observation_mode":"owner_local_read_only",
-                "runtime":_runtime(runtime,sb,source,at),"configured_capacity":{"source_buffer_count":policy.source.count,
+                "runtime":_runtime(runtime,sb,source,at,config.get("runtime_stream")),"configured_capacity":{"source_buffer_count":policy.source.count,
                   "source_buffer_bytes":policy.source.bytes,"ttl_seconds":policy.ttl_seconds,"installation_observation_limit":policy.max_observations,
                   "max_attempts_per_observation":policy.max_attempts_per_observation,"max_output_operations":policy.max_output_operations},
                 "feedback":_feedback(runtime,state,sb,key,source),"control":_control(state,key,at),"scheduler":admissions,

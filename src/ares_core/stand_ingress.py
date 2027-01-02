@@ -113,13 +113,15 @@ class VectorIngress:
         self.emit=emit if emit is not None else lambda row:print(canonical_json(row).decode(),flush=True)
         self.counts=Counter();self.outcomes=Counter();self.pinned=None
         self.frame_bytes=None;self.max_body=None
-        self.last_pause=None;self.v2=v2;self.horizon_policy=None;self.clock_anchor=None
+        self.last_pause=None;self.v2=v2;self.horizon_policy=None;self.clock_anchor=None;self.stream_pool=None
 
     def report(self,state,**extra):
         # Process-lifetime transport counters only. No raw, IDs, peer or body.
-        self.emit({'format':'ares.local.vector-ingress/1','status':state,
-                   'external_model_calls':0,'counters':dict(self.counts),
-                   'outcomes':dict(self.outcomes),**extra})
+        report={'format':'ares.local.vector-ingress/1','status':state,
+                'external_model_calls':0,'counters':dict(self.counts),
+                'outcomes':dict(self.outcomes),**extra}
+        if self.stream_pool is not None:report['runtime_stream_pool']=self.stream_pool.status()
+        self.emit(report)
 
     def preflight(self):
         while not self.stop.is_set():
@@ -135,6 +137,7 @@ class VectorIngress:
                         require(self.horizon_policy is not None,'ingress.horizon_not_configured')
                         self.clock_anchor=(time.time(),time.monotonic())
                     self.max_body=_body_bound(self.batch_rows,self.frame_bytes,v2=self.v2)
+                    self.stream_pool=stand.detach_stream_pool()
                     return True
             except StandError as exc:
                 if str(exc)!='stand.busy':
@@ -153,7 +156,8 @@ class VectorIngress:
         n=new=duplicates=uncertain=stale=0;outcomes=Counter();code=200;reason='all_committed'
         self.counts['batches_received']+=1
         try:
-            with RuntimeIngressStand.open(self.root,runtime_binary=self.binary,busy_timeout_seconds=self.poll) as stand:
+            with RuntimeIngressStand.open(self.root,runtime_binary=self.binary,busy_timeout_seconds=self.poll,
+                                          stream_pool=self.stream_pool) as stand:
                 require(_identity(stand)==self.pinned,'ingress.stand_identity_changed')
                 require((stand.format==HORIZON_FORMAT)==self.v2,'ingress.delivery_version')
                 if self.v2:
@@ -178,14 +182,14 @@ class VectorIngress:
                         if str(exc)=='delivery_identity_conflict':
                             code=409;reason='ingress.delivery_identity_conflict';break
                         # An unexpected error may be after the durable intake.
-                        uncertain+=1;code=503;reason='ingress.intake_uncertain';break
+                        uncertain+=1;code=503;reason='runtime.stream_quarantined' if str(exc)=='runtime.stream_quarantined' else 'ingress.intake_uncertain';break
                     except Exception:
                         uncertain+=1;code=503;reason='ingress.intake_uncertain';break
                     if not result['ack']:
                         if self.v2 and result.get('terminal') is True and result['outcome']=='stale_rejected':
                             stale+=1;outcomes['stale_rejected']+=1;continue
                         require(result['outcome']=='backpressure','ingress.intake_refused')
-                        if result.get('reason') in ('delivery.clock_regression','delivery.clock_future','delivery.clock_step'):
+                        if result.get('reason') in ('delivery.clock_regression','delivery.clock_future','delivery.clock_step','runtime.stream_quarantined'):
                             code=503;reason=result['reason'];break
                         code=429;reason=('storage.metadata_limit' if result.get('reason')=='storage.metadata_limit' else 'runtime.raw_backpressure');break
                     n+=1;duplicates+=int(result['duplicate']);new+=int(not result['duplicate'])
@@ -222,15 +226,18 @@ class VectorIngress:
 
     def serve(self):
         with exclusive_ingress(self.root):
-            if not self.preflight():
-                return
-            with _HTTPServer((self.bind,self.port),_Handler) as server:
-                server.ingress=self;server.timeout=self.poll
-                self.report('listening',port=server.server_port,frame_bytes=self.frame_bytes,
-                            batch_rows=self.batch_rows,max_body_bytes=self.max_body)
-                while not self.stop.is_set():
-                    server.handle_request()
-            self.report('stopped')
+            try:
+                if not self.preflight():return
+                with _HTTPServer((self.bind,self.port),_Handler) as server:
+                    server.ingress=self;server.timeout=self.poll
+                    self.report('listening',port=server.server_port,frame_bytes=self.frame_bytes,
+                                batch_rows=self.batch_rows,max_body_bytes=self.max_body)
+                    while not self.stop.is_set():
+                        server.handle_request()
+                        if self.stream_pool is not None:self.stream_pool.sweep()
+                self.report('stopped')
+            finally:
+                if self.stream_pool is not None:self.stream_pool.close();self.stream_pool=None
 
 
 class _HTTPServer(HTTPServer):

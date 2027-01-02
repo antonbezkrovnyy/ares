@@ -128,8 +128,18 @@ class FamilySemanticTests(TestCase):
                     return tool('stage',slot=0)
                 self.assertEqual(last,'stage')
                 return {'action':'finish','slot':0}
+            artifacts=[]
             result=run_semantic_fixture(bridge,target,semantic_md,self.folder/'semantic-scratch',decide,
-                                        {o:self.budget() for o in calls},authorize=True)
+                                        {o:self.budget() for o in calls},authorize=True,candidate_sink=artifacts.append)
+            self.assertEqual(len(artifacts),1);handoff=artifacts[0]
+            self.assertEqual(handoff['semantic_manifest_digest'],semantic_md)
+            self.assertEqual(handoff['previous_pin'],self.pin)
+            self.assertEqual(handoff['normalization_digest'],content_digest(handoff['normalization_rule']))
+            self.assertEqual(handoff['taxonomy_digest'],content_digest(handoff['taxonomy_rule']))
+            self.assertEqual(handoff['native_gate']['bundle_id'],result['native_gate']['bundle_id'])
+            self.assertNotIn('sandbox_dependencies',handoff)
+            self.assertNotIn('actor-event-',json.dumps(handoff))
+            self.assertNotIn('object-event-',json.dumps(handoff))
             self.assertEqual(result['state'],'verified_scratch_only',result)
             self.assertEqual([len(calls[o]) for o in calls],[7,7])
             self.assertTrue(all(result['owners'][o]['validation'] and result['owners'][o]['blind'] for o in calls))

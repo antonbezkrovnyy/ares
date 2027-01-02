@@ -25,7 +25,9 @@ from .domains.rules import RuleSet, token
 from .f07_pilot import RustRuntime, runtime_binary as discover_runtime
 from .nats_transport import DeliveryPolicy, JetStreamTransport, OutboxPublisher, ScopedRoute, TransportError
 from .research_reconcile import ResearchReconciler, TaskPlan
-from .runtime_flow import BufferLimit, FlowError, FlowPolicy, RuntimeFlow
+from .runtime_flow import BufferLimit, FlowError, FlowBusy, FlowPolicy, RuntimeFlow, StreamProtocolFault, _validate_result, sqlite_busy
+from .runtime_stream import StreamPool, StreamProtocolError, StreamTransportError
+from . import runtime_stream_guard as stream_guard
 from .state import SQLiteStateStore
 from .temporal_adapter import ActivityBackend, Binding, workflow_id
 
@@ -116,8 +118,14 @@ def _policy(p):
 
 
 def _decode_config(value):
-    _need(type(value) is dict and set(value)=={"format","scope","source","operator_id","policy","runtime_sha256"} and value["format"] in {FORMAT,RETIREMENT_FORMAT,HORIZON_FORMAT},
+    keys={"format","scope","source","operator_id","policy","runtime_sha256"}
+    _need(type(value) is dict and set(value) in (keys,keys|{"runtime_stream"}) and value["format"] in {FORMAT,RETIREMENT_FORMAT,HORIZON_FORMAT},
           "stand.config_invalid")
+    if "runtime_stream" in value:
+        try:
+            marker=stream_guard.validate_marker(value["runtime_stream"]);q=marker["policy"]
+            _need(all(q[k]==value[k] for k in ("scope","source","operator_id","runtime_sha256")),"runtime.stream_mode_mismatch")
+        except (ValueError,TypeError,KeyError):raise StandError("stand.config_invalid") from None
     scope=validate_scope(value["scope"]); operator=validate_id(value["operator_id"])
     _need(token(value["source"]), "stand.source_invalid")
     p=value["policy"]
@@ -249,6 +257,20 @@ def _json_ref(value):
     return canonical_json(value).decode()
 
 
+def _evaluate_stream(pool,artifact,pin,raw,scope,source,observation_id,max_event_bytes):
+    try:
+        result=pool.evaluate(pin,artifact,[{"scope":scope,"source":source,"observation_id":observation_id,"raw":raw}])[0]
+    except StreamTransportError:raise FlowBusy("runtime.stream_transport") from None
+    except StreamProtocolError:raise StreamProtocolFault() from None
+    try:
+        _verify_event_artifact(result,artifact)
+        _validate_result(result,pin,scope,source,observation_id,max_event_bytes)
+    except Exception:
+        pool.poison()
+        raise StreamProtocolFault() from None
+    return result
+
+
 class RuntimeStand:
     """An operator holds a local private root/lock for the duration of each command."""
     @classmethod
@@ -288,10 +310,10 @@ class RuntimeStand:
         return cls.open(root,runtime_binary=binary)
 
     @classmethod
-    def open(cls,root,*,runtime_binary=None,allow_unconfigured_horizon=False):
-        return cls(root,runtime_binary=runtime_binary,allow_unconfigured_horizon=allow_unconfigured_horizon)
+    def open(cls,root,*,runtime_binary=None,allow_unconfigured_horizon=False,allow_unconfigured_stream=False):
+        return cls(root,runtime_binary=runtime_binary,allow_unconfigured_horizon=allow_unconfigured_horizon,allow_unconfigured_stream=allow_unconfigured_stream)
 
-    def __init__(self,root,*,runtime_binary=None,allow_unconfigured_horizon=False):
+    def __init__(self,root,*,runtime_binary=None,allow_unconfigured_horizon=False,allow_unconfigured_stream=False):
         self.root=_private_dir(Path(root))
         self._lock_fd=_lock(self.root)
         self._stack=ExitStack()
@@ -299,6 +321,8 @@ class RuntimeStand:
             config=_read_json(self.root/CONFIG,32*1024,private=True)
             self.scope,self.source,self.operator_id,self.policy,self.runtime_sha256=_decode_config(config)
             self.format=config['format']
+            self.stream_mode=config.get('runtime_stream')
+            self.stream_pool=None
             for name in _FILES[:-1]:
                 os.close(_owned_file(self.root/name))
                 for suffix in ("-wal","-shm","-journal"):
@@ -309,10 +333,14 @@ class RuntimeStand:
             binary=discover_runtime(runtime_binary)
             _need(binary is not None and binary.is_file() and os.access(binary,os.X_OK),"stand.rust_required")
             _need(_binary_digest(binary)==self.runtime_sha256,"stand.runtime_digest_mismatch")
-            self.runtime=RustRuntime(binary)
+            self.runtime=RustRuntime(binary,isolated_environment=self.stream_mode is not None)
             self.bundles=BundleRegistry(self.root/"bundles.db",self.runtime.gate)
             self.flow=self._stack.enter_context(RuntimeFlow(self.root/"runtime.db",events,
-                self.bundles.pin,self._evaluate,policy=self.policy))
+                self.bundles.pin,self._evaluate,policy=self.policy,stream_mode=self.stream_mode,
+                allow_unconfigured_stream=allow_unconfigured_stream))
+            if self.stream_mode is not None:
+                self.stream_pool=self._stack.enter_context(StreamPool(binary,self.runtime_sha256,
+                    stream_guard.stream_policy(self.stream_mode['policy'])))
             from .runtime_delivery_horizon import policy_for
             horizon=policy_for(self.flow.db,canonical_json(self.scope),self.source)
             _need(horizon is None or self.format==HORIZON_FORMAT,'delivery.config_version_mismatch')
@@ -341,6 +369,25 @@ class RuntimeStand:
 
     def _evaluate(self,pin,raw,scope,source,observation_id):
         _need(scope==self.scope and source==self.source,"stand.scope")
+        if self.stream_mode is not None:
+            try:artifact=self.bundles.artifact(pin)
+            except BundleError as e:
+                if str(e) in {'bundle.corrupt','pin.invalid'}:
+                    self.stream_pool.poison();raise StreamProtocolFault() from None
+                raise FlowBusy("runtime.bundle_unavailable") from None
+            except OSError:raise FlowBusy("runtime.bundle_unavailable") from None
+            except Exception as e:
+                if sqlite_busy(e):raise FlowBusy("runtime.bundle_busy") from None
+                raise StreamProtocolFault() from None
+            _need(self.stream_pool is not None,"runtime.stream_mode_required")
+            def evaluate():
+                if self.flow._stream_quarantined(canonical_json(scope),source):
+                    raise FlowBusy("runtime.stream_quarantined")
+                return _evaluate_stream(self.stream_pool,artifact,pin,raw,scope,source,observation_id,self.policy.max_event_bytes)
+            # Owner shadow also calls this port directly, outside _run. Keep
+            # the same F07 lock and quarantine guard during that check.
+            if self.flow.db.in_transaction:return evaluate()
+            with self.flow._tx():return evaluate()
         artifact=self.bundles.artifact(pin)
         result=self.runtime.evaluate(artifact,[
             {"scope":scope,"source":source,"observation_id":observation_id,"raw":raw}])[0]
@@ -358,11 +405,14 @@ class RuntimeStand:
     def status(self):
         # F07 report performs a legitimate TTL sweep. No model, network, task
         # creation or bundle activation here.
-        return {"format":self.format,"scope":self.scope,"source":self.source,"operator_id":self.operator_id,
+        result={"format":self.format,"scope":self.scope,"source":self.source,"operator_id":self.operator_id,
                 "active":self.active_pin(),"runtime_sha256":self.runtime_sha256,"capacity":asdict(self.policy),
                 "runtime":self.flow.report(self.scope,self.source),
                 "pending_control_events_at_most_1000":len(self.session.list_wire_outbox(limit=1000)),
                 "model_calls_added_by_command":0}
+        if self.stream_mode is not None:
+            result["runtime_stream"]=self.flow.stream_quarantine_status(self.scope,self.source)
+        return result
 
     def ingest(self,upload_id,position,raw):
         _need(self.format!=HORIZON_FORMAT,'delivery.v2_required')

@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from .contracts import canonical_json, content_digest, load_json, validate_id
 from .contracts_schema import TASK_STATES
+from .runtime_flow import FlowBusy
 from .runtime_stand import RuntimeStand, StandError, CONFIG, _private_dir, _owned_file, _lock, _read_json, _decode_config
 from .stand_observability import _readonly, ObservationError
 from .stand_research import StandResearch, StandResearchError, _route, _route_digest
@@ -520,10 +521,20 @@ class StandWorker:
                             journal=WorkerJournal(stand)
                             if not started:
                                 journal.start_run(rid,limits,_now());started=True
-                            recovered_batch=stand.recover_initial(limit=limits.collect_limit);recovered+=recovered_batch
+                            deferred=False
+                            try:
+                                recovered_batch=stand.recover_initial(limit=limits.collect_limit)
+                                deferred=getattr(stand.flow,'stream_recovery_deferred',False)
+                            except FlowBusy:
+                                if stand.stream_mode is None:raise
+                                recovered_batch=0;deferred=True
+                            recovered+=recovered_batch
+                            quarantined=stand.stream_mode is not None and stand.flow.stream_quarantine_status(stand.scope,stand.source)['quarantined']
                             receipts=stand.collect(limit=limits.collect_limit)
                             collected+=len(receipts)
-                            candidates=journal.candidates(limits.collect_limit)
+                            # Metadata collection continues; no approved model
+                            # dispatch while stream recovery is unavailable.
+                            candidates=[] if (deferred or quarantined) else journal.candidates(limits.collect_limit)
                             # Only already approved jobs may open private research
                             # state; no domain/task is fabricated from an unknown.
                             if candidates:
@@ -535,7 +546,9 @@ class StandWorker:
                                     if (limits.enable_loopback_provider and jobs<limits.max_approved_jobs
                                         and ready and not stop.is_set()):
                                         if _execute(journal,svc,ready[0],rid,_now(),stop,rate_gates):jobs+=1
-                            journal.tick_receipt(rid,collected=len(receipts),now=_now(),outcome="polled",recovered_initial=recovered_batch)
+                            journal.tick_receipt(rid,collected=len(receipts),now=_now(),
+                                outcome="runtime_stream_quarantined" if quarantined else "runtime_recovery_deferred" if deferred else "polled",
+                                recovered_initial=recovered_batch)
                     except StandError as exc:
                         if str(exc)!="stand.busy":raise
                         # Busy owner lock is not a work receipt nor a failed task.

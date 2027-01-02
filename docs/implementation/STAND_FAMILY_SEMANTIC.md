@@ -85,3 +85,11 @@ profiles. It includes valid inputs, successful boundary zero bytes, invalid
 byte counts and normalized-but-outside-class actions. Missing owner mapping
 and missing semantic negatives separately defer without dispatch; revoked
 family policy prevents scratch execution.
+
+An explicitly supplied trusted local candidate sink may receive the exact
+normalization/taxonomy native candidate content and hashes, parser candidate
+digest, owner/catalog/semantic manifest identity, prior pin and native gate
+digests **after** the full scratch gate passes. It receives no raw controls
+or scratch release refs. A later source-stand owner approval must bind the
+exact private artifact and independently re-materialize all evidence and
+re-run real K01/F07 gates. The default scratch receipt remains metadata only.

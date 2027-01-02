@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from . import runtime_retention as retention
 from . import runtime_delivery_horizon as horizon
+from . import runtime_stream_guard as stream_guard
 from .contracts import canonical_json, load_json, validate_id, validate_scope
 from .contracts_schema import MAX_INT
 from .domains.rules import token, version
@@ -91,6 +92,11 @@ class FlowError(ValueError):
 
 class FlowBusy(FlowError):
     """Transient trusted runtime/store unavailability; no terminal effect."""
+
+class StreamProtocolFault(FlowBusy):
+    """Trusted stream client received an invalid response or observed pin/IR failure."""
+    def __init__(self):
+        super().__init__('runtime.stream_protocol')
 
 
 def sqlite_busy(exc):
@@ -313,16 +319,17 @@ class RuntimeFlow:
     """
 
     @classmethod
-    def open_existing(cls,db_path,output_dir,pin_provider,evaluator,*,policy,busy_timeout_seconds):
+    def open_existing(cls,db_path,output_dir,pin_provider,evaluator,*,policy,busy_timeout_seconds,stream_mode=None):
         """Attach an already-provisioned F07 journal; no DDL/mkdir/migration."""
-        return cls(db_path,output_dir,pin_provider,evaluator,policy=policy,existing=True,busy_timeout_seconds=busy_timeout_seconds)
+        return cls(db_path,output_dir,pin_provider,evaluator,policy=policy,existing=True,busy_timeout_seconds=busy_timeout_seconds,stream_mode=stream_mode)
 
     def __init__(self, db_path, output_dir, pin_provider: Callable, evaluator: Callable, *,
                  policy: FlowPolicy = FlowPolicy(), clock: Callable = time.time,
-                 existing=False, busy_timeout_seconds=30):
+                 existing=False, busy_timeout_seconds=30,stream_mode=None,allow_unconfigured_stream=False):
         if type(existing) is not bool or type(busy_timeout_seconds) not in (int,float) or not 0<busy_timeout_seconds<float('inf'):
             raise FlowError("invalid_busy_timeout")
         self._ingress_attached=existing
+        self.stream_mode=stream_mode
         self.policy,self.clock=policy,clock
         self.pin_provider,self.evaluator=pin_provider,evaluator
         self.output_dir=Path(output_dir).resolve(strict=existing)
@@ -360,6 +367,11 @@ class RuntimeFlow:
                 self.db.executescript(retention.SCHEMA)
                 self.db.executescript(horizon.SCHEMA)
                 _provision_feedback(self.db)
+                self.db.executescript(stream_guard.SCHEMA)
+            # Old cold-only provisioned journals may lack stream tables; no
+            # DDL from ordinary ingress attach. The explicit owner opt-in will
+            # create the schema before committing the config marker.
+            stream_guard.verify_open(self.db,self.stream_mode,allow_unconfigured=allow_unconfigured_stream and not existing)
         except BaseException:
             self.db.close();raise
 
@@ -453,6 +465,29 @@ class RuntimeFlow:
                 self._release(row, "evicted", now)
         return None
 
+    def _stream_mode(self,sb,source):
+        try:return stream_guard.verify_mode(self.db,self.stream_mode,sb,source)
+        except stream_guard.StreamGuardError as e:raise FlowBusy(str(e)) from None
+
+    def _stream_quarantined(self,sb,source):
+        self._stream_mode(sb,source)
+        try:return stream_guard.quarantine(self.db,sb,source) is not None
+        except stream_guard.StreamGuardError as e:raise FlowBusy(str(e)) from None
+
+    def stream_quarantine_status(self,scope,source):
+        key=canonical_json(validate_scope(scope)),_source(source)
+        with self._tx():
+            self._stream_mode(*key)
+            return stream_guard.status(self.db,*key)
+
+    @staticmethod
+    def _stream_result(result):
+        # The marker is internal only; commit F07 transaction and durable
+        # quarantine *before* surfacing the protocol failure to the caller.
+        if result.pop('_stream_quarantine',False):
+            raise FlowBusy('runtime.stream_quarantined')
+        return result
+
     def intake(self, scope, source, upload_id, position, raw):
         """Durably receive one file row. ACK means committed intake, not output.
 
@@ -492,6 +527,8 @@ class RuntimeFlow:
                 raise FlowError('delivery_identity_conflict' if str(exc)=='delivery_identity_conflict' else 'retirement.receipt_integrity') from None
             if retired is not None:
                 return {'ack':True,'duplicate':True,**retired}
+            if self._stream_quarantined(sb,source):
+                return {"ack":False,"duplicate":False,"outcome":"backpressure","reason":"runtime.stream_quarantined"}
             # Count durable accepted observations separately from retained RAW.
             # Duplicate readback above still works at capacity. No fake ACK.
             if self.policy.max_observations is not None and self.db.execute(
@@ -550,6 +587,7 @@ class RuntimeFlow:
                     result = self._run(row)
                 else:
                     result = self._describe(row["id"])
+            result=self._stream_result(result)
             return {**result, "ack": True, "duplicate": received["duplicate"]}
         return received
 
@@ -632,7 +670,8 @@ class RuntimeFlow:
             row = self._row(scope, observation_id)
             if row["outcome"] != "received":
                 return self._describe(observation_id)
-            return self._run(row)
+            result=self._run(row)
+        return self._stream_result(result)
 
     def process_pending_initial(self, scope, source, *, limit=32):
         """Resume only durable first intake attempts; never create or resume replay."""
@@ -640,21 +679,30 @@ class RuntimeFlow:
         if type(limit) is not int or not 1 <= limit <= 128:
             raise FlowError("feedback_page_invalid")
         processed = 0
+        self.stream_recovery_deferred=False
         for _ in range(limit):
             # Select and run in the same transaction, each row committed independently.
             # Recheck retention every time; _run may expire later rows.
-            with self._tx():
-                self._expire(self._now())
-                row = self.db.execute("""SELECT o.* FROM obs o JOIN attempts a
-                    ON a.observation=o.id AND a.revision=o.active_attempt
-                    WHERE o.scope=? AND o.source=? AND o.outcome='received'
-                    AND o.raw IS NOT NULL AND o.availability='retained'
-                    AND o.active_attempt=1 AND a.revision=1 AND a.operation='intake'
-                    AND a.outcome='received' AND a.completed IS NULL
-                    ORDER BY o.received,o.rowid LIMIT 1""", key).fetchone()
-                if row is None:
-                    break
-                self._run(row)
+            try:
+                with self._tx():
+                    self._expire(self._now())
+                    if self._stream_quarantined(*key):break
+                    row = self.db.execute("""SELECT o.* FROM obs o JOIN attempts a
+                        ON a.observation=o.id AND a.revision=o.active_attempt
+                        WHERE o.scope=? AND o.source=? AND o.outcome='received'
+                        AND o.raw IS NOT NULL AND o.availability='retained'
+                        AND o.active_attempt=1 AND a.revision=1 AND a.operation='intake'
+                        AND a.outcome='received' AND a.completed IS NULL
+                        ORDER BY o.received,o.rowid LIMIT 1""", key).fetchone()
+                    if row is None:break
+                    result=self._run(row)
+            except FlowBusy:
+                if self.stream_mode is None:raise
+                # Preserve observed count of prior committed rows, defer
+                # the uncertain current row with its original pinned attempt.
+                self.stream_recovery_deferred=True
+                break
+            if result.get('_stream_quarantine'):break
             processed += 1
         return processed
 
@@ -662,15 +710,27 @@ class RuntimeFlow:
         a = self.db.execute("SELECT * FROM attempts WHERE observation=? AND revision=?",
                             (row["id"], row["active_attempt"])).fetchone()
         pin, scope = load_json(a["pin"]), load_json(row["scope"])
+        stream_mode=self._stream_mode(row['scope'],row['source'])
+        if self._stream_quarantined(row['scope'],row['source']):
+            raise FlowBusy('runtime.stream_quarantined')
+        def quarantine():
+            # Only when mode was verified under this exact BEGIN IMMEDIATE.
+            # Do NOT catch persistence failure: rollback, no ACK/cold bypass.
+            if stream_mode is None:raise FlowBusy('runtime.stream_mode_required')
+            stream_guard.record(self,self.stream_mode,row,pin)
+            return {**self._describe(row['id']),'_stream_quarantine':True}
         try:
             if row["raw"] is None or _hash(row["raw"]) != row["digest"]:
                 raise FlowError("retained_input_integrity")
             result = self.evaluator(pin, row["raw"].decode("utf-8"), scope, row["source"], row["id"])
             outcome, diagnostics, matches, event = _validate_result(
                 result, load_json(a["pin"]), load_json(row["scope"]), row["source"], row["id"], self.policy.max_event_bytes)
+        except StreamProtocolFault:
+            return quarantine()
         except FlowBusy:
             raise
         except Exception:
+            if stream_mode is not None:return quarantine()
             outcome, diagnostics, matches, event = "runtime_failure", ["runtime.execution_failed"], [], None
         now = self._now()
         if event is not None:
@@ -707,6 +767,8 @@ class RuntimeFlow:
                             "pin": load_json(prior["pin"]), "diagnostics": load_json(prior["diagnostics"]),
                             "matched_parsers": load_json(prior["matches"]), "availability": row["availability"]}
             else:
+                if self._stream_quarantined(row['scope'],row['source']):
+                    raise FlowBusy('runtime.stream_quarantined')
                 if row["outcome"] == "received":
                     raise FlowError("pending_attempt")
                 if self.policy.max_attempts_per_observation is not None and row["active_attempt"] >= self.policy.max_attempts_per_observation:
