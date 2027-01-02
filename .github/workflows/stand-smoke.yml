@@ -275,12 +275,12 @@ jobs:
           git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Persistent private Temporal and coordinator synthetic restart
+      - name: Interrupted Temporal provisioning, exact resume and coordinator restart
         shell: bash
         working-directory: ${{ runner.temp }}/ares-persistent-control-ci
         run: |
           python3 -m unittest discover -s scripts/tests -p test_stand_control.py
-          python3 scripts/stand-control-ci.py
+          python3 scripts/stand-control-ci.py --resume-test
 
   unified-pilot-control:
     if: github.repository == 'antonbezkrovnyy/ares' && github.event.repository.private == false
