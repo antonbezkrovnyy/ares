@@ -44,3 +44,26 @@ class InstallerTests(TestCase):
     def test_approval_required(self):
         p=subprocess.run(['bash',str(SCRIPT),'--release','v0.1.0','--source-commit','a'*40,'--dry-run'],capture_output=True,text=True)
         self.assertEqual(p.returncode,1);self.assertIn('approvals required',p.stderr)
+
+    def test_checkout_keeps_private_parent_but_readable_bind_files(self):
+        import os, tempfile, stat
+        line='(umask 022; git -C "$src" checkout --quiet --detach "$commit")'
+        self.assertIn(line, SCRIPT.read_text())
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            origin=root/'origin';origin.mkdir()
+            def git(repo,*args):
+                return subprocess.check_output(['git','-C',str(repo),*args],stderr=subprocess.DEVNULL)
+            git(origin,'init','-q')
+            for name in ('temporal-stand-schema.sh','temporal-stand.yaml'):
+                (origin/name).write_text('fixture\n')
+            git(origin,'add','.')
+            git(origin,'-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture')
+            private=root/'private';private.mkdir(mode=0o700)
+            source=private/'source';source.mkdir(mode=0o700)
+            git(source,'init','-q');git(source,'fetch','-q',str(origin),'HEAD')
+            subprocess.run(['bash','-c','umask 077; '+line],env={**os.environ,'src':str(source),'commit':'FETCH_HEAD'},check=True)
+            self.assertEqual(stat.S_IMODE(private.stat().st_mode),0o700)
+            for name in ('temporal-stand-schema.sh','temporal-stand.yaml'):
+                self.assertEqual(stat.S_IMODE((source/name).stat().st_mode),0o644)
+            self.assertEqual(git(source,'status','--porcelain'),b'')

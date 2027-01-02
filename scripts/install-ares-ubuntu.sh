@@ -129,7 +129,8 @@ checkout(){
     git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
     git -C "$src" fetch --quiet --depth=1 origin "refs/tags/$release:refs/tags/$release"
     [[ "$(git -C "$src" rev-parse "$release^{commit}")" == "$commit" ]] || die 'Release commit mismatch.'
-    git -C "$src" checkout --quiet --detach "$commit"
+    # The installation parent is private; public tracked bind-mounted code must be readable by container UIDs.
+    (umask 022; git -C "$src" checkout --quiet --detach "$commit")
 }
 phase source checkout
 [[ "$(git -C "$src" rev-parse HEAD)" == "$commit" && "$(git -C "$src" rev-parse "$release^{commit}")" == "$commit" && -z "$(git -C "$src" status --porcelain --untracked-files=all)" ]] || die 'Source is not the exact clean release.'
