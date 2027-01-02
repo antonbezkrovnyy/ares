@@ -23,7 +23,7 @@ FIELDS=set('format scope source operator_id classification previous_pin represen
 LIVE_CLASS='live_projected_synthetic_teaching'
 LIVE_TRANSPORT='approved_https_live_projection'
 HTTPS_MODES=('approved_https_projection','approved_https_independent',LIVE_TRANSPORT)
-STATES=('approved','prepared','staged','publishing','assembled','activating','active','blocked','needs_reconcile','revoked')
+STATES=('approved','prepared','staged','publishing','assembled','activating','active','reused','blocked','needs_reconcile','revoked')
 
 def uid():return str(uuid4())
 def op(value):return str(UUID(hex=content_digest(value)[:32],version=4))
@@ -120,7 +120,7 @@ class ParserRound:
             n=db.execute('UPDATE stand_parser_round SET receipt=?,receipt_digest=? WHERE scope=? AND source=? AND operator_id=? AND round_id=? AND receipt_digest=?',(js(new),content_digest(new),*self.key,v['round_id'],content_digest(v))).rowcount
             need(n==1,'parser_round_conflict')
         return new
-    def _live_projection(self,p):
+    def _live_projection(self,p,*,historical=False):
         from .stand_live_projection import LiveProjection
         from . import runtime_live_origin as origin
         s=self.stand;l=p['live_projection'];r=p['representative'];oid=r['observation_id']
@@ -129,7 +129,7 @@ class ParserRound:
         need(content_digest(m)==l['manifest_digest'] and m['family']==l['family'] and m['classification']=='live_projected_synthetic_teaching_candidates' and m['external_model_authorized'] is False and m['original_values_or_row_mapping_emitted'] is False and all(m[k]==v for k,v in self.identity.items()) and m['runtime_stream_id']==s.flow.research_stream_id,'parser_round_live_manifest')
         need(p['training'] and all(t in m['teaching'] for t in p['training']) and m['teaching_digests']==[digest_bytes(t.encode('utf-8','strict')) for t in m['teaching']] and p['owner_contract']==m['owner_contract'],'parser_round_live_training')
         ob=s.observation(oid);f=s.feedback(oid,1)
-        need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==r['attempt']==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and p['previous_pin']==self.active_parser_pin(),'parser_round_live_retained')
+        need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==r['attempt']==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and (historical or p['previous_pin']==self.active_parser_pin()),'parser_round_live_retained')
         need(f['feedback_ref']==r['feedback_ref'] and f['owner_domain']=='parser' and f['outcome']=='unknown_format','parser_round_live_feedback')
         actual=origin.read(s.flow,s.scope,s.source,oid)
         need(actual is not None and actual==receipt and actual['policy_digest']==m['origin_policy_digest'] and actual['classification']==m['source_classification'] and actual['input_digest']==r['input_sha256'] and actual['runtime_stream_id']==m['runtime_stream_id'] and actual['raw_expiry_epoch']==ob['expires'],'parser_round_live_origin')
@@ -137,20 +137,20 @@ class ParserRound:
         need({**ref_,'expires':min(ref_['expires'],m['expires_at_epoch'])}==expected and now()<expected['expires'],'parser_round_live_representative')
         raw=s.read_failed_input(oid,1,authorize_material=lambda v:v['feedback_ref']==f['feedback_ref'])
         need(digest_bytes(raw.encode('utf-8','strict'))==r['input_sha256'] and raw not in m['teaching'] and raw not in [v['raw'] for v in p['controls']+p['blind_controls']],'parser_round_live_overlap')
-        preview=_preview(s,self.active_parser_rules(),[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raw}])[0]
+        preview=_preview(s,self._overlay(p['previous_pin'])['rules'],[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raw}])[0]
         need(preview['outcome']=='unknown_format','parser_round_already_recognized')
         return {'manifest':m,'representative':expected,'origin_receipt':actual}
-    def _representative(self,p):
-        if p.get('transport')==LIVE_TRANSPORT:return self._live_projection(p)['representative']
+    def _representative(self,p,*,historical=False):
+        if p.get('transport')==LIVE_TRANSPORT:return self._live_projection(p,historical=historical)['representative']
         s=self.stand;r=p['representative'];oid=r['observation_id'];attempt=r['attempt'];ob=s.observation(oid)
-        need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==attempt==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and p['previous_pin']==self.active_parser_pin(),'parser_round_retained_input')
+        need(ob['availability']=='retained' and ob['outcome']=='unknown_format' and ob['attempt']==attempt==1 and ob['pin']==p['previous_pin']['baseline_pin']==s.active_pin() and (historical or p['previous_pin']==self.active_parser_pin()),'parser_round_retained_input')
         f=s.feedback(oid,attempt);need(f['feedback_ref']==r['feedback_ref'] and f['owner_domain']=='parser' and f['outcome']=='unknown_format','parser_round_feedback')
         origin=s.flow.ingress_origin(s.scope,oid);need(origin['input_digest']==r['input_sha256'] and origin['source']==s.source and origin['runtime_stream_id']==s.flow.research_stream_id,'parser_round_origin')
         manifest=read_fixture_manifest(s.root/'fixture-uploads.db',scope=s.scope,source=s.source,upload_id=origin['upload_id'],operator_id=s.operator_id,runtime_stream_id=s.flow.research_stream_id)
         need(manifest['classification']=='synthetic_fixture' and 0<=origin['position']<manifest['row_count'],'parser_round_origin')
         raw=s.read_failed_input(oid,attempt,authorize_material=lambda x:x['feedback_ref']==f['feedback_ref'])
         need(raw in p['training'] and digest_bytes(raw.encode('utf-8','strict'))==r['input_sha256'],'parser_round_training')
-        preview=_preview(s,self.active_parser_rules(),[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raw}])[0]
+        preview=_preview(s,self._overlay(p['previous_pin'])['rules'],[{'scope':s.scope,'source':s.source,'observation_id':oid,'raw':raw}])[0]
         need(preview['outcome']=='unknown_format','parser_round_already_recognized')
         return {'observation_id':oid,'attempt':attempt,'feedback_digest':content_digest(f['feedback_ref']),'input_digest':r['input_sha256'],'expires':ob['expires']}
     def _prior(self,pin,svc=None):
@@ -180,9 +180,9 @@ class ParserRound:
             if not https:self.bridge.configure_scripted_quota(Limits(**q),authorize=True)
             db.execute('INSERT INTO stand_parser_round VALUES(?,?,?,?,?,?,?,?)',(*self.key,rid,js(p),sha,js(v),content_digest(v)))
         return self.status(rid)
-    def _binding(self,rid,manifest_digest):
-        p,v,_=self._get(rid);need(manifest_digest==rid and v['state'] in ('approved','prepared','staged','publishing','assembled','activating') and now()<p['expires_at_epoch'] and p['previous_pin']==self.active_parser_pin(),'parser_round_binding')
-        r=self._representative(p);peers=[check_rule(x) for x in self._overlay(p['previous_pin'])['rules']['parsers']]
+    def _binding(self,rid,manifest_digest,*,historical=False):
+        p,v,_=self._get(rid);need(manifest_digest==rid and v['state'] in ('approved','prepared','staged','publishing','assembled','activating') and now()<p['expires_at_epoch'] and (historical or p['previous_pin']==self.active_parser_pin()),'parser_round_binding')
+        r=self._representative(p,historical=historical);peers=[check_rule(x) for x in self._overlay(p['previous_pin'])['rules']['parsers']]
         need(all(x['id']!=p['rule_id'] for x in peers),'parser_round_rule_exists')
         data={'training':p['training'],'controls':p['controls'],'blind_controls':p['blind_controls']}
         bind={'format':FORMAT,**self.identity,'family':rid,'manifest_digest':rid,'policy_digest':rid,'pin':p['previous_pin'],'rule_id':p['rule_id'],'representative':r,'peer_digest':content_digest(peers),'contract_digest':content_digest(p['owner_contract']),'evidence_expires':r['expires'],'policy_expires':p['expires_at_epoch']}
@@ -226,27 +226,75 @@ class ParserRound:
                 ok=evaluate_parser(old,cases,competing_rules=other)['passed'] and self._native_controls(old,other,cases)
                 records.append({'ref':r,'controls_digest':content_digest(cases),'passed':ok});passed&=ok
         return {'passed':passed,'rows':rows,'releases':len(records),'digest':content_digest(records)}
-    def _preflight(self,p,v):
-        rid=v['round_id'];bind,data,peers,contract=self._binding(rid,rid)
+    def _frozen_candidate(self,p,v):
+        rid=v['round_id'];bind,data,peers,contract=self._binding(rid,rid,historical=True)
         with self.session.atomic() as db:b=self.bridge._row(db,rid)
-        need(b and b[1]['state']=='staged' and b[1]['candidate_digest']==v['candidate_digest'],'parser_round_candidate')
+        need(b and b[0]=={**bind,'budget':p['budget']} and b[1]['state']=='staged' and b[1]['task_id']==v['task_id'] and b[1]['candidate_digest']==v['candidate_digest'],'parser_round_candidate')
         with self.bridge._domain(bind,data,peers,contract) as d:rule=d.rule_for_candidate(b[1]['task_id'],b[1]['candidate_ref'])
         need(content_digest(rule)==v['candidate_digest'],'parser_round_candidate')
-        # Re-read native owner proof, all prior parser controls, old F07 examples.
-        proof=self.bridge._native_proof(bind,rule,peers,data);need(proof['passed'],'parser_round_native_proof')
-        rules=self._overlay(p['previous_pin'])['rules'];rules['parsers'].append(rule)
-        # Full F07 compiler intentionally requires complete normalized
-        # events for every Parser. Never weaken it or invent dummy profiles.
-        merged=RuleSet.from_dict(rules).to_dict();pin,artifact=self._pin(p['previous_pin']['baseline_pin'],merged,p['previous_pin']['overlay_id'])
+        return bind,data,peers,contract,rule,b
+    def _latest_plan(self,p,v,bind,data,rule):
+        """Local evidence revalidation, never invoke the proposer again."""
+        s=self.stand;latest=self.active_parser_pin();record=self._overlay(latest)
+        need(latest['baseline_pin']==p['previous_pin']['baseline_pin']==s.active_pin(),'parser_round_baseline_changed')
+        peers=[check_rule(x) for x in record['rules']['parsers']]
+        prior=self._prior(latest)
+        if prior['closure']:
+            with StandResearch(s,existing_knowledge=True) as svc:self._prior(latest,svc)
+        r=bind['representative'];raw=s.read_failed_input(r['observation_id'],r['attempt'],authorize_material=lambda x:content_digest(x['feedback_ref'])==r['feedback_digest'])
+        need(digest_bytes(raw.encode('utf-8','strict'))==r['input_digest'] and now()<r['expires'],'parser_round_retained_input')
+        if latest!=p['previous_pin']:
+            raws=list(dict.fromkeys([raw,*data['training']]))
+            inputs=[{'scope':s.scope,'source':s.source,'observation_id':uid(),'raw':x} for x in raws]
+            current=_preview(s,record['rules'],inputs);own=_preview(s,{'parsers':[rule]},inputs)
+            conflict={'mode':'conflict','pin':latest,'reason':'parser_round_competing_semantics'}
+            if not all(x['outcome']=='unique_match' and x['parser']==ref(rule) for x in own):return conflict
+            if any(x['outcome']!='unknown_format' for x in current):
+                if not all(x['outcome']=='unique_match' and len(x['matched_parsers'])==1 and x['parser']==current[0]['parser'] for x in current):return conflict
+                matching=[x for x in peers if ref(x)==current[0]['parser']]
+                if len(matching)!=1:return conflict
+                existing=matching[0];others=[x for x in peers if ref(x)!=ref(existing)]
+                same=existing['capture_schema']==rule['capture_schema'] and all(a['captures']==b['captures'] and a.get('capture_schema')==b.get('capture_schema') for a,b in zip(current,own))
+                checked=all(evaluate_parser(existing,data[lane],competing_rules=others)['passed'] and self._native_controls(existing,others,data[lane]) for lane in ('controls','blind_controls'))
+                refs=[rr for rr in prior['rule_refs'] if rr['domain']=='parser' and rr['id']==existing['id'] and rr['version']==existing['version']]
+                if not (same and checked and len(refs)==1):return conflict
+                with StandResearch(s,existing_knowledge=True) as svc:need(svc.reader.read(refs[0])['content']==existing,'parser_round_reuse_release')
+                receipt={'mode':'reuse','pin':latest,'release_ref':refs[0],'candidate_digest':content_digest(rule),'control_digests':[content_digest(data[k]) for k in ('controls','blind_controls')],'representative_digest':r['input_digest'],'training_digest':content_digest(data['training'])}
+                return {**receipt,'proof_digest':content_digest(receipt)}
+            if any(x['id']==rule['id'] for x in peers):return conflict
+        proof=self.bridge._native_proof({**bind,'pin':latest},rule,peers,data)
+        if not proof['passed']:return {'mode':'conflict','pin':latest,'reason':'parser_round_latest_proof'}
+        return {'mode':'publish','pin':latest,'prior':prior,'proof':proof}
+    def _preflight(self,p,v):
+        bind,data,peers,contract,rule,b=self._frozen_candidate(p,v)
+        basis=self._latest_plan(p,v,bind,data,rule)
+        need(basis['mode']=='publish' and (v.get('publication_basis') is None or basis==v['publication_basis']),'parser_round_latest_proof')
+        current=basis['pin'];rules=self._overlay(current)['rules'];rules['parsers'].append(rule)
+        merged=RuleSet.from_dict(rules).to_dict();pin,artifact=self._pin(current['baseline_pin'],merged,current['overlay_id'])
         return bind,data,peers,contract,rule,b,merged,pin,artifact
+    def _publication_busy(self,rid):
+        with self.session.atomic() as db:
+            rows=db.execute('SELECT round_id FROM stand_parser_round WHERE scope=? AND source=? AND operator_id=? AND round_id<>?',(*self.key,rid)).fetchall()
+            for row in rows:
+                _,v,_=self._row(db,row[0])
+                if v['state'] in ('publishing','assembled','activating') or v['state']=='needs_reconcile' and v.get('reason') in ('parser_round_publication_uncertain','parser_round_activation_uncertain'):return True
+        return False
     def publish(self,rid,*,authorize):
         need(authorize is True,'parser_round_approval');p,v,_=self._get(rid)
         if v['state'] not in ('staged','publishing'):return self.status(rid)
-        if v['state']=='staged':v=self._save(p,v,state='publishing')
+        if v['state']=='staged':
+            if self._publication_busy(rid):return self.status(rid)
+            bind,data,_,_,rule,_=self._frozen_candidate(p,v)
+            basis=self._latest_plan(p,v,bind,data,rule)
+            if basis['mode']=='reuse':
+                self._save(p,v,state='reused',reuse=basis);return self.status(rid)
+            if basis['mode']=='conflict':
+                self._save(p,v,state='blocked',reason=basis['reason'],publication_basis=basis);return self.status(rid)
+            v=self._save(p,v,state='publishing',publication_basis=basis)
         try:
             bind,data,peers,contract,rule,b,merged,pin,artifact=self._preflight(p,v)
             with StandResearch(self.stand) as svc:
-                prior=self._prior(p['previous_pin'],svc);need(prior==v['prior_assembly'],'parser_round_prior')
+                basis=v.get('publication_basis') or {'pin':p['previous_pin'],'prior':v['prior_assembly'],'proof':v['proof']};previous=basis['pin'];prior=self._prior(previous,svc);need(prior==basis['prior'],'parser_round_prior')
                 writer=svc._actor('parser','researcher');publisher=svc._actor('parser','publisher');doc={'target':rule['id'],'cases':data['controls']+data['blind_controls']};dig=content_digest(doc)
                 evidence=writer.record_evidence('controls.'+dig,kind='controls',content=doc,operation_id='freeze.'+dig);svc._trust(evidence,'owner_controls')
                 release=writer.stage(kind='rule',id=rule['id'],version=rule['version'],title=rule['id'],description='Explicit reviewed parser-only round',tags=[self.stand.source],content=rule,evidence=[evidence],operation_id='stage.'+rid)
@@ -254,43 +302,43 @@ class ParserRound:
                 need(writer.head('rule',rule['id'])==release and svc.reader.read(release)['content']==rule,'parser_round_release')
                 with self.bridge._domain(bind,data,peers,contract) as d:self.stand.reconciler.bind_publication(b[1]['task_id'],writer,release,read_validated_rule=d.rule_for_candidate)
                 refs=[*prior['rule_refs'],release];closure=[*prior['closure'],release]
-                record={'pin':pin,'rules':merged,'artifact':artifact,'rule_refs':refs,'closure':closure,'proof':v['proof']}
+                record={'pin':pin,'rules':merged,'artifact':artifact,'rule_refs':refs,'closure':closure,'proof':basis['proof']}
                 with self.session.atomic() as db:
                     old=db.execute('SELECT body,digest FROM stand_parser_overlays WHERE scope=? AND source=? AND operator_id=? AND overlay_id=?',(*self.key,pin['overlay_id'])).fetchone()
                     if old:need(load_json(old['body'])==record and old['digest']==content_digest(record),'parser_round_overlay_conflict')
                     else:db.execute('INSERT INTO stand_parser_overlays VALUES(?,?,?,?,?,?)',(*self.key,pin['overlay_id'],js(record),content_digest(record)))
-                need(self.active_parser_pin()==p['previous_pin'] and self.stand.active_pin()==p['previous_pin']['baseline_pin'],'parser_round_overlay_pointer')
-                self._save(p,v,state='assembled',release_ref=release,assembly={'pin':pin,'previous_pin':p['previous_pin'],'rule_refs':refs,'closure':closure,'proof_digest':content_digest(v['proof'])})
+                need(self.active_parser_pin()==previous and self.stand.active_pin()==previous['baseline_pin'],'parser_round_overlay_pointer')
+                self._save(p,v,state='assembled',release_ref=release,assembly={'pin':pin,'previous_pin':previous,'rule_refs':refs,'closure':closure,'proof_digest':content_digest(basis['proof'])})
         except Exception:self._save(p,v,state='needs_reconcile',reason='parser_round_publication_uncertain')
         return self.status(rid)
     def activate(self,rid,*,authorize):
         need(authorize is True,'parser_round_approval');p,v,_=self._get(rid)
         if v['state'] not in ('assembled','activating'):return self.status(rid)
         try:
-            s=self.stand;assembly=v['assembly'];target=assembly['pin'];record=self._overlay(target)
-            need(record['rule_refs']==assembly['rule_refs'] and record['closure']==assembly['closure'] and s.active_pin()==p['previous_pin']['baseline_pin'],'parser_round_overlay_integrity')
+            s=self.stand;assembly=v['assembly'];target=assembly['pin'];previous=assembly['previous_pin'];need(previous==(v.get('publication_basis') or {'pin':p['previous_pin']})['pin'],'parser_round_overlay_integrity');record=self._overlay(target)
+            need(record['rule_refs']==assembly['rule_refs'] and record['closure']==assembly['closure'] and content_digest(record['proof'])==assembly['proof_digest'] and s.active_pin()==previous['baseline_pin'],'parser_round_overlay_integrity')
             with StandResearch(s,existing_knowledge=True) as svc:
                 for r in assembly['closure']:need(svc.reader.head(r['kind'],r['id'],domain=r['domain'])==r,'parser_round_release_stale')
                 if v['state']=='assembled':
                     self._preflight(p,v);v=self._save(p,v,state='activating',activation_op=op(['parser-round',rid,target]))
-                operation=v['activation_op'];expected={'previous_pin':p['previous_pin'],'pin':target}
+                operation=v['activation_op'];expected={'previous_pin':previous,'pin':target}
                 with self.session.atomic() as db:old=db.execute('SELECT body,digest FROM stand_parser_overlay_operations WHERE scope=? AND source=? AND operator_id=? AND operation=?',(*self.key,operation)).fetchone()
                 if old is None:
-                    self._preflight(p,v);need(now()<p['expires_at_epoch'] and self.active_parser_pin()==p['previous_pin'],'parser_round_pin')
+                    self._preflight(p,v);need(now()<p['expires_at_epoch'] and self.active_parser_pin()==previous,'parser_round_pin')
                     with self.session.atomic() as db:
                         # Exclusive RuntimeStand owner lock and atomic pointer/operation receipt.
                         current=db.execute('SELECT overlay_id FROM stand_parser_overlay_active WHERE scope=? AND source=? AND operator_id=?',self.key).fetchone()
-                        need((current is None and p['previous_pin']['previous_overlay_id'] is None) or (current is not None and current[0]==p['previous_pin']['overlay_id']),'parser_round_cas')
+                        need((current is None and previous['previous_overlay_id'] is None) or (current is not None and current[0]==previous['overlay_id']),'parser_round_cas')
                         db.execute('INSERT INTO stand_parser_overlay_active VALUES(?,?,?,?) ON CONFLICT(scope,source,operator_id) DO UPDATE SET overlay_id=excluded.overlay_id',(*self.key,target['overlay_id']))
                         db.execute('INSERT INTO stand_parser_overlay_operations VALUES(?,?,?,?,?,?)',(*self.key,operation,js(expected),content_digest(expected)))
                 else:need(load_json(old['body'])==expected and old['digest']==content_digest(expected),'parser_round_activation_conflict')
-                need(self.active_parser_pin()==target and s.active_pin()==p['previous_pin']['baseline_pin'],'parser_round_activation')
+                need(self.active_parser_pin()==target and s.active_pin()==previous['baseline_pin'],'parser_round_activation')
                 self._save(p,v,state='active')
         except Exception:self._save(p,v,state='needs_reconcile',reason='parser_round_activation_uncertain')
         return self.status(rid)
     def revoke(self,rid,*,authorize):
         need(authorize is True,'parser_round_approval');p,v,_=self._get(rid)
-        self._save(p,v,state='revoked',reason='operator_revoked_pointer_not_changed');return self.status(rid)
+        need(v['state'] not in ('publishing','assembled','activating') and not (v['state']=='needs_reconcile' and v.get('reason') in ('parser_round_publication_uncertain','parser_round_activation_uncertain')),'parser_round_publication_reconcile');self._save(p,v,state='revoked',reason='operator_revoked_pointer_not_changed');return self.status(rid)
     def parse_active(self,records):
         """Trusted local raw parser-only replay, one bounded batch, no effects."""
         pin=self.active_parser_pin();record=self._overlay(pin)

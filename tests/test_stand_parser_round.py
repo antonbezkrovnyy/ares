@@ -19,8 +19,8 @@ class ParserRoundTests(TestCase):
         raw=f"{prefix} src {values['src_ip']} dst {values['dst_ip']} count {values['count']} label {values['label']} end"
         return {'id':f'c.{code}.{idx}','category':category,'raw':raw,'expected':{'outcome':'unique_match','captures':{k:{'state':'present','path':'template:'+k,'value':v} for k,v in values.items()},'residual':''}}
     def negative(self,id,raw,*,cross=False):return {'id':id,'category':'negative','raw':raw,'expected':{'outcome':'candidate_rejected' if cross else 'unknown_format','captures':None,'residual':raw}}
-    def plan(self,s,code,other,*,bad_blind=False):
-        train=self.row(code,11)['raw'];upload=self.upload(s,[train]);oid=upload['rows'][0]['observation_id'];s.collect();f=s.feedback(oid,1)
+    def plan(self,s,code,other,*,bad_blind=False,training_index=11):
+        train=self.row(code,training_index)['raw'];upload=self.upload(s,[train]);oid=upload['rows'][0]['observation_id'];s.collect();f=s.feedback(oid,1)
         controls=[self.row(code,12),self.row(code,13,'boundary'),self.negative('cross',self.row(other,50)['raw'],cross=True),self.negative('trailing',self.row(code,14)['raw']+' junk')]
         blind=[self.row(code,21),self.row(code,22,'boundary'),self.negative('blind-cross',self.row(other,51)['raw'],cross=True),self.negative('invalid',self.row(code,23)['raw'].replace('count 23','count bad'))]
         if bad_blind:blind[0]['expected']['captures']['count']['value']='999'
@@ -95,3 +95,72 @@ class ParserRoundTests(TestCase):
             r=service.run(rid,self.peer(p,calls),authorize=True)['receipt'];self.assertEqual(r['state'],'blocked',r);self.assertFalse(r['proof']['blind']['native_passed'])
             self.assertEqual(service.publish(rid,authorize=True)['receipt'],r);self.assertEqual(service.activate(rid,authorize=True)['receipt'],r);self.assertEqual(s.active_pin(),self.pin)
             self.assertFalse((s.root/'research'/'knowledge.db').exists());self.assertEqual(len(calls),4)
+
+    def test_two_independent_staged_candidates_reuse_latest(self):
+        self.policy_=self.policy;calls=[]
+        with self.open() as s:
+            service=ParserRound(s);plans=[self.plan(s,106023,106100),self.plan(s,106023,106100,training_index=31)]
+            plans[1]['rule_id']='synthetic.duplicate.asa'
+            ids=[]
+            for plan in plans:
+                rid=service.approve(*wire(plan),authorize=True)['receipt']['round_id'];ids.append(rid);service.prepare(rid,authorize=True)
+                self.assertEqual(service.run(rid,self.peer(plan,calls),authorize=True)['receipt']['state'],'staged')
+            first=service.publish(ids[0],authorize=True)['receipt'];self.assertEqual(first['state'],'assembled')
+            self.assertEqual(service.publish(ids[1],authorize=True)['receipt']['state'],'staged')
+            self.assertEqual(service.activate(ids[0],authorize=True)['receipt']['state'],'active');pin=service.active_parser_pin()
+        with self.open() as s:
+            service=ParserRound(s);r=service.publish(ids[1],authorize=True)['receipt'];self.assertEqual(r['state'],'reused',r)
+            self.assertEqual(r['reuse']['release_ref'],first['release_ref']);self.assertEqual(service.active_parser_pin(),pin)
+            with StandResearch(s) as svc:self.assertIsNone(svc.reader.head('rule',plans[1]['rule_id'],domain='parser'))
+            self.assertEqual(service.publish(ids[1],authorize=True)['receipt'],r)
+            self.assertEqual(service.activate(ids[1],authorize=True)['receipt'],r)
+            self.assertEqual(service.run(ids[1],self.peer(plans[1],calls),authorize=True)['receipt'],r)
+            self.assertEqual(len(calls),8)
+    def test_two_independent_staged_candidates_rebase_distinct_formats(self):
+        self.policy_=self.policy;calls=[]
+        with self.open() as s:
+            service=ParserRound(s);plans=[self.plan(s,106023,106100),self.plan(s,106100,106023)];ids=[]
+            for plan in plans:
+                rid=service.approve(*wire(plan),authorize=True)['receipt']['round_id'];ids.append(rid);service.prepare(rid,authorize=True)
+                self.assertEqual(service.run(rid,self.peer(plan,calls),authorize=True)['receipt']['state'],'staged')
+            self.assertEqual(service.publish(ids[0],authorize=True)['receipt']['state'],'assembled')
+            self.assertEqual(service.activate(ids[0],authorize=True)['receipt']['state'],'active');pin=service.active_parser_pin()
+        with self.open() as s:
+            service=ParserRound(s);r=service.publish(ids[1],authorize=True)['receipt'];self.assertEqual(r['state'],'assembled',r)
+            self.assertEqual(r['assembly']['previous_pin'],pin)
+            self.assertEqual(r['publication_basis']['proof']['prior_parser_controls']['rows'],8)
+            self.assertEqual(service.activate(ids[1],authorize=True)['receipt']['state'],'active')
+            self.assertEqual(len(calls),8)
+            rows=[self.row(106023,99),self.row(106100,98)]
+            out=service.parse_active([{'scope':s.scope,'source':s.source,'observation_id':uid(),'raw':x['raw']} for x in rows])['rows']
+            self.assertEqual([x['captures'] for x in out],[x['expected']['captures'] for x in rows])
+    def test_incompatible_staged_candidate_blocked_at_latest_pin(self):
+        self.policy_=self.policy;calls=[]
+        with self.open() as s:
+            service=ParserRound(s);plans=[self.plan(s,106023,106100),self.plan(s,106023,106100,training_index=31)]
+            second=plans[1];second['rule_id']='synthetic.conflicting.asa';second['owner_contract']['capture_meanings']['other_count']=second['owner_contract']['capture_meanings'].pop('count')
+            for row in second['controls']+second['blind_controls']:
+                caps=row['expected']['captures']
+                if caps: caps['other_count']={**caps.pop('count'),'path':'template:other_count'}
+            def competing(view):
+                # Same full-consumption syntax, different independently asserted capture schema.
+                altered=__import__('copy').deepcopy(view)
+                for history in altered['history']:
+                    if history['tool_id']=='parser.probe':
+                        keys=history['observation']['material']['owner_contract']['capture_meanings'];keys['count']=keys.pop('other_count')
+                decision=self.peer(plans[0],calls)(altered)
+                if decision.get('action')=='propose':
+                    for c in decision['rule']['captures']:
+                        if c['key']=='count':c.update(name='other_count',key='other_count')
+                    for part in decision['rule']['template']['parts']:
+                        if part['key']=='count':part['key']='other_count'
+                return decision
+            ids=[]
+            for idx,plan in enumerate(plans):
+                rid=service.approve(*wire(plan),authorize=True)['receipt']['round_id'];ids.append(rid);service.prepare(rid,authorize=True)
+                self.assertEqual(service.run(rid,self.peer(plan,calls) if idx==0 else competing,authorize=True)['receipt']['state'],'staged')
+            self.assertEqual(service.publish(ids[0],authorize=True)['receipt']['state'],'assembled')
+            self.assertEqual(service.activate(ids[0],authorize=True)['receipt']['state'],'active');pin=service.active_parser_pin()
+            r=service.publish(ids[1],authorize=True)['receipt'];self.assertEqual(r['state'],'blocked',r);self.assertEqual(r['reason'],'parser_round_competing_semantics')
+            self.assertEqual(service.active_parser_pin(),pin)
+            with StandResearch(s) as svc:self.assertIsNone(svc.reader.head('rule',second['rule_id'],domain='parser'))

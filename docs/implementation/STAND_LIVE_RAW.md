@@ -15,12 +15,13 @@ local authorization. A provider grant is separate. The distinct
 `live_raw_teaching` category is accepted only through the source-bound
 NeuralDeep HTTPS route, with in-memory K03/K05 storage. No synthetic relabeling.
 
-Implementation status: the manifest, per-occurrence K06 binding and raw-transport contracts are tested
+Implementation status: the manifest, per-occurrence K06 binding, bounded metadata queue and raw-transport contracts are tested
 locally using native intake, synthetic test events and fake HTTPS. They do
 not yet constitute a running live-learning service. In particular the
-durable scheduling, detached provider
-execution, and latest-pin publication are separate outstanding integration
-steps. Existing content-coalesced legacy workflows are not silently migrated.
+actual detached provider execution, live candidate proof, and live publication wiring are
+separate outstanding integration steps. Reviewed parser rounds now support
+local latest-pin reuse, revalidation and conflict rejection in native tests.
+Twelve metadata claims do not prove twelve provider calls. Existing content-coalesced legacy workflows are not silently migrated.
 
 Publication must converge on verified knowledge, not deduplication guesses:
 a completed candidate is checked against the *current* parser set and
