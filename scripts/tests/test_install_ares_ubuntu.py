@@ -67,3 +67,18 @@ class InstallerTests(TestCase):
             for name in ('temporal-stand-schema.sh','temporal-stand.yaml'):
                 self.assertEqual(stat.S_IMODE((source/name).stat().st_mode),0o644)
             self.assertEqual(git(source,'status','--porcelain'),b'')
+
+    def test_temporal_phase_verifies_existing_receipt_without_reinitialization(self):
+        import os, tempfile
+        body=SCRIPT.read_text().split('temporal_provision(){',1)[1].split('phase temporal-provision temporal_provision',1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            env={**os.environ,'D':td}
+            script='python3(){ printf "%s\\n" "$@"; }; temporal_provision(){'+body+'temporal_provision'
+            def run():
+                return subprocess.check_output(['bash','-ec',script],env=env,text=True).splitlines()
+            self.assertEqual(run(),['scripts/stand-control.py','provision',td,'--approve-fresh-temporal'])
+            receipt=root/'control-provisioned.json';receipt.write_text('{}')
+            self.assertEqual(run(),['scripts/stand-control.py','verify-provision',td])
+            receipt.unlink();receipt.symlink_to(root/'missing')
+            self.assertEqual(run(),['scripts/stand-control.py','verify-provision',td])

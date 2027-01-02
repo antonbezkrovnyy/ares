@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Owner-operated persistent private Temporal control plane."""
-import argparse,hashlib,importlib.util,math,os,re,secrets,stat,sys,time
+import argparse,fcntl,hashlib,importlib.util,math,os,re,secrets,stat,sys,time
 from pathlib import Path
 SPEC=importlib.util.spec_from_file_location('stand_k01_helpers',Path(__file__).with_name('stand-k01.py'));K=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(K);P=K.P
 TAGS={'pg':'postgres:16.16-bookworm','server':'temporalio/server:1.33.0','admin':'temporalio/admin-tools:1.33.0'}
@@ -8,12 +8,13 @@ FORMAT='ares.stand.control.config/1'
 def need(ok,reason):P.need(ok,'stand_control.'+reason)
 def parse(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);sub=p.add_subparsers(dest='action',required=True)
-    for name in ('init','install','provision','start','status','stop','stop-services'):
+    for name in ('init','install','provision','resume-provision','verify-provision','start','status','stop','stop-services'):
         q=sub.add_parser(name,allow_abbrev=False);q.add_argument('installation',type=Path)
         if name=='init':
             for k in ('collect-poll-seconds','collect-limit','temporal-poll-seconds','max-ticks','activity-timeout-seconds','docker-stop-seconds','retention-seconds'):q.add_argument('--'+k,type=int,required=True)
             q.add_argument('--publish-limit',type=int,default=0);q.add_argument('--broker-policy',type=Path);q.add_argument('--broker-policy-sha256')
         if name=='provision':q.add_argument('--approve-fresh-temporal',action='store_true',required=True)
+        if name=='resume-provision':q.add_argument('--approve-empty-temporal-resume',action='store_true',required=True)
     return p.parse_args(argv)
 def validate_config(doc,project):
     fields={'format','project','namespace','retention_seconds','poll_limits','control_limits','docker_stop_seconds','broker_policy'}
@@ -69,10 +70,15 @@ def pin(root,env,*,install=False):
     return pins
 
 def main(argv=None):
-    a=parse(argv);root=a.installation
+    a=parse(argv);root=a.installation;lock=None
     try:
         project,password=P.installation(root);doc,cf,sd,config_digest=config(root,project,password,a)
         if a.action=='init':print('Private Temporal control configuration created; install/provision explicit.');return 0
+        if a.action in ('provision','resume-provision','verify-provision'):
+            lock=os.open(root/'control-provision.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600);st=os.fstat(lock)
+            need(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600,'provision_lock')
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError:need(False,'provision_busy')
         env={k:v for k,v in os.environ.items() if k in K.ALLOW};P.engine(env);pins=pin(root,env,install=a.action=='install');ksd=K.passwords(root);ki=K.pin(root,env)
         env.update(COMPOSE_PROJECT_NAME=project,ARES_STAND_NATS_PASSWORD=password,ARES_K01_PG_IMAGE=ki['image'],ARES_K01_SECRET_DIR=str(ksd),ARES_CONTROL_PG_IMAGE=pins['pg']['image'],ARES_CONTROL_SERVER_IMAGE=pins['server']['image'],ARES_CONTROL_ADMIN_IMAGE=pins['admin']['image'],ARES_CONTROL_SECRET_DIR=str(sd),ARES_CONTROL_CONFIG=str(cf),ARES_CONTROL_STOP_SECONDS=str(doc['docker_stop_seconds']))
         base=['docker','compose','--project-name',project,'--env-file',str(root/'stand.env'),'-f',str(P.REPO/'compose.stand.yaml'),'-f',str(P.REPO/'compose.stand-k01.yaml'),'-f',str(P.REPO/'compose.stand-control.yaml')]
@@ -111,16 +117,29 @@ def main(argv=None):
         if a.action=='install':
             P.run(['docker','image','inspect',project+'-operator','--format','{{.Id}}'],env=env,collect=True,reason='stand_control.operator_install_required');compose('config','--quiet');print('Pinned Temporal and PostgreSQL images validated.');return 0
         K.volume(project,'runtime-state',env);K.volume(project,'k01-data',env)
-        if a.action in ('provision','start','status'):
+        if a.action in ('provision','resume-provision','verify-provision','start','status'):
             P.run([sys.executable,str(P.REPO/'scripts/stand-k01.py'),'status',str(root)],env=env,reason='stand_control.k01_not_verified',timeout=180)
-        if a.action=='provision':
+        if a.action in ('provision','resume-provision'):
             need(not receipt.exists() and not receipt.is_symlink(),'already_provisioned')
-            names=P.run(['docker','volume','ls','--filter','name='+project+'_temporal-db-state','--format','{{.Name}}'],env=env,collect=True).decode().splitlines();need(project+'_temporal-db-state' not in names,'temporal_volume_not_fresh')
-            up('temporal-db','pg');K.volume(project,'temporal-db-state',env);output(one('temporal-bootstrap'));one('temporal-schema');up('temporal','server');n=ns(True)
+            if a.action=='provision':
+                names=P.run(['docker','volume','ls','--filter','name='+project+'_temporal-db-state','--format','{{.Name}}'],env=env,collect=True).decode().splitlines();need(project+'_temporal-db-state' not in names,'temporal_volume_not_fresh')
+                up('temporal-db','pg');K.volume(project,'temporal-db-state',env);output(one('temporal-bootstrap'))
+            else:
+                # Explicit recovery only after bootstrap, BEFORE any SQL schema.
+                # Existing project/container/volume pins are checked before querying.
+                K.volume(project,'temporal-db-state',env);check('temporal-db','pg',True)
+                need(running('temporal-db') and not check('temporal','server') and not check('stand-control','operator'),'resume_existing_server_or_db_unavailable')
+                proof=P.strict_json(compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','temporal-bootstrap','-m','ares_core.stand_temporal_compose','verify-empty-bootstrap',collect=True,timeout=300))
+                need(proof=={'temporal_database_roles':'verified','schema':'not_migrated','empty_bootstrap':True},'resume_not_empty')
+            one('temporal-schema');up('temporal','server');n=ns(True)
             need(n['namespace']==doc['namespace'] and n['retention_seconds']==doc['retention_seconds'] and n['grpc_health']=='verified','namespace_identity')
             P.write_once(receipt,P.json_bytes({'project':project,'namespace':n,'images_digest':hashlib.sha256(P.json_bytes(pins)).hexdigest(),'config_digest':config_digest}));print('Persistent Temporal namespace provisioned; control start remains explicit.');return 0
         K.volume(project,'temporal-db-state',env)
         r=P.strict_json(P.read_file(receipt));need(r['project']==project and r['images_digest']==hashlib.sha256(P.json_bytes(pins)).hexdigest() and r['config_digest']==config_digest and r['namespace']['namespace']==doc['namespace'] and r['namespace']['retention_seconds']==doc['retention_seconds'],'receipt_identity')
+        if a.action=='verify-provision':
+            check('temporal-db','pg',True);check('temporal','server',True)
+            need(running('temporal-db') and running('temporal') and ns()==r['namespace'],'namespace_changed')
+            print('Persistent Temporal provisioning receipt and live namespace verified.');return 0
         if a.action=='start':
             need(not running('worker') and not running('k01-supervisor') and not running('stand-control-ci'),'existing_worker_must_be_stopped_by_owner')
             up('temporal-db','pg');up('temporal','server');need(ns()==r['namespace'],'namespace_changed')
@@ -150,5 +169,7 @@ def main(argv=None):
             need(not running('stand-control') and not running('stand-control-ci'),'control_must_be_stopped_by_owner');check('temporal','server',True);check('temporal-db','pg',True);compose('stop','temporal','temporal-db');print('Temporal services stopped; all project volumes retained.');return 0
     except (P.PilotError,OSError,ValueError,TypeError,KeyError,AttributeError) as e:
         print(str(e) if isinstance(e,P.PilotError) else 'stand_control.failed_closed',file=sys.stderr);return 1
+    finally:
+        if lock is not None:os.close(lock)
     return 1
 if __name__=='__main__':raise SystemExit(main())

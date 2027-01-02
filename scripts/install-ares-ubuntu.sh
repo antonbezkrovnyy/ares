@@ -153,7 +153,17 @@ phase images pilot install "$D" "${flags[@]}"
 phase broker-start stand start "$D"
 if ((live)); then phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit --ttl-seconds "$live_deadline" --buffer-count "$live_buffer" --buffer-bytes "$((live_buffer*4096))" --max-observations "$live_metadata"; else phase runtime-init stand operator "$D" init --demo-policy --source synthetic.audit; fi
 phase knowledge-provision python3 scripts/stand-k01.py provision "$D" --approve-fresh-k01
-phase temporal-provision python3 scripts/stand-control.py provision "$D" --approve-fresh-temporal
+temporal_provision(){
+    # If provisioning completed but the installer phase receipt was not written,
+    # verify the original live namespace instead of trying to initialize it again.
+    # An empty partial database requires the separate explicit resume command.
+    if [[ -e "$D/control-provisioned.json" || -L "$D/control-provisioned.json" ]]; then
+        python3 scripts/stand-control.py verify-provision "$D"
+    else
+        python3 scripts/stand-control.py provision "$D" --approve-fresh-temporal
+    fi
+}
+phase temporal-provision temporal_provision
 phase baseline-files stand sample-prepare "$D"
 admit_baseline(){
     [[ ! -e "$base/baseline-id" ]] || die 'Interrupted baseline admission; inspect receipts.'

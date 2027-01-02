@@ -70,6 +70,25 @@ def bootstrap():
             need(db.execute("SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()==(False,False,False,False,False),'runtime_role')
     return {'temporal_database_roles':'verified','schema':'not_migrated'}
 
+def verify_empty_bootstrap():
+    """Read-only proof for an interrupted bootstrap before any schema migration."""
+    import psycopg
+    with psycopg.connect(_dsn('admin')) as db:
+        db.execute('SET TRANSACTION READ ONLY')
+        need(db.execute('SELECT current_user,current_database()').fetchone()==('temporal_admin','postgres'),'admin_identity')
+        need(db.execute("SELECT rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolinherit FROM pg_roles WHERE rolname='temporal'").fetchone()==(True,False,False,False,False,False,False),'runtime_role')
+        need(db.execute("SELECT d.datname,r.rolname FROM pg_database d JOIN pg_roles r ON d.datdba=r.oid WHERE d.datname IN ('temporal','temporal_visibility') ORDER BY d.datname").fetchall()==[('temporal','temporal'),('temporal_visibility','temporal')],'database_owner')
+        need(db.execute("SELECT count(*) FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname IN ('temporal','temporal_visibility') AND a.grantee=0").fetchone()==(0,),'database_public_acl')
+    for name in ('temporal','temporal_visibility'):
+        with psycopg.connect(_dsn('runtime',name)) as db:
+            db.execute('SET TRANSACTION READ ONLY')
+            need(db.execute('SELECT current_user,current_database()').fetchone()==('temporal',name),'runtime_identity')
+            need(db.execute("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema') AND nspname !~ '^pg_' ORDER BY nspname").fetchall()==[('public',)],'resume_not_empty')
+            for table,column in (('pg_class','relnamespace'),('pg_proc','pronamespace'),('pg_type','typnamespace')):
+                need(db.execute('SELECT count(*) FROM '+table+' x JOIN pg_namespace n ON n.oid=x.'+column+" WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'").fetchone()==(0,),'resume_not_empty')
+            need(db.execute("SELECT extname FROM pg_extension ORDER BY extname").fetchall()==[('plpgsql',)],'resume_not_empty')
+    return {'temporal_database_roles':'verified','schema':'not_migrated','empty_bootstrap':True}
+
 async def verified_client(doc,*,register=False):
     client=await asyncio.wait_for(Client.connect(ADDRESS,namespace=doc['namespace']),timeout=15)
     need(await client.service_client.check_health(timeout=timedelta(seconds=5)),'grpc_health')
@@ -104,6 +123,7 @@ def main(argv=None):
     try:
         need(len(a)==1,'command');cmd=a[0]
         if cmd=='bootstrap':result=bootstrap()
+        elif cmd=='verify-empty-bootstrap':result=verify_empty_bootstrap()
         else:
             doc,pl,cl,bp,url=configured(broker_credentials=cmd=='run')
             if cmd in ('namespace-register','namespace-verify'):

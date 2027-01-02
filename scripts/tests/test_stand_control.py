@@ -73,6 +73,10 @@ elif a[:1]==['compose']:
  elif 'run' in a:
   if 'k01-research' in a and a[-1]=='verify':print('{{"backend":"postgres","binding":"verified"}}')
   elif a[-1]=='temporal-bootstrap':print('{{"temporal_database_roles":"verified"}}')
+  elif a[-1]=='verify-empty-bootstrap':
+   assert 'temporal-bootstrap' in a and '--entrypoint' in a
+   if st.get('empty_bootstrap'):print('{{"temporal_database_roles":"verified","schema":"not_migrated","empty_bootstrap":true}}')
+   else:sys.exit(1)
   elif a[-1]=='temporal-schema':pass
   elif a[-1]=='namespace-register':st['namespace']=ns;save();print(json.dumps(ns))
   elif a[-1]=='namespace-verify':assert st['namespace'];print(json.dumps(st['namespace']))
@@ -109,5 +113,24 @@ else:raise AssertionError(a)
         self.cli('init',*self.opts);self.cli('install');st=json.loads(self.state.read_text());st['created']=['temporal-db'];self.state.write_text(json.dumps(st))
         self.assertIn(b'temporal_volume_not_fresh',self.cli('provision','--approve-fresh-temporal',ok=False).stderr)
         self.assertFalse(any('temporal-bootstrap' in x for x in self.f.calls()))
+
+    def test_explicit_resume_only_after_verified_empty_bootstrap(self):
+        self.cli('init',*self.opts);self.cli('install')
+        st=json.loads(self.state.read_text());st['created']=['temporal-db'];st['running']=['temporal-db'];self.state.write_text(json.dumps(st))
+        denied=subprocess.run([sys.executable,str(SCRIPT),'resume-provision',str(self.f.root)],env=self.f.env,capture_output=True,timeout=30)
+        self.assertEqual(denied.returncode,2);self.assertIn(b'--approve-empty-temporal-resume',denied.stderr)
+        self.cli('resume-provision','--approve-empty-temporal-resume',ok=False)
+        self.assertFalse(any(x[-1]=='temporal-schema' for x in self.f.calls()))
+        st['empty_bootstrap']=True;self.state.write_text(json.dumps(st));self.cli('resume-provision','--approve-empty-temporal-resume')
+        receipt=(self.f.root/'control-provisioned.json').read_bytes();self.cli('verify-provision');self.assertEqual((self.f.root/'control-provisioned.json').read_bytes(),receipt)
+        self.cli('resume-provision','--approve-empty-temporal-resume',ok=False)
+        calls=self.f.calls();self.assertEqual(sum(x[-1]=='temporal-schema' for x in calls),1)
+        self.assertFalse(any(x[-1]=='temporal-bootstrap' for x in calls))
+        self.assertFalse(any('down' in x or '--volumes' in x for x in calls))
+    def test_resume_existing_server_refused_before_schema(self):
+        self.cli('init',*self.opts);self.cli('install')
+        st=json.loads(self.state.read_text());st.update(created=['temporal-db','temporal'],running=['temporal-db','temporal'],empty_bootstrap=True);self.state.write_text(json.dumps(st))
+        self.assertIn(b'resume_existing_server',self.cli('resume-provision','--approve-empty-temporal-resume',ok=False).stderr)
+        self.assertFalse(any(x[-1] in ('temporal-schema','verify-empty-bootstrap') for x in self.f.calls()))
 
 if __name__=='__main__':unittest.main()
