@@ -162,3 +162,96 @@ source identity and uses the corrected, classified-settled-only wire rejection
 guard for both main and auxiliary tasks. The retained observed mock report
 above identifies the earlier exact verified source, not a claim of rerunning
 all 18 roles on every subsequently integrated revision.
+
+## Manual owner entrypoint (one gamma case, not the six-case matrix)
+
+`python -m ares_core.coordinated_chain_manual` without an operation is an
+explicit no-network result. The separate `K20 gamma one synthetic 18-role
+chain (manual only)` workflow is available only through `workflow_dispatch`
+by the repository owner on `main`, first attempt only. It shares the existing
+manual-study concurrency group. It has no push trigger, automated provider
+execution, customer-data input, or arbitrary source/profile selection.
+
+1. Select **prepare-manifest**, confirm the current approved included chat plan,
+   supply the exact owner-chosen budget below. This builds the real Rust native
+   runtime from the exact public commit, using the existing pinned Rust build
+   stage, and prints its exact source commit, private preregistration digest,
+   runtime/source/corpus/route/recipient digests and explicit role/budget
+   identity. It reads only the approved endpoint/model configuration (never
+   the provider API key), makes **zero** provider requests, and does not upload
+   the private manifest. An owner-controlled local composition can optionally
+   save the exact private owner manifest with `--manifest-output` in a fresh
+   mode-0700 directory for review; the file is private mode 0600. The private
+   corpus and controls remain separate from any provider request.
+2. Review the exact built-in gamma corpus/contract and the public digests,
+   source revision, role budgets and route outside the research model. When
+   explicitly ready to run, select **execute-approved** in a new manual dispatch
+   with the same budget, exact approved source commit and approved manifest
+   digest. Confirm the current included plan, external synthetic-only execution,
+   separate **local synthetic activation**, and an exclusive provider-account
+   window for this case. If the owner shares the account with other concurrent
+   workloads, do not use this runner unless those workloads are separately
+   excluded. The process-level shared rate gate and same-repo CI serialization
+   cannot attest or enforce global account-wide coordination. Source changes,
+   differently built native binaries, a changed endpoint/model/recipient,
+   budget or corpus changes cause a manifest mismatch **before** API key access.
+   No implicit adoption of the newly generated digest is permitted.
+3. The actual run uses only `run_http_chain` and its existing K05/F04/K18
+   owner contracts. The credential is read only after exact approval and
+   retained in memory; ambient environment is cleared before research. The
+   scope is precisely **one gamma plain-KV 18-role chain**, not the K20
+   six-case matrix. Verified external completion requires all 18 independently
+   accepted owner roles, settled accounting and native replay/repeat proof;
+   a single result is not proof of broad autonomy. Unknown/failed/stopped
+   research never automatically retries, widens the budget, reopens a state
+   directory or falls back to a scripted peer. A separate local upload action
+   verifies the stored exact manifest and allowlists only its public index
+   and public/encrypted shards, with no credential or provider access. On an
+   absent/unverified trace, accounting may remain unknown; do not infer zero
+   usage or repeat the run. The owner decrypts authenticated shards privately.
+
+The `budget_json` is a closed document supplied by the owner; there are no
+recommended or automatically derived model budgets from the loopback result.
+All token/call/tool/time limits are explicit integers, costs are explicit
+zero RUB strings (`"0"`) only for the confirmed included plan. The provider
+plan remains the user-confirmed current plan `12 / 120 / 138000 / 16384`;
+this is not a provider SLA. Case timeout cannot exceed the CI job's six-hour
+execution envelope; actual task/role deadlines and capacity are checked by
+`ChainExperiment` and F04. The input format (angle-bracket placeholders are
+not valid JSON; fill in exact owner-chosen integer values):
+
+```text
+{
+  "case": {"max_calls": <integer>, "input_total": <integer>,
+           "output_total": <integer>, "max_cost": "0", "timeout_seconds": <integer>},
+  "per_call": {"max_input_tokens": <integer>, "max_output_tokens": <integer>,
+               "max_cost": "0", "io_seconds": <integer>},
+  "finish_corrections": <integer>,
+  "provider_plan": {"max_concurrent": 12, "requests_per_minute": 120,
+                    "context_tokens": 138000, "max_completion_tokens": 16384},
+  "roles": [
+    {"role": <exact role name>, "model_calls": <integer>, "tool_calls": <integer>,
+     "max_input_tokens": <integer>, "max_output_tokens": <integer>, "max_cost": "0"}
+    ... one entry for EACH role in the exact registered order ...
+  ]
+}
+```
+
+Get the fixed roster without a provider request:
+
+```sh
+PYTHONPATH=src python -c 'from ares_core.coordinated_chain_admission import ROLE_ORDER; print(*ROLE_ORDER, sep="\n")'
+```
+
+The CLI is a trusted manual-workflow composition, not a remote API. The
+GitHub-owned route, confirmed plan, exact `main` commit and first-attempt actor
+checks run before any external model invocation. `--execute` requires
+`--approve-manifest-digest`, `--confirm-exclusive-provider-window`,
+`--confirm-synthetic-activation`, and `--confirm-external-synthetic` in
+addition to the confirmed plan, fresh private state directory, exact
+budget, explicit native binary and public trace recipient. The existing
+loopback API remains only for local tests, and is not exposed as an external
+CLI route. Unit tests exercise argument admission, actual preflight manifests,
+owner consent fences, key/environment handling, one stopped scripted dispatch
+wrapper and verified no-network shard upload; all network fixtures use only
+localhost, no external model or provider during the tests.

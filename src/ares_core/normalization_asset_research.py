@@ -46,10 +46,16 @@ def _descriptor(scope,fmt):
               "transform_slots":{"type":"array","items":_CAT,"minItems":1,"maxItems":32}},
             {"compatible":_FLAG,"accepted":_FLAG,"reason":_REASON,"steps":_COUNT}))
     out=descriptor(scope,TASK_KIND,tuple(("asset."+n,tool_effects(fmt)["normalization.asset."+n],a,o) for n,a,o in rows))
+    tools=out.tools+tuple(feedback_descriptors("normalization",scope))
     if fmt==CHAIN_PROFILE_FORMAT:
-        tools=out.tools+tuple(feedback_descriptors("normalization",scope))
-        out=replace(out,tools=tools,definition_ref=_fref(scope,"descriptor",[t.definition_ref for t in tools]))
-    return out
+        # Keep the existing chain-profile descriptor identity; it already had K09 feedback.
+        return replace(out,tools=tools,definition_ref=_fref(scope,"descriptor",[t.definition_ref for t in tools]))
+    # New tool surface, not a change to the versioned asset representation.
+    return replace(out,tools=tools,
+        definition_ref=_fref(scope,"descriptor",{"toolset_revision":"1.1.0","format":fmt,
+                                                "tools":[t.definition_ref for t in tools]}),
+        instruction_ref=_fref(scope,"instruction",{"profile":TASK_KIND,"publish":False,
+                                                 "feedback":"ares.research-feedback/1"}))
 
 class NormalizationAssetResearch(OwnerJournal):
     task_type=TASK_KIND
@@ -125,13 +131,26 @@ class NormalizationAssetResearch(OwnerJournal):
                     "controls_ref":self._inputs[-2],"disclosure_ref":_fref(self.scope,"policy",{"synthetic":self._allow,"grants":self._grants})}
         self.descriptor=_descriptor(self.scope,self.rule_format);self._tools={t.tool_id:t for t in self.descriptor.tools}
         self._vault=_Vault(state_path,content_digest({"inputs":self._inputs,"goal":self._goal}))
-        self._feedback=(FeedbackJournal(self._vault.conn,self.scope,self.owner,self._vault.key,self.task_inputs,
-                        read_result=self.model_summary) if self.rule_format==CHAIN_PROFILE_FORMAT else None)
+        self._feedback=FeedbackJournal(self._vault.conn,self.scope,self.owner,self._vault.key,self.task_inputs,
+                                      read_result=self.model_summary)
+
+    def _feedback_corpora(self):
+        if self.rule_format in PROFILE_FORMATS:
+            return self._teaching,self._proof["frozen"]
+        # Scalar assets use a different closed control envelope from source
+        # profiles. Screen all original structured facts and also promote
+        # scalar string values to top-level literals (four-character threshold)
+        # rather than permitting copied short held-out vocabulary in prose.
+        def values(rows):
+            return [r["value"] for r in rows if type(r.get("value")) is str]
+        frozen=self._proof["cases"]
+        return ([*self._teaching,*values(self._teaching)],
+                [*frozen,*values([row["input"] for row in frozen]),*values([row["expected"] for row in frozen])])
 
     def bind_feedback(self,task,step,slot,feedback):
-        self._task(task);self._authorized();require(self._feedback is not None,"normalization.feedback_unavailable")
+        self._task(task);self._authorized()
         with self._vault.txn():
-            return self._feedback.bind(task,step,slot,feedback,authorized=self._allow,corpora=(self._teaching,self._proof["frozen"]))
+            return self._feedback.bind(task,step,slot,feedback,authorized=self._allow,corpora=self._feedback_corpora())
 
     def preconditions(self,task,tool_id,typed_args):
         basis=super().preconditions(task,tool_id,typed_args)
@@ -320,6 +339,9 @@ class NormalizationAssetResearch(OwnerJournal):
                     if tool=="report_feedback":data,refs,effect=self._feedback.report(c,authorized=self._allow,prefix=self.task_inputs)
                     elif tool=="list_open_feedback":data,refs=self._feedback.list_open(task,a)
                     else:data,material,refs=self._feedback.get(task,a["feedback_slot"])
+                    # Re-fence the owner transaction before storing its receipt.
+                    # Revocation rolls back both the feedback effect and tool receipt.
+                    c.reauthorize()
                     return self._receipt(c,d,data,refs=refs,effect=effect,material=material)
                 except FeedbackError:raise NoEffect("research.feedback_rejected") from None
             if tool=="chain_find":return self._chain_find(c,d,a)

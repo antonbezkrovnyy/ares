@@ -13,13 +13,14 @@ TASK_KIND="research_normalization_asset"
 TOOL_EFFECTS={"normalization.asset."+name:effect for name,effect in (
     ("inspect","read"),("search","read"),("read","read"),("draft","draft_mutation"),("repair","draft_mutation"),
     ("preview","validate"),("test","validate"),("stage","draft_mutation"))}
+FEEDBACK_EFFECTS={"normalization.report_feedback":"draft_mutation",
+                  "normalization.list_open_feedback":"read","normalization.get_feedback":"read"}
 CHAIN_EFFECTS={
     "normalization.asset.chain_find":"read","normalization.asset.chain_read":"read",
     "normalization.asset.chain_preview":"validate",
-    "normalization.report_feedback":"draft_mutation","normalization.list_open_feedback":"read","normalization.get_feedback":"read",
 }
 def tool_effects(selected):
-    return {**TOOL_EFFECTS,**(CHAIN_EFFECTS if selected==CHAIN_PROFILE_FORMAT else {})}
+    return {**TOOL_EFFECTS,**FEEDBACK_EFFECTS,**(CHAIN_EFFECTS if selected==CHAIN_PROFILE_FORMAT else {})}
 TOOL_HELP={
     "normalization.asset.inspect":"Inspect approved meanings, vocabulary and exact slots; no frozen answers.",
     "normalization.asset.search":"Discover approved exact reusable definitions; a catalog slot is not proof.",
@@ -39,6 +40,9 @@ INSTRUCTIONS="""Author exactly one reusable semantic field, lookup dictionary, d
 Inspect owner-approved choices; choose only finite slots and registered operations. Identity, meaning, vocabulary,
 capture schema, exact dependencies, requiredness and offsets are fixed owner facts. Never generate code,
 guess references or use hidden held-out outputs. Reuse an approved exact passing asset before a new draft.
+If an approved choice, vocabulary, tool, or evidence is insufficient, use report_feedback with the actual
+same-task evidence and short protected problem/remedy, then defer when independent approval is unavailable.
+Feedback is advisory; it neither changes the contract nor supplies validation evidence.
 Stage only a passing candidate and finish with actual target=draft or catalog and exact slot. Never publish."""
 CHAIN_INSTRUCTIONS="""For an exact ordered Normalization profile use chain_find/chain_read to inspect approved transform and dictionary slots, then chain_preview using one actual teaching observation, capture and semantic field. Choose ordered transform_slots in each binding, no missing mappings, no implicit cast. Limits, catalog digest, meaning, exact identities and requiredness are owner-fixed. If a required capability is unavailable, use advisory report_feedback with concise problem and requested remedy and actual catalog/observation evidence. A fresh repair slot may correct a failed hypothesis. Only independent frozen test plus actual current source applicability permit stage. Do not publish or materialize a native rule."""
 def _shape(obj,keys):require(type(obj) is dict and set(obj)==set(keys.split()),"normalization.asset_wire_shape")

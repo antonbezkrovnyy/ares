@@ -25,6 +25,7 @@ runtime/target/
 !.github/
 !.github/workflows/
 !.github/workflows/study-live.yml
+!.github/workflows/k20-gamma-chain-live.yml
 !tests/
 !tests/**
 !scripts/

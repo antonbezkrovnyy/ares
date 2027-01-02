@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/compose-smoke.yml'
       - '.github/workflows/study-live.yml' # included public workflow test fixture
+      - '.github/workflows/k20-gamma-chain-live.yml' # included public workflow test fixture
       - '.gitattributes'
       - 'Dockerfile'
       - '.dockerignore'

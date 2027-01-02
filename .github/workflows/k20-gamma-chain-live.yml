@@ -1,0 +1,180 @@
+name: K20 gamma one synthetic 18-role chain (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Prepare exact manifest (no requests), or execute separately approved one gamma chain"
+        type: choice
+        options: [prepare-manifest, execute-approved]
+        default: prepare-manifest
+        required: true
+      confirm_included_chat_plan:
+        description: "Owner confirms current exact endpoint/model included plan, zero marginal RUB"
+        type: boolean
+        default: false
+        required: true
+      confirm_exclusive_provider_window:
+        description: "Owner confirms no other workloads using the approved provider account for this case"
+        type: boolean
+        default: false
+        required: true
+      confirm_external_synthetic_activation:
+        description: "Authorize external synthetic-only study and separate local synthetic activation (one gamma case)"
+        type: boolean
+        default: false
+        required: true
+      approved_source_commit:
+        description: "Exact public Git commit from the separately reviewed prepare job (execute only)"
+        type: string
+        required: false
+      approved_manifest_digest:
+        description: "Exact SHA256 from separately reviewed prepare-manifest run; required only for execution"
+        type: string
+        required: false
+      budget_json:
+        description: "Explicit one-case, per-call, all 18 role budgets and current provider plan; no credentials"
+        type: string
+        required: true
+
+permissions: {}
+concurrency:
+  # Same repository serialization as independent K07/K12 studies; external
+  # account exclusivity is still an owner prerequisite, not globally enforced.
+  group: ares-k07-manual-research
+  cancel-in-progress: false
+
+jobs:
+  gamma:
+    if: >-
+      github.repository == 'antonbezkrovnyy/ares' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.actor == 'antonbezkrovnyy' && github.event.repository.private == false &&
+      inputs.confirm_included_chat_plan == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Validate separate owner intent (no checkout or provider credentials)
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          BUDGET: ${{ inputs.budget_json }}
+          APPROVED: ${{ inputs.approved_manifest_digest }}
+          APPROVED_SOURCE: ${{ inputs.approved_source_commit }}
+          EXCLUSIVE: ${{ inputs.confirm_exclusive_provider_window }}
+          ACTIVATION: ${{ inputs.confirm_external_synthetic_activation }}
+        run: |
+          set -euo pipefail
+          [[ -n "$BUDGET" ]]
+          if [[ "$MODE" == prepare-manifest ]]; then
+            [[ -z "$APPROVED" && -z "$APPROVED_SOURCE" ]]
+          else
+            [[ "$MODE" == execute-approved && "$APPROVED" =~ ^[a-f0-9]{64}$ && "$APPROVED_SOURCE" =~ ^[a-f0-9]{40}$ && "$APPROVED_SOURCE" == "$GITHUB_SHA" && "$EXCLUSIVE" == true && "$ACTIVATION" == true ]]
+          fi
+      - name: Build exact public-source native runtime, without provider secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          src="$RUNNER_TEMP/ares-gamma"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/antonbezkrovnyy/ares.git
+          git -C "$src" fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          [[ "$(git -C "$src" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          cd "$src"
+          # Reuse the pinned existing Rust build stage and fixed /opt/ares build path.
+          image="ares-gamma-native:$GITHUB_SHA"
+          docker build --target runtime-build --tag "$image" .
+          cid="$(docker create --network none "$image" /bin/true)"
+          trap 'docker rm "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/opt/ares/runtime/target/release/ares-runtime" "$RUNNER_TEMP/ares-gamma-runtime"
+          chmod 700 "$RUNNER_TEMP/ares-gamma-runtime"
+          python3 -m venv "$RUNNER_TEMP/ares-gamma-venv"
+          "$RUNNER_TEMP/ares-gamma-venv/bin/python" -m pip install -c deploy/constraints-smoke.txt jsonschema cryptography==50.0.0
+          PYTHONPATH=src "$RUNNER_TEMP/ares-gamma-venv/bin/python" -m ares_core.coordinated_chain_manual
+
+      - name: Prepare exact owner manifest identity (no provider key or requests)
+        if: inputs.mode == 'prepare-manifest'
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-gamma
+        env:
+          ARES_APPROVED_CHAT_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+          ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
+          GAMMA_BUDGET: ${{ inputs.budget_json }}
+        run: |
+          set -euo pipefail
+          umask 077
+          echo "Exact prepare source commit: $GITHUB_SHA"
+          PYTHONPATH=src "$RUNNER_TEMP/ares-gamma-venv/bin/python" -m ares_core.coordinated_chain_manual \
+            --prepare-manifest --github-confirmed-chat-plan --runtime "$RUNNER_TEMP/ares-gamma-runtime" \
+            --budget-json "$GAMMA_BUDGET" --trace-public-key "$PWD/deploy/trace-public.pem" \
+            --trace-key-sha256 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36
+
+      - name: Execute one exact approved gamma chain, once
+        if: inputs.mode == 'execute-approved'
+        shell: bash
+        working-directory: ${{ runner.temp }}/ares-gamma
+        env:
+          ARES_MODEL_API_KEY: ${{ secrets.PARSER_AI_API_KEY }}
+          ARES_APPROVED_CHAT_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+          ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
+          GAMMA_BUDGET: ${{ inputs.budget_json }}
+          GAMMA_APPROVED: ${{ inputs.approved_manifest_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/gamma-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          set +e
+          PYTHONPATH=src "$RUNNER_TEMP/ares-gamma-venv/bin/python" -m ares_core.coordinated_chain_manual \
+            --execute --github-confirmed-chat-plan --confirm-exclusive-provider-window \
+            --confirm-synthetic-activation --confirm-external-synthetic \
+            --runtime "$RUNNER_TEMP/ares-gamma-runtime" --budget-json "$GAMMA_BUDGET" \
+            --approve-manifest-digest "$GAMMA_APPROVED" --state-dir "$state" \
+            --trace-public-key "$PWD/deploy/trace-public.pem" \
+            --trace-key-sha256 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36
+          rc=$?
+          set -e
+          unset ARES_MODEL_API_KEY ARES_APPROVED_CHAT_BASE_URL ARES_APPROVED_CHAT_MODEL
+          exit "$rc"
+
+      - name: Validate only actual public index and encrypted owner shards
+        if: always() && inputs.mode == 'execute-approved'
+        id: trace
+        shell: bash
+        env:
+          ARES_APPROVED_CHAT_BASE_URL: ${{ secrets.PARSER_AI_BASE_URL }}
+          ARES_APPROVED_CHAT_MODEL: ${{ secrets.PARSER_AI_MODEL }}
+          ARES_INCLUDED_CHAT_CONFIRMED: ${{ inputs.confirm_included_chat_plan }}
+          GAMMA_BUDGET: ${{ inputs.budget_json }}
+          GAMMA_APPROVED: ${{ inputs.approved_manifest_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/gamma-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [[ ! -f "$state/owner-manifest.json" || ! -f "$state/trace-index.json" ]]; then
+            echo "No verified index available; no conclusions about zero usage or retry."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/ares-gamma"
+          PYTHONPATH=src "$RUNNER_TEMP/ares-gamma-venv/bin/python" -m ares_core.coordinated_chain_manual \
+            --prepare-upload "$state" --destination "$RUNNER_TEMP/gamma-upload" \
+            --github-confirmed-chat-plan --runtime "$RUNNER_TEMP/ares-gamma-runtime" \
+            --budget-json "$GAMMA_BUDGET" --approve-manifest-digest "$GAMMA_APPROVED" \
+            --trace-public-key "$PWD/deploy/trace-public.pem" \
+            --trace-key-sha256 54de12756cef3e165c9370800ecd7a2178965953abd7baa2ef75fc5bddb0fc36
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Retain verified public/encrypted shards only
+        if: always() && steps.trace.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: k20-gamma-chain-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gamma-upload/trace-index.json
+            ${{ runner.temp }}/gamma-upload/*/trace-public.json
+            ${{ runner.temp }}/gamma-upload/*/trace-owner.enc.json
+          retention-days: 3
+          if-no-files-found: error
