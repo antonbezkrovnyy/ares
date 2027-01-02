@@ -187,6 +187,11 @@ else:raise AssertionError(a)
         self.assertIn(b'pilot.ci_diagnostics_requires_fresh_synthetic_stand',r.stderr)
 
     def test_ci_diagnostic_overlay_only_after_baseline_validation(self):
+        # Regression: Docker local logging rejects compression with max-file=1.
+        self.assertIn("options: {max-size: '1m', max-file: '1', compress: 'false'}",
+                      (pilot.REPO/'compose.stand-pilot-ci.yaml').read_text())
+        self.assertIn('logging: {driver: none}',
+                      (pilot.REPO/'compose.stand-pilot.yaml').read_text())
         self.cli('configure',*self.opts)
         self.cli('install')
         self.log.unlink()

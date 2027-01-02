@@ -4,4 +4,5 @@ services:
   vector:
     logging:
       driver: local
-      options: {max-size: '1m', max-file: '1'}
+      # Docker local driver defaults to compress=true, invalid with max-file=1.
+      options: {max-size: '1m', max-file: '1', compress: 'false'}
