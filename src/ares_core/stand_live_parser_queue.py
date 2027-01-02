@@ -10,7 +10,7 @@ FORMAT='ares.local.live-parser-queue/1'
 POLICY='ares.local.live-parser-queue.policy/1'
 FIELDS=set('format scope source operator_id runtime_stream_id source_mode_digest origin_policy_digest raw_policy_digest provider_policy_digest max_jobs max_parallel_jobs expires_at_epoch'.split())
 JOB_FIELDS=set('format scope source operator_id runtime_stream_id observation_id attempt revision state first_seq expires_at_epoch manifest_digest policy_digest claim_id claim_at_epoch reason'.split())
-STATES=('queued','claimed','expired','revoked','blocked','needs_reconcile')
+STATES=('queued','claimed','expired','revoked','blocked','needs_reconcile','staged')
 COUNTERS=('expired_skipped','enqueued','capacity_blocked')
 SCHEMA=(
 '''CREATE TABLE IF NOT EXISTS stand_live_parser_queue(scope TEXT NOT NULL,stream TEXT NOT NULL,source TEXT NOT NULL,operator_id TEXT NOT NULL,body TEXT NOT NULL,digest TEXT NOT NULL,file_sha TEXT NOT NULL,cursor INTEGER NOT NULL,revoked INTEGER NOT NULL,counters TEXT NOT NULL,PRIMARY KEY(scope,stream,source,operator_id))''',
@@ -68,7 +68,7 @@ class OccurrenceQueue:
         claimed=v['claim_id'] is not None
         if claimed:validate_id(v['claim_id']);need(positive(v['claim_at_epoch']) and v['claim_at_epoch']<v['expires_at_epoch'],'job_integrity')
         else:need(v['claim_at_epoch'] is None,'job_integrity')
-        valid=(v['state'] in ('queued','expired') and not claimed and v['reason']==(None if v['state']=='queued' else 'manifest_expired')) or (v['state']=='claimed' and claimed and v['reason'] is None) or (v['state']=='blocked' and ((claimed and v['reason']=='claim_blocked') or (not claimed and v['reason']=='manifest_stale'))) or (v['state']=='needs_reconcile' and claimed and v['reason']=='claim_requires_review')
+        valid=(v['state'] in ('queued','expired') and not claimed and v['reason']==(None if v['state']=='queued' else 'manifest_expired')) or (v['state']=='claimed' and claimed and v['reason'] is None) or (v['state']=='blocked' and ((claimed and v['reason']=='claim_blocked') or (not claimed and v['reason']=='manifest_stale'))) or (v['state']=='needs_reconcile' and claimed and v['reason']=='claim_requires_review') or (v['state']=='staged' and claimed and v['reason']=='lexical_candidate_only')
         need(valid,'job_integrity');return v
     def _save(self,db,v,**changes):
         n={**v,**changes,'revision':v['revision']+1};need(n['state'] in STATES,'state')

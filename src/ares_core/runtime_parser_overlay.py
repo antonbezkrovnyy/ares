@@ -18,7 +18,7 @@ PIN_FIELDS=set('format baseline_pin scope source_id previous_overlay_id rules_di
 def _record(db,sb,source,overlay_id):
     r=db.execute('SELECT body,digest FROM parser_preview_artifact WHERE scope=? AND source=? AND overlay_id=?',(sb,source,overlay_id)).fetchone();need(r is not None)
     doc=load_json(r['body']);pin=doc['pin'];art=doc['artifact']
-    need(set(doc)=={'pin','artifact'} and canonical_json(doc)==r['body'] and content_digest(doc)==r['digest'])
+    need(set(doc) in ({'pin','artifact'},{'pin','artifact','provisional'}) and ('provisional' not in doc or doc['provisional'] is True) and canonical_json(doc)==r['body'] and content_digest(doc)==r['digest'])
     need(set(pin)==PIN_FIELDS and pin['format']=='ares.local.parser-overlay.pin/1.0.0' and pin['overlay_id']==overlay_id and canonical_json(pin['scope'])==sb and pin['source_id']==source and content_digest({k:v for k,v in pin.items() if k!='overlay_id'})==overlay_id)
     need(pin['artifact_digest']==art['artifact_digest'] and pin['rules_digest']==art['rules_digest'])
     return doc
@@ -26,7 +26,7 @@ def active(db,sb,source):
     if not _table(db,'parser_preview_active'): return None
     r=db.execute('SELECT overlay_id FROM parser_preview_active WHERE scope=? AND source=?',(sb,source)).fetchone()
     return _record(db,sb,source,r[0]) if r else None
-def export_active(stand,*,expected_overlay_id,operation_id,authorize):
+def export_active(stand,*,expected_overlay_id,operation_id,authorize,authorize_provisional=False):
     """Owner-only explicit copy of a verified active ParserRound, then F07 CAS."""
     from .runtime_stand import RuntimeStand,HORIZON_FORMAT
     from .f07_pilot import RustRuntime
@@ -36,8 +36,11 @@ def export_active(stand,*,expected_overlay_id,operation_id,authorize):
     from .stand_research import StandResearch
     service=ParserRound(stand);pin=service.active_parser_pin();record=service._overlay(pin)
     need(pin['previous_overlay_id'] is not None and record['proof']['passed'] is True and pin['baseline_pin']==stand.active_pin())
-    with StandResearch(stand,existing_knowledge=True) as svc:service._prior(pin,svc)
-    doc={'pin':pin,'artifact':record['artifact']}
+    provisional=bool(record.get('provisional_rules'))
+    need(not provisional or authorize_provisional is True)
+    if record['closure']:
+        with StandResearch(stand,existing_knowledge=True) as svc:service._prior(pin,svc)
+    doc={'pin':pin,'artifact':record['artifact'],**({'provisional':True} if provisional else {})}
     need(RustRuntime(stand.runtime.binary,isolated_environment=True)._call('parse-preview',doc['artifact'],[])==[])
     flow=stand.flow;sb=canonical_json(stand.scope);source=stand.source
     receipt={'expected_overlay_id':expected_overlay_id,'pin':pin}
@@ -94,7 +97,7 @@ def projection(db,sb,source):
     if selected is None:return None
     rows=db.execute("SELECT CASE WHEN p.state='pending' AND (o.raw IS NULL OR o.outcome!='received') THEN 'not_evaluated' ELSE p.state END AS state,count(*) AS n FROM parser_preview_attempt p JOIN obs o ON o.id=p.observation WHERE o.scope=? AND o.source=? GROUP BY 1",(sb,source)).fetchall()
     need(all(r['state'] in STATES|{'not_evaluated'} for r in rows))
-    return {'configured':True,'parser_only':True,'normalization_authority':False,'overlay_id':selected['pin']['overlay_id'],'hot_attempts_by_state':{r['state']:r['n'] for r in rows}}
+    return {'configured':True,'parser_only':True,'normalization_authority':False,'provisional':selected.get('provisional',False),'overlay_id':selected['pin']['overlay_id'],'hot_attempts_by_state':{r['state']:r['n'] for r in rows}}
 def main(argv=None):
     import argparse
     from pathlib import Path

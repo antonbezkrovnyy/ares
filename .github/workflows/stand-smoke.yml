@@ -200,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        binding: [loopback, public-policy]
+        binding: [loopback, public-policy, public-live-origin]
     steps:
       - name: Check out exact public revision (no secrets)
         shell: bash
@@ -219,13 +219,15 @@ jobs:
           TEST_BINDING: ${{ matrix.binding }}
         run: |
           set -euo pipefail
-          if [ "$TEST_BINDING" = public-policy ]; then
+          if [ "$TEST_BINDING" != loopback ]; then
             test "$GITHUB_ACTIONS" = true
             test "$RUNNER_ENVIRONMENT" = github-hosted
             addr=192.0.2.37/32
             sudo ip address add "$addr" scope host dev lo
             trap 'sudo ip address del "$addr" dev lo' EXIT
-            python3 scripts/stand-pilot-disk-ci.py --public-bind-local-test
+            extra=()
+            if [ "$TEST_BINDING" = public-live-origin ]; then extra+=(--live-origin-test); fi
+            python3 scripts/stand-pilot-disk-ci.py --public-bind-local-test "${extra[@]}"
           else
             python3 scripts/stand-pilot-disk-ci.py
           fi

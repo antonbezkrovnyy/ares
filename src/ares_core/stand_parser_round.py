@@ -303,6 +303,8 @@ class ParserRound:
                 with self.bridge._domain(bind,data,peers,contract) as d:self.stand.reconciler.bind_publication(b[1]['task_id'],writer,release,read_validated_rule=d.rule_for_candidate)
                 refs=[*prior['rule_refs'],release];closure=[*prior['closure'],release]
                 record={'pin':pin,'rules':merged,'artifact':artifact,'rule_refs':refs,'closure':closure,'proof':basis['proof']}
+                provisional=self._overlay(previous).get('provisional_rules')
+                if provisional:record['provisional_rules']=provisional
                 with self.session.atomic() as db:
                     old=db.execute('SELECT body,digest FROM stand_parser_overlays WHERE scope=? AND source=? AND operator_id=? AND overlay_id=?',(*self.key,pin['overlay_id'])).fetchone()
                     if old:need(load_json(old['body'])==record and old['digest']==content_digest(record),'parser_round_overlay_conflict')

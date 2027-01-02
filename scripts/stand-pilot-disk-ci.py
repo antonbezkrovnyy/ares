@@ -22,7 +22,7 @@ fixture=load('stand_pilot_ci','stand-pilot-ci.py')
 
 
 def main(argv=None):
-    cli=argparse.ArgumentParser(allow_abbrev=False);cli.add_argument('--public-bind-local-test',action='store_true');a=cli.parse_args(argv)
+    cli=argparse.ArgumentParser(allow_abbrev=False);cli.add_argument('--public-bind-local-test',action='store_true');cli.add_argument('--live-origin-test',action='store_true');a=cli.parse_args(argv)
     listen='127.0.0.1'
     if a.public_bind_local_test:
         if os.getenv('GITHUB_ACTIONS')!='true' or os.getenv('RUNNER_ENVIRONMENT')!='github-hosted':raise RuntimeError('pilot.public_bind_github_hosted_only')
@@ -56,6 +56,12 @@ def main(argv=None):
             pilot('activate-horizon','--delivery-horizon-seconds','600','--clock-skew-seconds','2',
                   '--min-completed-age-seconds','120','--max-tombstones','128',
                   '--approve-v2-expiring-delivery-horizon','--approve-discard-unexported-complete')
+            if a.live_origin_test:
+                info=json.loads(pilot('live-origin-info',capture=True))
+                policy={'format':'ares.runtime.live-origin.policy/1.0.0',**{k:info[k] for k in ('scope','source','operator_id','runtime_stream_id','collector_config_sha256')},'generation_id':str(uuid4()),'classification':'synthetic_live_test','expires_at_epoch':int(time.time())+1800,'max_raw_ttl_seconds':120,'local_capture_authorized':True}
+                path=root/'test-live-policy.json';raw=json.dumps(policy,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode();path.write_bytes(raw);path.chmod(0o600)
+                approved=json.loads(pilot('approve-live-origin','--policy',str(path),'--policy-sha256',hashlib.sha256(raw).hexdigest(),'--approve-local-live-origin','--approve-per-occurrence-research',capture=True))
+                assert approved['research_identity_mode']=='per_occurrence_v1'
             pilot('start')
             token=pilot('url',capture=True).decode().strip().split('#',1)[1]
             project,password=pilot_mod.installation(root)
@@ -71,7 +77,11 @@ def main(argv=None):
                        ARES_PILOT_VECTOR_SHUTDOWN_SECONDS=str(disk['vector_shutdown_seconds']),
                        ARES_PILOT_DOCKER_STOP_SECONDS=str(disk['docker_stop_seconds']))
             base=['docker','compose','--project-name',project,'--env-file',str(root/'stand.env')]
-            for file in ('compose.stand.yaml','compose.stand-worker.yaml','compose.stand-pilot.yaml','compose.stand-pilot-v2.yaml','compose.stand-pilot-disk.yaml'):base+=['-f',str(REPO/file)]
+            overlays=['compose.stand.yaml','compose.stand-worker.yaml','compose.stand-pilot.yaml','compose.stand-pilot-v2.yaml']
+            if a.live_origin_test:
+                env.update(ARES_PILOT_LIVE_ORIGIN_DIGEST=approved['policy_digest'],ARES_PILOT_LIVE_CONFIG_SHA256=approved['collector_config_sha256']);overlays.append('compose.stand-pilot-live-origin.yaml')
+            overlays.append('compose.stand-pilot-disk.yaml')
+            for file in overlays:base+=['-f',str(REPO/file)]
             for profile in ('operator','worker','pilot','disk-tools'):base+=['--profile',profile]
             def compose(*args,capture=False):
                 return subprocess.run(base+list(args),cwd=REPO,env=env,check=True,timeout=240,
@@ -114,6 +124,16 @@ def main(argv=None):
             new=pilot('url',capture=True).decode().strip().split('#',1)[1]
             fixture.wait_v2_lifetime(new,len(frames))
             assert compose('ps','-a','-q','vector',capture=True).decode().strip()==cid
+            if a.live_origin_test:
+                unknown=b'private synthetic repeated exact unknown occurrence'
+                with socket.create_connection((listen,port),timeout=10) as sock:sock.sendall(unknown+b'\n')
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:sock.sendto(unknown,(listen,port))
+                fixture.wait_v2_lifetime(new,len(frames)+2)
+                # use double quotes for the SQL string, avoiding quoted shell interpolation.
+                check='import json,sqlite3; db=sqlite3.connect("file:/var/lib/ares/runtime.db?mode=ro",uri=True); print(json.dumps(db.execute("SELECT count(*),count(DISTINCT o.id),count(DISTINCT o.digest) FROM obs o JOIN live_origin_receipt a ON a.observation=o.id WHERE o.outcome=\'unknown_format\'").fetchone()))'
+                counts=json.loads(compose('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',check,capture=True))
+                assert counts==[2,2,1],counts
+                print('Actual disk/live origin: TCP and UDP identical unknown payloads received as two attested observations.')
             print('Actual isolated V2 Vector disk queue recovered all synthetic UUID/digests after process death and restart.')
             if a.public_bind_local_test:print('Actual host-scoped TEST-NET public policy branch TCP and UDP verified; not public Internet reachability.')
         finally:

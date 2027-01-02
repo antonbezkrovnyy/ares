@@ -24,6 +24,15 @@ CID = 'e'*64
 
 
 class LauncherTests(unittest.TestCase):
+    def test_live_occurrence_approval_has_closed_container_arguments(self):
+        for enabled in (False,True):
+            cmd=pilot.live_policy_stdin('ares_core.stand_live_origin','--approve-local-live-origin','a'*64,per_occurrence=enabled)
+            self.assertEqual(cmd[-1],'a'*64)
+            compile(cmd[-2],'<container policy helper>','exec')
+            self.assertEqual('--approve-per-occurrence-research' in cmd[-2],enabled)
+        args=pilot.parse(['approve-live-origin','/tmp/stand','--delivery-v2','--disk-buffer','--control-profile','--policy','/tmp/policy.json','--policy-sha256','a'*64,'--approve-local-live-origin','--approve-per-occurrence-research'])
+        self.assertTrue(args.delivery_v2 and args.disk_buffer and args.control_profile and args.approve_per_occurrence_research)
+
     def test_explicit_public_vector_configuration(self):
         c={'source':'synthetic.audit','listen':'192.0.2.1','port':5514,'trusted_private_link':False,
            'batch_rows':1,'frame_bytes':4096,'vector_events':8,'idle_seconds':1,

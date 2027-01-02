@@ -374,13 +374,13 @@ def live_policy_document(path,sha,expected):
     need(type(doc) is dict and all(doc.get(k)==v for k,v in expected.items()),'pilot.live_policy_binding')
     return raw,doc
 
-def live_policy_stdin(module,flag,sha):
+def live_policy_stdin(module,flag,sha,*,per_occurrence=False):
     # The only dynamic argv value is a verified SHA, never policy bytes/path.
     helper=("import os,pathlib,sys,tempfile; from "+module+" import main; "
         "b=sys.stdin.buffer.read(2*1024*1024+1); assert 0<len(b)<=2*1024*1024; "
         "t=tempfile.TemporaryDirectory(); p=pathlib.Path(t.name)/'policy.json'; "
         "fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'wb'); f.write(b); f.close(); "
-        "raise SystemExit(main(['--root','/var/lib/ares','approve','--policy',str(p),'--sha256',sys.argv[1],"+repr(flag)+"]))")
+        "raise SystemExit(main(['--root','/var/lib/ares','approve','--policy',str(p),'--sha256',sys.argv[1],"+repr(flag)+(",'--approve-per-occurrence-research'" if per_occurrence else "")+"]))")
     return ('run','--rm','--no-deps','--pull','never','-T','--entrypoint','python','operator','-c',helper,sha)
 
 def live_container(project,env,compose,*,require=False):
@@ -396,6 +396,8 @@ def live_container(project,env,compose,*,require=False):
         need(labels.get('com.docker.compose.project')==project and labels.get('com.docker.compose.service')==service,'pilot.live_container_identity')
         mounts=inspect('{{json .Mounts}}')
         if service=='vector':
+            if 'ARES_PILOT_DISK_BINDING' in env:
+                disk_container(project,env,compose,require=True);continue
             conf=[m for m in mounts if m.get('Destination')=='/etc/vector/pilot.toml']
             need(len(conf)==1 and conf[0].get('Type')=='bind' and conf[0].get('Source')==env['ARES_PILOT_VECTOR_CONFIG']
                  and conf[0].get('RW') is False and not any(m.get('Type')=='volume' and m.get('Destination')=='/var/lib/vector' for m in mounts),
@@ -434,6 +436,7 @@ def parse(argv=None):
             q.add_argument('--policy',type=Path,required=True)
             q.add_argument('--policy-sha256',required=True)
             q.add_argument('--approve-local-live-origin' if name=='approve-live-origin' else '--approve-local-family-observation',required=True,action='store_true')
+            if name=='approve-live-origin':q.add_argument('--approve-per-occurrence-research',action='store_true')
         if name in {'revoke-live-origin','revoke-live-family'}:
             q.add_argument('--approve',required=True,action='store_true')
         if name=='live-family-tick':q.add_argument('--limit',type=int,required=True)
@@ -471,10 +474,10 @@ def main(argv=None):
     try:
         project, password = installation(root)
         live=live_receipt(root,project)
-        need((live is None and a.action not in LIVE_ACTIONS) or (a.delivery_v2 and not a.disk_buffer and not a.control_profile),
-             'pilot.live_origin_v2_memory_only')
+        need((live is None and a.action not in LIVE_ACTIONS) or a.delivery_v2,'pilot.live_origin_v2_required')
+        need(not (a.action in {'approve-live-family','live-family-status','live-family-tick','revoke-live-family'} and (a.disk_buffer or a.control_profile)),'pilot.live_family_v2_memory_only')
         need(live is None or a.action!='activate-horizon','pilot.live_origin_horizon_already_bound')
-        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain'}),'pilot.control_profile_requires_v2_disk_lifecycle')
+        need(not a.control_profile or (a.delivery_v2 and a.disk_buffer and a.action in {'install','start','status','stop','logs','url','drain','live-origin-info','approve-live-origin','revoke-live-origin'}),'pilot.control_profile_requires_v2_disk_lifecycle')
         conf, vf = ((root/'pilot-v2-disk.json',root/'pilot-vector-v2-disk.toml') if a.disk_buffer
                     else (root/'pilot-v2.json',root/'pilot-vector-v2.toml') if a.delivery_v2
                     else (root/'pilot.json',root/'pilot-vector.toml'))
@@ -482,7 +485,7 @@ def main(argv=None):
         need(a.action!='drain' or a.disk_buffer,'pilot.disk_explicit_required')
         if a.action == 'configure':
             need(a.vector_events is None if a.disk_buffer else a.vector_events is not None,'pilot.buffer_mode_limits')
-            need(not a.approve_public_vector_ingress or (a.delivery_v2 and a.disk_buffer and live is None),'pilot.public_bind_v2_disk_only')
+            need(not a.approve_public_vector_ingress or (a.delivery_v2 and a.disk_buffer),'pilot.public_bind_v2_disk_only')
             c = validated({'source': a.source, 'listen': a.listen, 'port': a.port,
                            'trusted_private_link': a.trusted_private_link, 'batch_rows': a.batch_rows,
                            'frame_bytes': a.frame_bytes, 'vector_events': a.batch_rows if a.disk_buffer else a.vector_events,
@@ -502,7 +505,7 @@ def main(argv=None):
         disk=disk_policy(root,project,a)
         c = validated(strict_json(read_file(conf)))
         if c.get('public_vector_ingress'):
-            need(a.delivery_v2 and a.disk_buffer and live is None,'pilot.public_bind_v2_disk_only')
+            need(a.delivery_v2 and a.disk_buffer,'pilot.public_bind_v2_disk_only')
             if a.action=='start':
                 local=run(['ip','-j','address','show'],env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C'},collect=True,reason='pilot.public_address_unavailable')
                 interfaces=strict_json(local)
@@ -596,7 +599,7 @@ def main(argv=None):
                 print(json.dumps({**status,'collector_config_sha256':config_sha},sort_keys=True));return 0
             elif a.action=='approve-live-origin':
                 need(not compose('ps','-a','-q','vector','ingress',collect=True).strip(),'pilot.live_origin_fresh_receiver_required')
-                for name in ('pilot.json','pilot-vector.toml','pilot-v2-disk.json','pilot-vector-v2-disk.toml'):
+                for name in (('pilot.json','pilot-vector.toml','pilot-v2.json','pilot-vector-v2.toml') if a.disk_buffer else ('pilot.json','pilot-vector.toml','pilot-v2-disk.json','pilot-vector-v2-disk.toml')):
                     f=root/name;need(not f.exists() and not f.is_symlink(),'pilot.live_origin_fresh_receiver_required')
                 st=strict_json(operator('status'))
                 need(st.get('source')==c['source'] and st.get('active') is not None
@@ -605,12 +608,14 @@ def main(argv=None):
                      and st['runtime'].get('retirement',{}).get('accepted_lifetime')==0,'pilot.live_origin_fresh_v2_required')
                 raw,doc=live_policy_document(a.policy,a.policy_sha256,{'source':c['source'],'collector_config_sha256':config_sha})
                 need(a.approve_local_live_origin and UUID.fullmatch(doc['generation_id']) is not None,'pilot.live_origin_approval')
-                result=strict_json(compose(*live_policy_stdin('ares_core.stand_live_origin','--approve-local-live-origin',a.policy_sha256),
+                need(not a.disk_buffer or a.approve_per_occurrence_research,'pilot.disk_live_occurrence_required')
+                result=strict_json(compose(*live_policy_stdin('ares_core.stand_live_origin','--approve-local-live-origin',a.policy_sha256,per_occurrence=a.approve_per_occurrence_research),
                     input_bytes=raw,collect=True,timeout=180,reason='pilot.live_origin_approval_failed'))
                 need(result.get('configured') is True and result.get('active') is True and result.get('source')==c['source']
                      and result.get('external_model_authorized') is False and result.get('collector_config_sha256')==config_sha
                      and result.get('generation_id')==doc['generation_id'] and SHA256.fullmatch(result['policy_digest']),
                      'pilot.live_origin_approval_receipt')
+                need(not a.approve_per_occurrence_research or result.get('research_identity_mode')=='per_occurrence_v1','pilot.live_occurrence_receipt')
                 # Verify exact returned digest against locally canonical policy content.
                 expected=hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
                 need(result['policy_digest']==expected,'pilot.live_origin_approval_receipt')

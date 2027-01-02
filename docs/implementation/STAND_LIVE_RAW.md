@@ -44,3 +44,29 @@ recognized event is not admitted for another raw parser job. The next
 normalization stage and automatic live publication/export remain to be wired.
 
 This is a pilot per-event native preview process, not a throughput benchmark.
+
+## Autonomous provisional candidate path
+
+An independently claimed raw observation can execute the actual F03 parser
+tool loop and F04 source-bound HTTPS gateway. The candidate-only validator
+uses native Rust plus the reference parser, checks complete consumption,
+capture provenance, lack of full-record copying, preservation of baseline
+behavior, and structural negative challenges. This is not independently
+labelled semantic evidence. A failed or uncertain provider effect retains
+its reconciliation claim and is never automatically redispatched.
+
+A structurally eligible candidate can be published **provisionally** under
+the short owner lock with exact latest-pin revalidation, including prior
+reviewed parser controls. The provisional rule and evidence digest are stored
+in the local durable candidate/overlay journal, not represented as an
+independently reviewed K01 release. Current equivalent lexical behavior
+can reuse an existing parser for the same evidence; conflict is blocked.
+The F07 parser-preview export retains a separate provisional label. A
+subsequent event uses the learned parser without a Rust rebuild; it is not
+a normalized output. The tested first runner is serial, so 12 queue claims
+must not be interpreted as 12 simultaneous HTTPS calls.
+
+The V2 disk launcher permits explicit live-origin per-occurrence approval
+before the first delivery; old opt-in family-specific collection remains a
+separate legacy memory-only path. Public binding remains explicitly approved.
+Combined actual Docker public-policy/live-origin tests are configured in CI.
